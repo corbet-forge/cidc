@@ -1,0 +1,8 @@
+[package]
+name = "buildinputs"
+version = "0.1.0"
+edition = "2024"
+description = "Checks that every repository path a delivered Nix configuration reads is a declared build input"
+publish = false
+
+[dependencies]
