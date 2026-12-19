@@ -54,11 +54,12 @@ for program in "${programs[@]}"; do
   # A release binary must be static and carry no build path.
   file -b "$out" | grep -q 'static' || { echo "$out is not statically linked: $(file -b "$out")" >&2; exit 1; }
   if grep -a -q -E "$work|$cargo_home|$sysroot" "$out"; then echo "a build path is left in $out" >&2; exit 1; fi
-  # It starts and ends by itself when asked for help with an empty environment: a status of its own (a usage text, an error, a
-  # failed git call), never 124 (still running), 126 or 127 (not executable) or a signal (129 and up). A daemon given no
-  # secret file stops at once; nothing here may stay running or reach a network.
+  # It starts and ends by itself when asked for help with an empty environment (only PATH, which a program that runs git or another
+  # tool needs to find it): a status of its own (a usage text, an error, a failed git call), never 124 (still running), 126 or 127
+  # (not executable) or a signal (129 and up). A daemon given no secret file stops at once; nothing here may stay running or
+  # reach a network.
   set +e
-  timeout 20 env -i SECRET_FILE=/nonexistent "$out" --help </dev/null >/dev/null 2>&1; rc=$?
+  timeout 20 env -i PATH="$PATH" SECRET_FILE=/nonexistent "$out" --help </dev/null >/dev/null 2>&1; rc=$?
   set -e
   if [ "$rc" -eq 124 ] || [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ] || [ "$rc" -ge 129 ]; then echo "$out does not start as expected (status $rc)" >&2; exit 1; fi
 done
