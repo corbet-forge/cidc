@@ -1,0 +1,16 @@
+# cidc
+
+<!-- ccid:security:begin (rendered by ccid render; do not edit by hand) -->
+**Security and dependencies:** watched by Renovate (with OSV vulnerability alerts); an update is merged only when its tests pass. See the [security policy](SECURITY.md).
+<!-- ccid:security:end -->
+
+The checks letter of the forge family `cid`: the checks and proofs a change must pass.
+
+The packages of this letter are the members of one Cargo workspace, each in a directory of its own.
+
+| Package | Kind | What | Where |
+|---|---|---|---|
+| `buildinputs` | binary | Checks that every repository path a delivered Nix configuration reads is a declared build input | [`buildinputs/`](buildinputs/README.md) |
+| `drvpaths` | binary | The per-commit record of what the system and home configurations of a flake repository evaluate to, computed once and kept | [`drvpaths/`](drvpaths/README.md) |
+
+CI is declared once, in `.ci/ccid.toml`.

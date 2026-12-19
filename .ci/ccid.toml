@@ -1,0 +1,20 @@
+schema = 1
+project = "cidc"
+
+[render]
+render_schema = 3
+
+[verdict]
+jobs = ["verify"]
+
+# Formatting, Clippy with warnings denied and the unit tests of every member of the workspace.
+[checks.test]
+kind = "cargo"
+workspace = true
+
+[jobs.verify]
+scheduler = "forgejo"
+runs_on = "linux"
+checks = ["test"]
+workflow = "ci"
+command = ["ccid:run-declared-checks"]
