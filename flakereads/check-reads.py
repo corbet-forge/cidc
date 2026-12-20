@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""What a flake check reads, and which checks a change selects.
+
+A check's evaluation is a function of the repository files it reads and of the locked inputs (flake.lock, which every
+evaluation reads). Evaluating a check in a process of its own under strace records what that process touched:
+
+  parse STRACE ROOT [--lock FILE [--drv A --drv-perturbed B]]
+                                 the reads of one evaluation as JSON: {"files": [...], "dirs": [...], "absent": [...]}
+                                   files   repository paths it opened, stat'ed or read a link of (a call whose result the trace
+                                           does not show, an interleaved thread's `<unfinished ...>`, counts as read)
+                                   dirs    directories it listed (readDir, a file set): any change below them counts
+                                   absent  paths it probed that did not exist: their creation counts
+                                 With --lock (the flake.lock the evaluation ran on) it adds "lock": {"inputs", "opens", "sensitive", "shape"}:
+                                   inputs  the lock nodes whose source tree the evaluation touched (its store path follows from the node's
+                                           narHash: source_path), by node name
+                                   opens   how often flake.lock was opened: 1 is Nix loading it, more is a Nix expression reading it
+                                   sensitive  whether the derivation moves with the metadata of the inputs (rev, lastModified, revCount),
+                                           which an evaluation can read without opening a file: true when --drv (the derivation of the
+                                           traced evaluation) and --drv-perturbed (the same check evaluated on a lock with other
+                                           metadata, perturb-lock) differ or the latter is empty (the evaluation failed); absent when not measured
+                                   shape   the structure of the lock (node names, input edges, original references)
+  select READS_DIR NAME... [--lock-old FILE --lock-new FILE]
+                                 of the named checks, those a change touches, one per line; the change is the list of changed
+                                 paths on stdin (git diff --name-only --no-renames). A check without READS_DIR/NAME.json (never
+                                 traced, or new) is selected. The reason for each selection goes to stderr.
+                                 flake.lock is read by every evaluation, so a change of it used to select every check. With both lock
+                                 files given, it selects (by lock_touches) the checks that touched a changed input, and every check whose
+                                 trace cannot tell (no "lock" section, a changed structure, an expression that reads the lock or the
+                                 metadata of an input, no input identified). A change of the structure itself selects every check.
+  perturb-lock FILE              FILE with other rev, lastModified and revCount in every locked node (the narHash stays, so the sources
+                                 are the same store paths): the lock the metadata measurement evaluates on
+  lock-delta OLD NEW             the lock nodes whose locked source differs, as JSON, or null when the structure differs (debugging)
+
+Why that is enough: evaluation is pure, so an evaluation whose read files, listed directories and probed paths are all as they
+were takes the same path and reads the same files again, and yields the same derivation. Not covered, by design: the time of
+the commit (self.lastModified, cert-expiry); a periodic full run covers it.
+
+The same holds for the inputs: an evaluation that never touched the source tree of a locked input, never read the lock itself
+and whose derivation does not move when the metadata of the inputs does (measured with a perturbed lock) yields the same
+derivation when only that input moves. Not covered, by design: an input's narHash used as a bare string without touching its tree
+(the perturbation keeps it, or the source would not be found); the daily full run covers that, too.
+"""
+import base64
+import hashlib
+import json
+import os
+import re
+import sys
+
+STORE = "/nix/store"
+NIX32 = "0123456789abcdfghijklmnpqrsvwxyz"
+
+CALL = re.compile(r"^(?:\[pid\s+)?(\d+)\]? ([a-z0-9_]+)\((.*)$")
+QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"')
+FD = re.compile(r"^(AT_FDCWD|-?\d+)(?:<([^>]*)>)?")
+
+
+def unescape(s):
+    return re.sub(r"\\(.)", lambda m: m.group(1), s)
+
+
+def nix32(raw):
+    """Nix's base-32 text of a byte string (the characters of a store path's hash part)."""
+    out = []
+    for i in range((len(raw) * 8 + 4) // 5 - 1, -1, -1):
+        j, k = divmod(i * 5, 8)
+        c = (raw[j] >> k) | ((raw[j + 1] << (8 - k)) if j + 1 < len(raw) else 0)
+        out.append(NIX32[c & 0x1F])
+    return "".join(out)
+
+
+def source_path(nar_hash, name="source", store=STORE):
+    """The store path Nix gives the source tree of a locked input: a fixed-output path of its NAR hash (sha256-<base64>)."""
+    algo, _, b64 = nar_hash.partition("-")
+    if algo != "sha256":
+        return None
+    fingerprint = f"source:sha256:{base64.b64decode(b64).hex()}:{store}:{name}".encode()
+    folded = bytearray(20)
+    for i, b in enumerate(hashlib.sha256(fingerprint).digest()):
+        folded[i % 20] ^= b
+    return f"{store}/{nix32(bytes(folded))}-{name}"
+
+
+def lock_shape(lock):
+    """A fingerprint of the structure of a flake.lock: which nodes exist, how they are wired, what the flake asked for. A bump of an
+    input changes none of it; adding, removing or renaming an input, or following another one, does."""
+    nodes = lock.get("nodes", {})
+    shape = {
+        "root": lock.get("root"),
+        "version": lock.get("version"),
+        "nodes": {n: {"inputs": v.get("inputs", {}), "original": v.get("original"), "flake": v.get("flake", True)} for n, v in nodes.items()},
+    }
+    return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()
+
+
+def lock_delta(old, new):
+    """The names of the lock nodes whose locked source differs, or None when the structure differs (every check is then touched)."""
+    if lock_shape(old) != lock_shape(new):
+        return None
+    return {n for n, v in old["nodes"].items() if v.get("locked") != new["nodes"][n].get("locked")}
+
+
+def read_lock(path):
+    try:
+        with open(path) as fh:
+            lock = json.load(fh)
+        return lock if isinstance(lock.get("nodes"), dict) else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def perturb_lock(lock):
+    """The same lock with other metadata in every locked node: another rev, lastModified and revCount. The narHash stays, so Nix finds
+    the same source trees (store paths) and an evaluation sees nothing but the other metadata."""
+    out = json.loads(json.dumps(lock))
+    for node in out["nodes"].values():
+        locked = node.get("locked")
+        if not locked:
+            continue
+        if isinstance(locked.get("rev"), str) and locked["rev"]:
+            locked["rev"] = ("e" if locked["rev"][0] == "f" else "f") + locked["rev"][1:]
+        for key in ("lastModified", "revCount"):
+            if isinstance(locked.get(key), int):
+                locked[key] += 7
+    return out
+
+
+def lock_reads(store_roots, lock_opens, lock, drv=None, drv_perturbed=None):
+    """The "lock" section of a trace (see the docstring): store_roots are the store paths the evaluation touched."""
+    by_path = {}
+    for name, node in lock["nodes"].items():
+        h = (node.get("locked") or {}).get("narHash")
+        path = source_path(h) if h else None
+        if path:
+            by_path.setdefault(path, []).append(name)
+    section = {"inputs": sorted({n for r in store_roots for n in by_path.get(r, [])}), "opens": lock_opens, "shape": lock_shape(lock)}
+    if drv is not None and drv_perturbed is not None:
+        section["sensitive"] = not drv or not drv_perturbed or drv != drv_perturbed
+    return section
+
+
+def parse(trace, root, lock=None, drv=None, drv_perturbed=None):
+    root = os.path.realpath(root)
+    files, dirs, absent = set(), set(), set()
+    store_roots, lock_opens = set(), 0
+    for line in open(trace, errors="replace"):
+        m = CALL.match(line)
+        if not m:
+            continue  # "<... resumed>" halves, signals, exits: the path was on the call's own line
+        call, args = m.group(2), m.group(3)
+        path = None
+        if call == "getdents64":
+            fd = FD.match(args)
+            path = fd.group(2) if fd else None
+        elif args.startswith('"'):  # open, stat, access, readlink, execve: the path first
+            q = QUOTED.match(args)
+            path = unescape(q.group(1)) if q else None
+        else:  # the *at calls: a directory descriptor, then the path
+            fd = FD.match(args)
+            q = QUOTED.search(args, fd.end()) if fd else None
+            if fd and q:
+                rel = unescape(q.group(1))
+                if rel.startswith("/"):
+                    path = rel
+                elif fd.group(2):
+                    path = os.path.join(fd.group(2), rel) if rel else fd.group(2)
+                elif fd.group(1) == "AT_FDCWD":
+                    path = None  # relative to the process's directory: not the flake's (the evaluation names absolute paths)
+            elif fd and fd.group(2):
+                path = fd.group(2)  # fstat-like: the descriptor itself
+        if not path:
+            continue
+        path = os.path.normpath(path)
+        if path.startswith(STORE + "/"):
+            store_roots.add("/".join(path.split("/")[:4]))  # the source tree of an input is a store path of its own
+            continue
+        if path == root:
+            rel = "."
+        elif path.startswith(root + "/"):
+            rel = path[len(root) + 1:]
+        else:
+            continue
+        if rel == "flake.lock" and call in ("open", "openat", "openat2") and ") = -1 " not in line:
+            lock_opens += 1  # an unfinished call counts, too
+        if call == "getdents64":
+            dirs.add(rel)
+        elif "<unfinished ...>" not in line and re.search(r"\) = -1 ENOENT", line):
+            absent.add(rel)
+        else:
+            files.add(rel)
+    absent -= files
+    # a directory that was only stat'ed or opened (to list it, or on the way to a file) is not an input by itself
+    files = {f for f in files if not os.path.isdir(os.path.join(root, f))}
+    reads = {"files": sorted(files), "dirs": sorted(dirs), "absent": sorted(absent)}
+    if lock is not None:
+        reads["lock"] = lock_reads(store_roots, lock_opens, lock, drv, drv_perturbed)
+    return reads
+
+
+def touches(reads, path, files=True):
+    """The reason a changed path touches these reads, or None. files=False leaves out the rule "it opened that very file" (flake.lock,
+    whose reads lock_touches judges per input); a listed directory or a probed path still counts."""
+    if files and path in reads["files"]:
+        return f"reads {path}"
+    for d in reads["dirs"]:
+        if d == "." or path.startswith(d + "/"):
+            return f"lists {d}/"
+    parts = path.split("/")
+    for i in range(1, len(parts) + 1):
+        if "/".join(parts[:i]) in reads["absent"]:
+            return f"probed {'/'.join(parts[:i])}, which {path} creates"
+    return None
+
+
+def lock_touches(reads, delta, shape):
+    """The reason a change of flake.lock (the nodes in `delta`, the structure `shape` of the new lock) touches these reads, or None.
+    Every doubt answers with a reason: a check is left out only when its trace says it touched no changed input."""
+    lock = reads.get("lock")
+    if not lock:
+        return "its trace has no lock section (traced before the per-input selection)"
+    if lock.get("shape") != shape:
+        return "the structure of flake.lock differs from the one it was traced with"
+    if lock.get("opens") != 1:
+        return f"a Nix expression reads flake.lock itself ({lock.get('opens')} opens)"
+    if lock.get("sensitive") is not False:
+        return "its derivation moves with the metadata of the inputs (or that was not measured)"
+    if not lock.get("inputs"):
+        return "no input it touched could be identified"
+    hit = sorted(set(lock["inputs"]) & delta)
+    return f"touches the changed input {hit[0]}" if hit else None
+
+
+EMPTY_FRACTION = 0.1  # more than this share of empty traces makes the map degenerate
+
+
+def degenerate_map(reads_dir, names):
+    """Why the traces cannot be trusted (a description), or None. A trace of a real evaluation names at least flake.nix; one with no file, no directory and no
+    probed path is an evaluation the tracer did not see. More than EMPTY_FRACTION of the traced checks empty means the producer is broken."""
+    traced = empty = 0
+    for name in names:
+        f = os.path.join(reads_dir, f"{name}.json")
+        try:
+            with open(f) as fh:
+                reads = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        traced += 1
+        if not (reads.get("files") or reads.get("dirs") or reads.get("absent")):
+            empty += 1
+    if traced and empty > traced * EMPTY_FRACTION:
+        return f"{empty} of {traced} traces read nothing"
+    return None
+
+
+def select(reads_dir, names, changed, lock_old=None, lock_new=None):
+    # The per-input rule for flake.lock needs both versions of it; with either one missing or unreadable, or when the structure
+    # differs, flake.lock is a read of every check (touches), as it was.
+    delta = shape = None
+    if "flake.lock" in changed and lock_old and lock_new:
+        old, new = read_lock(lock_old), read_lock(lock_new)
+        if old is not None and new is not None:
+            delta = lock_delta(old, new)
+            shape = lock_shape(new)
+    degenerate = degenerate_map(reads_dir, names)
+    if degenerate:
+        # A map whose traces are empty selects nothing for a path change, which would silently skip checks
+        # if the tracer could not observe evaluations. Select them all, loudly.
+        print(f"check-reads: DEGENERATE MAP: {degenerate}; selecting EVERY check ({len(names)}) instead of trusting it", file=sys.stderr)
+        for name in names:
+            print(name)
+        return
+    for name in names:
+        f = os.path.join(reads_dir, f"{name}.json")
+        if not os.path.exists(f):
+            print(f"{name}: not traced yet", file=sys.stderr)
+            print(name)
+            continue
+        with open(f) as fh:
+            reads = json.load(fh)
+        for p in changed:
+            if p == "flake.lock" and delta is not None:
+                # opening the file is judged per input; listing the directory that holds it (a check over the whole repository) still counts
+                why = touches(reads, p, files=False) or lock_touches(reads, delta, shape)
+            else:
+                why = touches(reads, p)
+            if why:
+                print(f"{name}: {why}", file=sys.stderr)
+                print(name)
+                break
+
+
+def flag(argv, name):
+    """Remove `name VALUE` from argv and return the value (None when absent)."""
+    if name not in argv:
+        return None
+    i = argv.index(name)
+    if i + 1 >= len(argv):
+        raise SystemExit(f"check-reads: {name} needs a value")
+    value = argv[i + 1]
+    del argv[i:i + 2]
+    return value
+
+
+def main(argv):
+    if argv and argv[0] == "parse":
+        argv = list(argv)
+        lock_file = flag(argv, "--lock")
+        drv, drv_perturbed = flag(argv, "--drv"), flag(argv, "--drv-perturbed")
+        lock = read_lock(lock_file) if lock_file else None  # an unreadable lock leaves the section out: every check is then touched by it
+        if len(argv) != 3:
+            print(__doc__, file=sys.stderr)
+            return 2
+        json.dump(parse(argv[1], argv[2], lock, drv, drv_perturbed), sys.stdout)
+        print()
+        return 0
+    if len(argv) >= 2 and argv[0] == "select":
+        argv = list(argv)
+        lock_old, lock_new = flag(argv, "--lock-old"), flag(argv, "--lock-new")
+        changed = [l.strip() for l in sys.stdin if l.strip()]
+        select(argv[1], argv[2:], changed, lock_old, lock_new)
+        return 0
+    if len(argv) == 2 and argv[0] == "perturb-lock":
+        lock = read_lock(argv[1])
+        if lock is None:
+            print("check-reads: the lock file could not be read", file=sys.stderr)
+            return 2
+        json.dump(perturb_lock(lock), sys.stdout, indent=2)
+        print()
+        return 0
+    if len(argv) == 3 and argv[0] == "lock-delta":
+        old, new = read_lock(argv[1]), read_lock(argv[2])
+        if old is None or new is None:
+            print("check-reads: a lock file could not be read", file=sys.stderr)
+            return 2
+        delta = lock_delta(old, new)
+        json.dump(None if delta is None else sorted(delta), sys.stdout)
+        print()
+        return 0
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
