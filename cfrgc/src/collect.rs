@@ -128,6 +128,7 @@ const ANSWER_LIMIT: u64 = 16 * 1024 * 1024;
 /// The settings of the collector's client: HTTPS only, no redirect followed,
 /// no proxy from the environment, 10 s to connect, `timeout` for the exchange.
 fn settings(timeout: Duration) -> cidf::http::Settings {
+    // Every field that matters here is named; any later field takes cidf's default.
     cidf::http::Settings {
         user_agent: cfrgf::agent::user_agent(),
         timeout,
@@ -137,6 +138,7 @@ fn settings(timeout: Duration) -> cidf::http::Settings {
         https_only: true,
         ambient_proxy: false,
         roots: cidf::http::Roots::System,
+        ..cidf::http::Settings::default()
     }
 }
 
