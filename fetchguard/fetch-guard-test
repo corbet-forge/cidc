@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# The test of fetch-guard's verdict (refuses a full kernel build; lists out-of-tree modules, warns on a locally built ZFS module), on saved dry-run outputs and saved `nix derivation show` JSON (no nix, no network): every case must give the stated exit code.
+set -euo pipefail
+here=$(dirname "${BASH_SOURCE[0]}")
+work=$(mktemp -d); trap 'rm -r -- "$work"' EXIT
+hash_of() { printf '%s' "$1" | sha256sum | tr -dc 'a-z0-9' | tr '0-9' 'a-j' | head -c 32; }
+h() { printf '/nix/store/%s-%s' "$(hash_of "$1")" "$1"; }   # a store path for NAME
+k() { printf '%s-%s' "$(hash_of "$1")" "$1"; }               # the key `nix derivation show` (format 4) uses for NAME
+fail=0
+case_() { # case_ NAME EXPECTED_EXIT [DERIVATIONS_JSON] [TEXT THE OUTPUT MUST CONTAIN]; the dry-run output on stdin
+  local name=$1 want=$2 got=0 args=() text=${4:-}
+  cat > "$work/out"
+  if [ -n "${3:-}" ]; then printf '%s' "$3" > "$work/drv.json"; args=(--derivations "$work/drv.json"); fi
+  "$here/fetch-guard" --check-output "$work/out" "${args[@]}" > "$work/log" 2>&1 || got=$?
+  if [ "$got" = "$want" ] && { [ -z "$text" ] || grep -qF -- "$text" "$work/log"; }; then echo "ok   $name (exit $got)"
+  else echo "FAIL $name: exit $got, wanted $want${text:+, and the text: $text}"; sed 's/^/     /' "$work/log"; fail=1; fi
+}
+dev_of() { printf '{"%s":{"dynamicOutputs":{},"outputs":["dev"]}}' "$(k "$1")"; }   # an inputs.drvs map: the dev output of NAME
+out_of() { printf '{"%s":{"dynamicOutputs":{},"outputs":["out"]}}' "$(k "$1")"; }   # the same, the out output
+v4() { printf '{"version":4,"derivations":{%s}}' "$1"; }                               # format 4 around "drv":{...},...
+entry() { printf '"%s":{"name":"%s","inputs":{"drvs":%s,"srcs":[]}}' "$(k "$1.drv")" "$1" "$2"; }
+
+case_ "uncached cachyos server kernel and config" 1 <<EOF
+these 4 derivations will be built:
+  $(h linux-cachyos-server-7.2.8.drv)
+  $(h linux-config-7.2.8.drv)
+  $(h initrd-linux-cachyos-server-7.2.8.drv)
+  $(h vm-test-run-unlock-box-vm.drv)
+EOF
+case_ "arch naming with '_' (x86_64)" 1 <<EOF
+these 2 derivations will be built:
+  $(h linux-cachyos-latest-lto-x86_64-v4-7.2.8.drv)
+  $(h nixos-system-node-0-26.11.drv)
+EOF
+case_ "a stock kernel" 1 <<EOF
+these 2 derivations will be built:
+  $(h linux-6.18.52.drv)
+  $(h linux-6.18.52-modules.drv)
+EOF
+case_ "linux-custom and linux-x86_64-v3 names (round 3)" 1 <<EOF
+these 2 derivations will be built:
+  $(h linux-custom-6.18.60.drv)
+  $(h linux-x86_64-v3-6.18.60.drv)
+EOF
+case_ "zfs-kernel against a FETCHED kernel: allowed with a loud WARNING (a risk, not a hard no)" 0 "" "WARNING: a ZFS kernel module is built HERE" <<EOF
+these 2 derivations will be built:
+  $(h zfs-kernel-2.4.0-7.3.1.drv)
+  $(h linux-cachyos-server-7.3.1-modules.drv)
+these 1 paths will be fetched (120.00 MiB download, 600.00 MiB unpacked):
+  $(h linux-cachyos-server-7.3.1)
+EOF
+case_ "an out-of-tree module whose kernel is ALREADY IN THE STORE: found and LISTED" 0 "$(v4 "$(entry v4l2loopback-0.15.1-7.3.1 "$(dev_of linux-cachyos-server-7.3.1.drv)")")" "v4l2loopback-0.15.1-7.3.1" <<EOF
+these 1 derivations will be built:
+  $(h v4l2loopback-0.15.1-7.3.1.drv)
+EOF
+case_ "nvidia-x11 built against the kernel: LISTED" 0 "$(v4 "$(entry nvidia-x11-580.95.05-7.3.1 "$(dev_of linux-cachyos-server-7.3.1.drv)")")" "nvidia-x11-580.95.05-7.3.1" <<EOF
+these 1 derivations will be built:
+  $(h nvidia-x11-580.95.05-7.3.1.drv)
+EOF
+case_ "the older derivation JSON format (inputDrvs, outputs as a list): LISTED" 0 "{\"$(h evdi-1.14.11-6.18.60.drv)\":{\"inputDrvs\":{\"$(h linux-6.18.60.drv)\":[\"dev\"]}}}" "evdi-1.14.11-6.18.60" <<EOF
+these 1 derivations will be built:
+  $(h evdi-1.14.11-6.18.60.drv)
+EOF
+case_ "a CHANGED header (no 'will be built:' line): the kernel is still found" 1 <<EOF
+this derivation is going to be built:
+  $(h linux-cachyos-server-7.2.8.drv)
+EOF
+case_ "the kernel's source pieces alone" 1 <<EOF
+these 2 derivations will be built:
+  $(h linux-src-patched.drv)
+  $(h kernel-intermediate-config.drv)
+EOF
+case_ "the normal box test: kernel fetched, only wrappers built (they take the kernel's out, not its dev)" 0 "$(v4 "$(entry linux-cachyos-server-7.3.1-modules "$(out_of linux-cachyos-server-7.3.1.drv)"),$(entry initrd-linux-cachyos-server-7.3.1 "$(out_of linux-cachyos-server-7.3.1-modules-shrunk.drv)"),$(entry nixos-system-box-26.11 "$(out_of linux-cachyos-server-7.3.1.drv)")")" <<EOF
+these 6 derivations will be built:
+  $(h initrd-linux-cachyos-server-7.3.1.drv)
+  $(h linux-cachyos-server-7.3.1-modules.drv)
+  $(h linux-cachyos-server-7.3.1-modules-shrunk.drv)
+  $(h linux-firmware-20251111-zstd.drv)
+  $(h nixos-system-box-26.11.drv)
+  $(h vm-test-run-unlock-box-vm.drv)
+these 3 paths will be fetched (120.00 MiB download, 600.00 MiB unpacked):
+  $(h linux-cachyos-server-7.3.1)
+  $(h linux-pam-1.7.1)
+  $(h util-linux-2.41.2)
+EOF
+case_ "linux-headers of the kernel's OWN version passes (round 3)" 0 <<EOF
+these 1 derivations will be built:
+  $(h linux-headers-7.3.1.drv)
+these 1 paths will be fetched (120.00 MiB download, 600.00 MiB unpacked):
+  $(h linux-cachyos-server-7.3.1)
+EOF
+case_ "names that only look like kernels: linux-pam, util-linux, linux-firmware, linux-api-headers" 0 <<EOF
+these 4 derivations will be built:
+  $(h linux-pam-1.7.1.drv)
+  $(h util-linux-2.41.2.drv)
+  $(h linux-firmware-20251111.drv)
+  $(h linux-api-headers-6.18.drv)
+EOF
+case_ "nothing to build" 0 <<EOF
+these 1 paths will be fetched (1.00 MiB download, 2.00 MiB unpacked):
+  $(h linux-cachyos-server-7.3.1)
+EOF
+[ "$fail" = 0 ] && echo "fetch-guard-test: all cases pass" || { echo "fetch-guard-test: FAILED"; exit 1; }

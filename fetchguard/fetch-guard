@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# fetch-guard INSTALLABLE...: a `nix build --dry-run` that REFUSES when a KERNEL would be built instead of fetched. Compiling a kernel locally is expensive; an uncached one
+# (an uncached kernel package, a wrong input, a changed overlay) otherwise turns a VM test or system build into hours of compile. Run it before any build that carries a kernel
+# (VM tests, images, host systems). Policy (the rule is about COST, hours of kernel compile): a full kernel build is refused; small out-of-tree modules (DRBD, evdi, cs35l54)
+# may build and are only LISTED. A ZFS module built here gets a loud WARNING (a RISK, not a hard no): one that does not match the running kernel or pool at boot can leave a
+# ZFS root unimportable. The main control is staying on ZFS-compatible kernels, which nixpkgs enforces: its ZFS module is marked broken for an unsupported kernel, so such a host
+# fails at evaluation before anything builds.
+#   fetch-guard --check-output FILE [--derivations JSON]   the same verdict on a saved dry-run output and, optionally, a saved `nix derivation show` of its .drvs
+#                                                          (the guard's own test: fetch-guard-test)
+#
+# What is refused, among the `.drv`s named ANYWHERE in the dry-run output (only derivations to build carry `.drv`; no header is parsed):
+#   - a kernel: any `linux-…-<version>` (stock `linux-6.18.52`, `linux-cachyos-latest-lto-x86_64-v4-7.2.8`, `linux-custom-…`, `linux-x86_64-v3-…`), except the names that are
+#     not kernels: linux-firmware, linux-headers, linux-api-headers, linux-pam, linux-manual;
+#   - its pieces: `linux-src-patched`, `kernel-intermediate-config`, `linux-config-<version>`, the cachyos source tarball.
+# What is LISTED, not refused: out-of-tree modules to build, i.e. `zfs-kernel-*` and any derivation that takes the `dev` output of a kernel derivation (ZFS ones with a
+# WARNING line; read with
+# `nix derivation show`, so found even when the kernel is already in the store). A system, an initrd or the module tree take the kernel's `out`, never its `dev`.
+# A kernel that is only "will be fetched" passes.
+set -euo pipefail
+
+kernel='linux-([a-z0-9_.]+-)*[0-9]+\.[0-9]+[0-9.]*(-rc[0-9]+)?'
+notkernel='linux-(firmware|headers|api-headers|pam|manual)-'
+pieces='linux-src-patched|kernel-intermediate-config|linux-config-[0-9][0-9.]*|cachyos-[0-9][0-9.]*-[0-9]+\.tar\.gz'
+
+strip() { sed -E 's#^(/nix/store/)?[0-9a-z]{32}-##; s#\.drv$##'; }
+
+refused() { # refused OUTPUT: the kernels and kernel pieces to build (none: empty)
+  printf '%s\n' "$1" | grep -oE '/nix/store/[0-9a-z]{32}-[^ /]+\.drv' | sort -u | strip | grep -E "^(($kernel)|$pieces)\$" | grep -vE "^$notkernel" || true
+}
+
+modules() { # modules OUTPUT [DERIVATIONS_JSON]: the out-of-tree kernel modules to build (listed, not refused)
+  local out=$1 shown=${2:-} drvs
+  drvs=$(printf '%s\n' "$out" | grep -oE '/nix/store/[0-9a-z]{32}-[^ /]+\.drv' | sort -u || true)
+  [ -n "$drvs" ] || return 0
+  printf '%s\n' "$drvs" | strip | grep -E '^zfs-kernel-' || true
+  if [ -z "$shown" ]; then shown=$(printf '%s\n' "$drvs" | xargs nix derivation show 2>/dev/null) || { echo "(the derivations could not be read)"; return 0; }; fi
+  jq -r --arg k "^($kernel)\$" --arg n "^$notkernel" '
+    def nm: sub("^(/nix/store/)?[0-9a-z]{32}-"; "") | sub("\\.drv$"; "");
+    (if has("derivations") then .derivations else . end) | to_entries[] | .key as $d
+    | (.value.inputs.drvs // .value.inputDrvs // {}) | to_entries[]
+    | select((.key | nm) as $i | ($i | test($k)) and ($i | test($n) | not))
+    | select((.value | if type == "array" then . else (.outputs // []) end) | index("dev"))
+    | $d | nm' <<<"$shown"
+}
+
+shown=""
+if [ "${1:-}" = --check-output ]; then
+  case $# in
+    2) out=$(cat -- "$2") ;;
+    4) [ "$3" = --derivations ] || { echo "usage: fetch-guard --check-output FILE [--derivations JSON]" >&2; exit 2; }; out=$(cat -- "$2"); shown=$(cat -- "$4") ;;
+    *) echo "usage: fetch-guard --check-output FILE [--derivations JSON]" >&2; exit 2 ;;
+  esac
+  [ -n "$shown" ] || shown='{}'
+else
+  [ $# -gt 0 ] || { echo "usage: fetch-guard INSTALLABLE... | --check-output FILE [--derivations JSON]" >&2; exit 2; }
+  out=$(nix build --dry-run "$@" 2>&1) || { printf '%s\n' "$out" >&2; exit 1; }
+fi
+bad=$(refused "$out" | sort -u | grep -v '^$' || true)
+if [ -n "$bad" ]; then
+  echo "fetch-guard: REFUSED: a kernel would be BUILT, not fetched:" >&2
+  printf '  %s\n' $bad >&2
+  echo "fetch-guard: nothing was built. ${FETCH_GUARD_HINT:-Check the input the kernel comes from.}" >&2
+  exit 1
+fi
+mods=$(modules "$out" "$shown" | sort -u | grep -v '^$' || true)
+[ -z "$mods" ] || { echo "fetch-guard: note: out-of-tree kernel module(s) will be built (allowed: small builds):"; printf '  %s\n' $mods; }
+zfs=$(printf '%s\n' "$mods" | grep -E '^zfs' || true)
+[ -z "$zfs" ] || echo "fetch-guard: WARNING: a ZFS kernel module is built HERE, not fetched ($(printf '%s ' $zfs)): a module that does not match the running kernel or pool at boot can leave a ZFS root unimportable; prefer the cached one" >&2
+echo "fetch-guard: ok ($(printf '%s\n' "$out" | grep -oE '/nix/store/[0-9a-z]{32}-[^ /]+\.drv' | sort -u | grep -c . || true) derivations would be built, no kernel among them)"
