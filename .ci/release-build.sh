@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
-# The files of a cidc release, made by the release run (`ccid release build`; the tests ran on the commit):
+# The files of a cidc release, made by the release run (`cidr release build`; the tests ran on the commit):
 #   buildinputs  checks that every repository path a delivered Nix configuration reads is a declared build input
 #   drvpaths     the per-commit record of what the configurations of a flake repository evaluate to
 # Each file is one static x86_64 Linux binary (musl, linked by the toolchain's own rust-lld), named <program>-v<version>-x86_64-unknown-linux-musl.
 # The version and the output directory come from the release run; promotion adds SHA256SUMS.
 set -euo pipefail
-: "${CCID_RELEASE_DIR:?run by ccid release build}"
-: "${CCID_RELEASE_VERSION:?run by ccid release build}"
+: "${CIDR_RELEASE_DIR:?run by cidr release build}"
+: "${CIDR_RELEASE_VERSION:?run by cidr release build}"
+: "${CIDR_RELEASE_PROGRAM:?run by cidr release build}"
 target=x86_64-unknown-linux-musl
 # The released programs, as directory:package:binary (every package of the list must say the release's version).
-programs=(buildinputs:buildinputs:buildinputs drvpaths:drvpaths:drvpaths)
+# cidr hands one program per build (`CIDR_RELEASE_PROGRAM` is that program's name in .ci/release.toml); only it is built.
+all_programs=(buildinputs:buildinputs:buildinputs drvpaths:drvpaths:drvpaths)
+programs=()
+for program in "${all_programs[@]}"; do
+  [ "${program%%:*}" = "$CIDR_RELEASE_PROGRAM" ] && programs+=("$program")
+done
+[ "${#programs[@]}" -eq 1 ] || { echo "CIDR_RELEASE_PROGRAM=$CIDR_RELEASE_PROGRAM names no released program" >&2; exit 1; }
 root=$(git rev-parse --show-toplevel)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -38,8 +45,8 @@ export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C linker-flavor=ld.lld
 
 for program in "${programs[@]}"; do
   dir=${program%%:*}
-  grep -q "^version = \"$CCID_RELEASE_VERSION\"$" "$work/$dir/Cargo.toml" \
-    || { echo "$dir/Cargo.toml does not say version $CCID_RELEASE_VERSION" >&2; exit 1; }
+  grep -q "^version = \"$CIDR_RELEASE_VERSION\"$" "$work/$dir/Cargo.toml" \
+    || { echo "$dir/Cargo.toml does not say version $CIDR_RELEASE_VERSION" >&2; exit 1; }
 done
 # The toolchain is part of what the checksum means: say which one made these files.
 rustc -vV >&2
@@ -49,7 +56,7 @@ for program in "${programs[@]}"; do rest=${program#*:}; packages+=(-p "${rest%%:
 cargo build --locked --release --target "$target" "${packages[@]}"
 for program in "${programs[@]}"; do
   bin=${program##*:}
-  out="$CCID_RELEASE_DIR/$bin-v${CCID_RELEASE_VERSION}-$target"
+  out="$CIDR_RELEASE_DIR/$bin-v${CIDR_RELEASE_VERSION}-$target"
   install -m 0755 "$CARGO_TARGET_DIR/$target/release/$bin" "$out"
   # A release binary must be static and carry no build path.
   file -b "$out" | grep -q 'static' || { echo "$out is not statically linked: $(file -b "$out")" >&2; exit 1; }
