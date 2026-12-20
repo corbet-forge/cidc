@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Offline tests for seam-check.sh repository directory validation.
+set -euo pipefail
+
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+tool=${SEAM_CHECK_BIN:-$here/seam-check.sh}
+work=$(mktemp -d)
+trap 'rm -r -- "$work"' EXIT
+
+fake_bin="$work/bin"
+mkdir -p "$fake_bin"
+cat > "$fake_bin/nix" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${NIX_CALLED_LOG:?}"
+exit 0
+EOF
+chmod 0755 "$fake_bin/nix"
+
+fail=0
+
+expect_bad_repo() {
+  local label=$1 repo_env=$2
+  shift 2
+  local log="$work/nix-$label.log" stderr="$work/stderr-$label" rc=0
+  rm -f -- "$log" "$stderr"
+  if [ "$repo_env" = unset ]; then
+    env -u SEAM_CHECK_REPO -u SEAM_CHECK_SIBLINGS \
+      PATH="$fake_bin:$PATH" NIX_CALLED_LOG="$log" \
+      bash "$tool" "$@" >/dev/null 2>"$stderr" || rc=$?
+  else
+    env -u SEAM_CHECK_SIBLINGS \
+      SEAM_CHECK_REPO="$repo_env" PATH="$fake_bin:$PATH" NIX_CALLED_LOG="$log" \
+      bash "$tool" "$@" >/dev/null 2>"$stderr" || rc=$?
+  fi
+  if [ "$rc" -ne 1 ]; then
+    printf 'FAIL %s: expected exit 1, got %d\n' "$label" "$rc" >&2
+    cat -- "$stderr" >&2
+    fail=1
+    return
+  fi
+  if [ -e "$log" ]; then
+    printf 'FAIL %s: continued after failed cd and invoked nix: %s\n' "$label" "$(cat -- "$log")" >&2
+    fail=1
+    return
+  fi
+  printf 'ok   %s (exit %d, nix not invoked)\n' "$label" "$rc"
+}
+
+missing="$work/does-not-exist"
+expect_bad_repo "repo-flag-missing-dir" unset --repo "$missing" host-a
+expect_bad_repo "repo-flag-empty" unset --repo "" host-a
+expect_bad_repo "repo-flag-no-arg" unset --repo
+expect_bad_repo "repo-env-missing-dir" "$missing" host-a
+
+if [ "$fail" -eq 0 ]; then
+  printf 'seam-check-test: all cases pass\n'
+else
+  printf 'seam-check-test: FAILED\n' >&2
+  exit 1
+fi
