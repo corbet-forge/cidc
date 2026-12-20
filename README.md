@@ -14,3 +14,7 @@ The packages of this letter are the members of one Cargo workspace, each in a di
 | `drvpaths` | binary | The per-commit record of what the system and home configurations of a flake repository evaluate to, computed once and kept | [`drvpaths/`](drvpaths/README.md) |
 
 CI is declared once, in `.ci/ccid.toml`.
+
+## Licence
+
+LGPL-3.0-only WITH LGPL-3.0-linking-exception (see `LICENSE` and `LICENSES/`).

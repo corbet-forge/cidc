@@ -1,6 +1,7 @@
 [package]
 name = "buildinputs"
 version = "0.1.0"
+license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
 edition = "2024"
 description = "Checks that every repository path a delivered Nix configuration reads is a declared build input"
 publish = false
