@@ -11,6 +11,7 @@ The packages of this letter are the members of one Cargo workspace, each in a di
 | Package | Kind | What | Where |
 |---|---|---|---|
 | `buildinputs` | binary | Checks that every repository path a delivered Nix configuration reads is a declared build input | [`buildinputs/`](buildinputs/README.md) |
+| `cfrgc` | library | Evidence collection and native commit statuses of cfrg; moved here from the cfrg repository with its history | [`cfrgc/`](cfrgc/) |
 | `drvpaths` | binary | The per-commit record of what the system and home configurations of a flake repository evaluate to, computed once and kept | [`drvpaths/`](drvpaths/README.md) |
 
 CI is declared once, in `.ci/ccid.toml`.
