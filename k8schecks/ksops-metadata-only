@@ -1,0 +1,22 @@
+#!/usr/bin/env -S python3 -I
+# Stand-in for KSOPS in offline renders: emits each Secret that a KSOPS generator names
+# in `files:` with its plaintext metadata and its data KEYS, every value empty. Nothing is decrypted: the sops ciphertext is
+# dropped unread, so no key is needed and no secret can reach the output. Exec KRM function: ResourceList in, ResourceList out.
+import sys
+import yaml
+
+rl = yaml.safe_load(sys.stdin)
+fc = rl.get("functionConfig") or {}
+items = list(rl.get("items") or [])
+for f in fc.get("files", []):
+    with open(f) as fh:
+        for doc in yaml.safe_load_all(fh):
+            if not doc:
+                continue
+            doc.pop("sops", None)
+            for k in ("data", "stringData"):
+                if k in doc:
+                    doc[k] = {key: "" for key in doc[k]}
+            items.append(doc)
+rl["items"] = items
+yaml.safe_dump(rl, sys.stdout, sort_keys=False)
