@@ -2,7 +2,7 @@
   "schema": 1,
   "generator": "ccid render v1",
   "tool_revision": "",
-  "manifest_sha256": "3b91655918febe4f3217b5c08fa5f692db3d1e13691fe7198899dcda3096e8ac",
+  "manifest_sha256": "458e5538192fb770515b3d388f94251da15086fb66d0725710d75c7ce6d62b97",
   "jobs": {
     "verify": {
       "job": "verify",
@@ -10,6 +10,7 @@
       "checks": [
         "test",
         "coverage",
+        "ccidbin",
         "portable-paths"
       ],
       "workflow": "ci",

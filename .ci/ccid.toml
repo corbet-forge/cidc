@@ -17,10 +17,15 @@ workspace = true
 kind = "commands"
 commands = [["bash", "coverage/coverage.test.sh"]]
 
+# Offline test of the channel ccid locator against file:// URLs; no network.
+[checks.ccidbin]
+kind = "commands"
+commands = [["bash", "ccidbin/ccidbin.test.sh"]]
+
 [jobs.verify]
 scheduler = "forgejo"
 runs_on = "linux"
-checks = ["test", "coverage"]
+checks = ["test", "coverage", "ccidbin"]
 workflow = "ci"
 command = ["ccid:run-declared-checks"]
 

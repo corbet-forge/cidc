@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# ccidbin: print the path of a released ccid, one line; exit 1 with the reason on stderr when none can be had. Nothing is built.
+# Order: CCID_BIN, a ccid on PATH, then the release the ccid channel selects for this platform, verified by the channel's sha256 on every use:
+#   the runner's tool root (CCID_TOOL_ROOT/ccid/<revision>/<triple>/ccid, provisioned by the runner) when it holds that release,
+#   else a download by digest into ${XDG_CACHE_HOME:-~/.cache}/ccid-channel/<revision>/ccid (the cache check-changed always used).
+# A channel that cannot be fetched falls back to the last copy this user saw (last-good.json), as the CI shim does.
+# Env: CCIDBIN_FORGE (default https://forge.corbet.ch), CCID_CHANNEL_URL, CCID_TOOL_URL, CCID_TOOL_ROOT,
+#      CCID_FORGE_TOKEN (read only; else the git credential helper; a fetch the token cannot read is retried anonymously: a job token reaches its own repository only).
+# Callers: local check runners and adapter renderers that invoke the channel-selected ccid.
+set -euo pipefail
+say() { echo "ccidbin: $*" >&2; }
+if [ -n "${CCID_BIN:-}" ] && command -v "$CCID_BIN" > /dev/null; then command -v "$CCID_BIN"; exit 0; fi
+if command -v ccid > /dev/null; then command -v ccid; exit 0; fi
+[ "$(uname -s)" = Linux ] || { say "only Linux releases are provisioned here"; exit 1; }
+triple=$(uname -m)-unknown-linux-gnu
+forge=${CCIDBIN_FORGE:-https://forge.corbet.ch}
+chan_url=${CCID_CHANNEL_URL:-$forge/corbet-forge/ccid/raw/branch/main/channel.json}
+tool_url=${CCID_TOOL_URL:-$forge/api/packages/corbet-forge/generic/ccid}
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/ccid-channel
+token=${CCID_FORGE_TOKEN:-$(printf 'protocol=https\nhost=%s\n\n' "${forge#*://}" | GIT_TERMINAL_PROMPT=0 git credential fill 2> /dev/null | sed -n 's/^password=//p' || true)}
+# fetch URL [curl args...]: with the token when there is one, then anonymously. -q: no ~/.curlrc (a file every job of a runner can write).
+fetch() {
+  local url=$1; shift
+  if [ -n "$token" ] && curl -q -fsSL --retry 2 -H "Authorization: token $token" "$@" "$url" 2> /dev/null; then return 0; fi
+  curl -q -fsSL --retry 2 "$@" "$url" 2> /dev/null
+}
+sha_of() { sha256sum < "$1" | cut -d' ' -f1; }
+mkdir -p "$cache"
+if chan=$(fetch "$chan_url" --max-time 30) && [ -n "$chan" ]; then
+  part=$(mktemp "$cache/last-good.json.XXXXXX") && printf '%s' "$chan" > "$part" && mv -f -- "$part" "$cache/last-good.json"
+elif [ -r "$cache/last-good.json" ]; then
+  chan=$(cat "$cache/last-good.json"); say "channel unreachable: using the last known channel file"
+else
+  say "cannot fetch the ccid channel and no earlier copy exists"; exit 1
+fi
+rev=$(jq -r '(.classes.linux // .default).revision' <<< "$chan" 2> /dev/null || true)
+sha=$(jq -r '(.classes.linux // .default).sha256' <<< "$chan" 2> /dev/null || true)
+[[ $rev =~ ^[0-9a-f]{40}$ && $sha =~ ^[0-9a-f]{64}$ ]] || { say "the channel names no usable ccid release"; exit 1; }
+root_tool=${CCID_TOOL_ROOT:+$CCID_TOOL_ROOT/ccid/$rev/$triple/ccid}
+if [ -n "$root_tool" ] && [ -x "$root_tool" ] && [ "$(sha_of "$root_tool")" = "$sha" ]; then echo "$root_tool"; exit 0; fi
+tool=$cache/$rev/ccid
+if [ ! -x "$tool" ] || [ "$(sha_of "$tool")" != "$sha" ]; then
+  mkdir -p "$cache/$rev"; part=$(mktemp "$cache/$rev/dl.XXXXXX")
+  fetch "$tool_url/$rev/ccid-$triple" --max-time 600 -o "$part" || { rm -f -- "$part"; say "cannot download ccid $rev"; exit 1; }
+  [ "$(sha_of "$part")" = "$sha" ] || { rm -f -- "$part"; say "ccid $rev does not match the channel's sha256: refusing to run it"; exit 1; }
+  chmod 755 "$part"; mv -f -- "$part" "$tool"
+fi
+# checked again right before use: the cache is a directory other processes of this user can write
+[ "$(sha_of "$tool")" = "$sha" ] || { say "ccid at $tool does not match the channel's sha256: refusing to run it"; exit 1; }
+echo "$tool"
