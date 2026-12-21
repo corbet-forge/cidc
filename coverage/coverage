@@ -11,15 +11,25 @@
 # The instrumented build goes to its own target directory (CARGO_LLVM_COV_TARGET_DIR), so it never invalidates or
 # pollutes the normal target dir that the compile cache serves.
 #
-# Usage: coverage [--lcov --output-path cov/lcov.info | --json --output-path cov/report.json | ...]
+# Usage: coverage [cargo llvm-cov arguments...]
+#        coverage [--lcov --output-path cov/lcov.info | --json --output-path cov/report.json | ...]
 #        coverage --workspace --all-targets
+#
+# Environment:
+#   CARGO_LLVM_COV_TARGET_DIR  Separate target directory for the instrumented build
+#                              (default: target/llvm-cov-target; a caller's value is preserved).
+#   COVERAGE_DOC_HINT          Optional replacement for the hint printed when a nightly-only
+#                              flag is refused, so callers can point at their own documentation
+#                              without this public wrapper carrying their private paths.
+#                              Default: use line/region coverage on stable ('-C instrument-coverage').
 set -euo pipefail
 
 for a in "$@"; do
   case "$a" in
     --branch | --doctests | --mcdc)
       echo "coverage: $a is nightly-only (it needs a second compiler and a second copy of every crate in the cache)." >&2
-      echo "coverage: use line/region coverage on stable ('-C instrument-coverage')." >&2
+      hint=${COVERAGE_DOC_HINT:-"use line/region coverage on stable ('-C instrument-coverage')."}
+      echo "coverage: $hint" >&2
       exit 2
       ;;
     --help | -h)

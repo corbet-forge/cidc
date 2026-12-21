@@ -6,7 +6,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 COV="${1:-$HERE/coverage}"
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'rm -r -- "$work"' EXIT
 fail=0
 ok() { printf 'ok: %s\n' "$*"; }
 bad() { printf 'FAIL: %s\n' "$*" >&2; fail=1; }
@@ -40,5 +40,15 @@ run --json >/dev/null
 expect "$(cat "$work/dir")" "target/llvm-cov-target" "the default is stable"
 env PATH="$work/bin:$PATH" CARGO_ARGS="$work/args" CARGO_DIR="$work/dir" CARGO_LLVM_COV_TARGET_DIR=/tmp/cov bash "$COV" --json >/dev/null
 expect "$(cat "$work/dir")" "/tmp/cov" "an explicit CARGO_LLVM_COV_TARGET_DIR is kept"
+
+# 4. COVERAGE_DOC_HINT overrides the hint line printed for a refused flag
+rm -f "$work/args"
+if env PATH="$work/bin:$PATH" CARGO_ARGS="$work/args" CARGO_DIR="$work/dir" COVERAGE_DOC_HINT="custom hint for callers." bash "$COV" --lcov --branch > "$work/out" 2>&1; then
+  bad "--branch was accepted with COVERAGE_DOC_HINT set"
+else
+  grep -Fq "coverage: custom hint for callers." "$work/out" && ok "COVERAGE_DOC_HINT overrides the hint line" || bad "COVERAGE_DOC_HINT did not override the hint line"
+  grep -Fq "use line/region coverage on stable" "$work/out" && bad "default hint leaked despite COVERAGE_DOC_HINT" || ok "default hint is replaced by COVERAGE_DOC_HINT"
+fi
+[ ! -e "$work/args" ] && ok "cargo is not called for a refused flag with COVERAGE_DOC_HINT" || bad "cargo ran for --branch with COVERAGE_DOC_HINT"
 
 exit "$fail"
