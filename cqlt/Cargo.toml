@@ -1,21 +1,15 @@
 [package]
 name = "cqlt"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
 description = "Deterministic organization and repository quality checks over explicit evidence"
-license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
-repository = "https://git.corbet.ch/corbet-libre/cqlt"
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.11"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 
-[lints.rust]
-unsafe_code = "forbid"
-unused_must_use = "deny"
-
-[lints.clippy]
-dbg_macro = "deny"
-todo = "deny"
-unimplemented = "deny"
+[lints]
+workspace = true
