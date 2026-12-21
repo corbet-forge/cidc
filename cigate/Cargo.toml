@@ -1,0 +1,19 @@
+[package]
+name = "cigate"
+version = "0.1.0"
+edition = "2024"
+license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
+description = "The publication gate: nothing unchecked is ever published (Rust parity of ci-gate.sh)"
+publish = false
+
+[dependencies]
+cidf.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

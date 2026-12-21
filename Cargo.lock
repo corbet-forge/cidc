@@ -215,6 +215,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cigate"
+version = "0.1.0"
+dependencies = [
+ "cidf",
+ "clap",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "clap"
 version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"

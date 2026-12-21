@@ -66,3 +66,33 @@ Both suites are offline and use a stub `curl`:
 sh cigate/ci-gate.test.sh        # the gate itself, [CI SKIP] parents, per-host release, newer-green
 sh cigate/ci-gate-render.test.sh # several required workflows and the [CI SKIP] decision
 ```
+
+## The `cigate` binary
+
+The same gate as a Rust binary (`cigate`, crate in this directory), built on
+`cidf`'s HTTP client with no new external dependencies. It reads the same
+environment variables as the shell library and prints the same lines with
+the same exit codes (0 passed/skipped/absent, 1 failed/timed out, 2 refused).
+
+| Subcommand | Shell function |
+|---|---|
+| `cigate wait <sha>` | `fleet_ci_gate` |
+| `cigate wait-all <sha>` | `fleet_ci_gate_all` |
+| `cigate extra <sha>` | `fleet_ci_gate_extra` |
+| `cigate render-state <sha>` | `fleet_ci_gate_render_state` |
+| `cigate render-skips-ci <sha>` | `fleet_render_commit_skips_ci` |
+| `cigate host-gate <flake-ref>` | `fleet_ci_host_gate_setup` |
+| `cigate newer-green <sha>` | `fleet_ci_newer_green` |
+
+```sh
+cargo run -p cigate -- wait "$SOURCE_REVISION"
+FLEET_CI_GATE_TIMEOUT=0 cargo run -p cigate -- wait-all "$SOURCE_REVISION"
+```
+
+`--api URL` overrides `FLEET_CI_GATE_API`; `--token-file PATH` overrides
+`FORGEJO_TOKEN_FILE`. `host-gate` prints `NIXDEPLOY_HOSTS=<hosts>` (or
+writes `<hosts>` to `--export-hosts-file PATH`) when narrowed, and exits 1
+when no host may publish.
+
+Tests: `cargo test -p cigate` runs every scenario of both shell suites
+against a loopback mock Forgejo server, fully offline.

@@ -3,6 +3,7 @@
 #   buildinputs  checks that every repository path a delivered Nix configuration reads is a declared build input
 #   drvpaths     the per-commit record of what the configurations of a flake repository evaluate to
 #   secretfreeze the encrypted stores of a repository are frozen: no new secret store file may be tracked
+#   cigate     the publication gate: nothing unchecked is ever published (waits for the ci verdict of a commit)
 # Each file is one static x86_64 Linux binary (musl, linked by the toolchain's own rust-lld), named <program>-v<version>-x86_64-unknown-linux-musl.
 # The version and the output directory come from the release run; promotion adds SHA256SUMS.
 set -euo pipefail
@@ -12,7 +13,7 @@ set -euo pipefail
 target=x86_64-unknown-linux-musl
 # The released programs, as directory:package:binary (every package of the list must say the release's version).
 # cidr hands one program per build (`CIDR_RELEASE_PROGRAM` is that program's name in .ci/release.toml); only it is built.
-all_programs=(buildinputs:buildinputs:buildinputs drvpaths:drvpaths:drvpaths secretfreeze:secretfreeze:secretfreeze)
+all_programs=(buildinputs:buildinputs:buildinputs drvpaths:drvpaths:drvpaths secretfreeze:secretfreeze:secretfreeze cigate:cigate:cigate)
 programs=()
 for program in "${all_programs[@]}"; do
   [ "${program%%:*}" = "$CIDR_RELEASE_PROGRAM" ] && programs+=("$program")
