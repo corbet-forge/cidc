@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "all_hosts": ["host-a", "host-b"],
+  "all_planes": ["plane-a"],
+  "always_sets": ["ci-scripts", "ci-nix", "ci-workloads"],
+  "quick_sets": ["ci-scripts"],
+  "always_checks": ["no-home-in-names"],
+  "docs_globs": ["*.md", "docs/*"],
+  "host_rules": [
+    { "globs": ["hosts/host-a/*"], "hosts": ["host-a"] },
+    { "globs": ["hosts/plane-only/*"], "hosts": [], "planes": ["plane-a"] },
+    { "globs": ["hosts/*", "flake.nix"], "hosts": "all" }
+  ],
+  "plane_rules": [
+    { "globs": ["hosts/plane-a*"], "planes": ["plane-a"] },
+    { "globs": ["modules/system-manager/*"], "planes": "all" }
+  ],
+  "hosts_select_all_planes": true,
+  "render_globs": ["kubernetes/*", "hosts/*", "flake.nix"],
+  "extra_always": ["scripts/timing.test.sh"],
+  "trailer_host": "host-a",
+  "trailer_key": "Host-Allow-Units",
+  "fleet_reads_ref": "refs/verdicts/fleet-reads",
+  "ccid_repository": "org/repo",
+  "ccid_owner": "org"
+}

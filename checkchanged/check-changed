@@ -1,0 +1,699 @@
+#!/usr/bin/env bash
+# check-changed: the pre-push check command. It reads what a change touches, runs every check ci would run for it, in parallel, prints one
+# line per check and exits non-zero on any red. Run it before every push to main; a green run here is what ci runs, minus the VM tests.
+#
+#   check-changed [--repo DIR] [--plan-config PATH] [--base REV] [--plan [--json]] [--quick] [--map DIR|none [--require-map]] [--no-render] [--keep-logs]
+#   check-changed --reads READS_DIR [--set NAME] --base REV        (--fleet READS_DIR: the same with --set ci-fleet)
+#
+#   --repo DIR   the repository to plan or check (default: git rev-parse --show-toplevel in the current directory, else the current directory)
+#   --plan-config PATH
+#                the JSON plan configuration: host and plane names, the path rules that select them, the
+#                check sets and checks that always run, the documentation and render globs, and the
+#                fleet selection settings. Default: $CHECK_CHANGED_PLAN_CONFIG, else
+#                configs/ci/check-plan.json under the repository root when present. A non---reads
+#                invocation without a readable plan config fails closed (exit 2); see
+#                plan-schema.example.json in this directory for the schema.
+#   --base REV   the change is the diff from REV to the working tree (default: origin/main, after a fetch; the merge base with HEAD)
+#   --plan       print what would run, run nothing
+#   --json       with --plan: the plan as one JSON object on stdout, nothing else ({base, changed, docs_only, sets, checks, hosts,
+#                planes, render, render_why, extra, fleet, fleet_map}: sets and checks are what the check runner gets, hosts the host evaluations
+#                among the checks, planes the system-manager plane builds among them, render whether the render runs, extra the script run lines, fleet the selected
+#                fleet checks below). Hosts and planes preserve first-seen order without duplicates.
+#   --map DIR    the traced reads of the fleet checks (default: the commit named by fleet_reads_ref of origin, which every traced
+#                fleet-checks run publishes; `none`: no fleet selection)
+#   --require-map  fail CLOSED when the fleet selection is unavailable: the map cannot be fetched (the git error is shown, the fetch is tried
+#                CHECK_CHANGED_FETCH_TRIES=3 times), the map holds no trace, or the reads selector fails: exit 2, nothing on stdout. A missing map
+#                must never read as "no fleet check is touched". Not with `--map none`. Without it a missing map is a warning on stderr and
+#                `fleet_map` is null. Every git command here takes its credentials from the caller's git configuration: the environment
+#                (GIT_CONFIG_COUNT/KEY/VALUE, e.g. http.extraHeader) or a credential helper.
+#   --ccid       run the declared ci jobs through the ccid engine on the snapshot, with the shared verdict store
+#                (CCID_RESULT_CACHE, else CHECK_CHANGED_RESULT_CACHE): local = CI. The default; CHECK_CHANGED_ENGINE=legacy runs the old runner.
+#                Needs a released ccid on PATH or in CCID_BIN, and CHECK_CHANGED_FORGE_URL set.
+#   --quick      the local pre-push check: the static checks and the script tests only (the quick sets: a test whose inputs did not change is a
+#                cache hit), no evaluation of checks or hosts, no render.
+#   --no-render  skip the render (only when you are certain no rendered input changed; the plan says why it ran)
+#   --reads DIR  the checks of the set NAME (--set, default ci-fleet) that the commits REV..HEAD touch, one per line, and nothing else:
+#                DIR holds what each check's evaluation read; the reads selector selects the checks whose read files, listed directories or
+#                probed paths the commits change, and every check without a trace. No change selects nothing.
+#
+# The mapping is declared in the plan config, not in this script: host_rules fires first-match-wins per path (a rule with an
+# empty hosts list is an explicit stop that keeps a path out of the catch-all), plane_rules and render_globs evaluate
+# independently per path, and every path that selects a host evaluation also selects the plane builds when
+# hosts_select_all_planes is true. The mapping errs on the side of running.
+#
+# The render needs commits, so it works on a snapshot commit of your working tree (tracked, changed and untracked files, no side effect
+# on your index, branch or files). Untracked files are included in every check by `git add -N` of a temporary index, not of yours.
+#
+# Environment (see README.md in this directory for the full list):
+#   CHECK_CHANGED_PLAN_CONFIG   plan config path (lower precedence than --plan-config)
+#   CHECK_CHANGED_READS_BIN     the reads selector (default: ../flakereads/check-reads.py next to this script)
+#   CHECK_CHANGED_CACHED_BIN    the check runner (default: ../checkscached/checks-cached.sh next to this script,
+#                               or tools/checks-cached.sh under the repository root when present there)
+#   CHECK_CHANGED_LOCK_CMD      optional lock command prefix wrapping the heavy jobs (word-split; unset runs them directly)
+#   CHECK_CHANGED_FORGE_URL     forge base URL, required when a ccid job runs
+#   CHECK_CHANGED_RESULT_CACHE  shared verdict store for ccid jobs (CCID_RESULT_CACHE takes precedence)
+#   CHECK_CHANGED_WORKLOADS_URL override for the workloads input of the legacy runner
+#   CHECK_CHANGED_CCIDBIN       path to the ccid provisioner helper
+#   CHECK_CHANGED_TRAILER_DOC   hint printed with the trailer error message
+#   CHECK_CHANGED_ENGINE        ccid (default) or legacy
+#   CHECK_CHANGED_FETCH_TRIES / CHECK_CHANGED_FETCH_BACKOFF   fleet map fetch retries
+#   CHECK_CHANGED_FULL          set to silence the full-run notice
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: check-changed [--repo DIR] [--plan-config PATH] [--base REV] [--plan [--json]]
+                     [--quick] [--map DIR|none [--require-map]] [--no-render] [--keep-logs]
+       check-changed --reads READS_DIR [--set NAME] --base REV
+
+Plan (and optionally run) the checks a change touches. The path-to-host, path-to-plane and path-to-render
+mapping, the check sets and checks, and every private name live in the JSON plan config, not in this script.
+
+Options:
+  --repo DIR           Repository to plan or check (default: the git toplevel of the current
+                       directory, else the current directory).
+  --plan-config PATH   JSON plan config (default: $CHECK_CHANGED_PLAN_CONFIG, else
+                       configs/ci/check-plan.json under the repository root when present).
+                       A non---reads invocation without a readable plan config exits 2.
+  --base REV           Diff REV..working tree (default: merge base with origin/main after a fetch).
+  --plan               Print what would run, run nothing.
+  --json               With --plan: one JSON object on stdout ({base, changed, docs_only, sets,
+                       checks, hosts, planes, render, render_why, extra, fleet, fleet_map}).
+  --map DIR|none       Traced-reads directory for the fleet selection (default: the fleet_reads_ref
+                       commit of origin; none: no fleet selection).
+  --require-map        Exit 2 when the fleet selection is unavailable (not with --map none).
+  --ccid / --legacy    Run through the ccid engine (default) or the legacy in-script runner.
+  --quick              Static checks and script tests only; no evaluation, no render.
+  --no-render          Skip the render step.
+  --keep-logs          Keep the run directory (logs of red runs are kept either way).
+  --reads DIR          Print the named set's checks the commits REV..HEAD touch, one per line.
+  --fleet DIR          Alias for --reads DIR with --set ci-fleet.
+  --set NAME           Check set for --reads/--fleet (default ci-fleet).
+  -h, --help           Print this usage and exit 0.
+
+Exit codes: 0 = plan printed / all checks green / nothing to check, 1 = a check failed,
+2 = refused (bad argument, bad revision, no readable plan config, unavailable fleet map
+under --require-map, or a required setting such as CHECK_CHANGED_FORGE_URL missing).
+EOF
+}
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+
+base=
+repo_arg=
+plan_config_arg=
+fleet=
+reads_set=ci-fleet
+json=0
+plan=0
+render=1
+engine=${CHECK_CHANGED_ENGINE:-ccid}
+[ "$engine" != legacy ] || engine=
+quick=0
+keep=0
+map=
+require_map=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    --repo) repo_arg=${2:?--repo needs a directory}; shift 2 ;;
+    --plan-config) plan_config_arg=${2:?--plan-config needs a path}; shift 2 ;;
+    --base) base=${2:?--base needs a revision}; shift 2 ;;
+    --plan) plan=1; shift ;;
+    --json) json=1; shift ;;
+    --no-render) render=0; shift ;;
+    --quick) quick=1; shift ;;
+    --keep-logs) keep=1; shift ;;
+    --ccid) engine=ccid; shift ;;
+    --legacy) engine=; shift ;;
+    --fleet | --reads) fleet=${2:?$1 needs the directory of the traces}; shift 2 ;;
+    --set) reads_set=${2:?--set needs a check set}; shift 2 ;;
+    --map) map=${2:?--map needs a directory or none}; shift 2 ;;
+    --require-map) require_map=1; shift ;;
+    -h | --help) usage; exit 0 ;;
+    *) echo "check-changed: unknown argument '$1'" >&2; exit 2 ;;
+  esac
+done
+
+# The repository root: --repo wins, else the git toplevel of the working directory, else the working directory itself.
+if [ -n "$repo_arg" ]; then
+  root=$repo_arg
+elif root=$(git rev-parse --show-toplevel 2>/dev/null); then
+  :
+else
+  root=$PWD
+fi
+root=$(cd "$root" && pwd)
+cd "$root"
+
+# The selectors this script drives live next to it in the public tree (flakereads/, checkscached/);
+# a repository that carries its own copies under tools/ keeps working through them.
+reads_bin=${CHECK_CHANGED_READS_BIN:-}
+if [ -z "$reads_bin" ]; then
+  if [ -f "$root/tools/check-reads.py" ]; then reads_bin=$root/tools/check-reads.py; else reads_bin=$here/flakereads/check-reads.py; fi
+fi
+cached_bin=${CHECK_CHANGED_CACHED_BIN:-}
+if [ -z "$cached_bin" ]; then
+  if [ -f "$root/tools/checks-cached.sh" ]; then cached_bin=$root/tools/checks-cached.sh; else cached_bin=$here/checkscached/checks-cached.sh; fi
+fi
+
+# Optional lock hook: CHECK_CHANGED_LOCK_CMD (word-split) prefixes the heavy jobs; unset, they run directly.
+lock_cmd=()
+if [ -n "${CHECK_CHANGED_LOCK_CMD:-}" ]; then
+  read -ra lock_cmd <<< "$CHECK_CHANGED_LOCK_CMD"
+fi
+run_locked() { # run_locked COMMAND...: COMMAND under the configured lock hook, or directly when none is set
+  # The hook is a command prefix (e.g. a flock wrapper). Shell functions cannot be exec'd by an external
+  # command, so a function call is materialised as a small script -- its definition plus the variables it
+  # reads -- and the hook runs that script. An external command keeps the plain prefix form.
+  if [ ${#lock_cmd[@]} -gt 0 ]; then
+    if declare -F "$1" > /dev/null 2>&1; then
+      local _tmp="$work/.locked.$$.sh" _rc
+      {
+        printf '#!/usr/bin/env bash\nset +e\n'
+        declare -f "$1"
+        declare -p snapdir cached_bin fleet_sel nix_names always_sets quick_sets quick 2>/dev/null || :
+        printf '%q ' "$@"
+        printf '\n'
+      } > "$_tmp"
+      "${lock_cmd[@]}" bash "$_tmp"
+      _rc=$?
+      rm -r -- "$_tmp" 2>/dev/null || :
+      return "$_rc"
+    else
+      "${lock_cmd[@]}" "$@"
+    fi
+  else
+    "$@"
+  fi
+}
+
+# A full local run repeats work that ci runs again on the same commits. This is only a notice: nothing is blocked.
+if [ "$quick" = 0 ] && [ "$plan" = 0 ] && [ -z "${CHECK_CHANGED_FULL:-}${GITHUB_ACTIONS:-}${CCID_HEAVY_LOCK:-}" ]; then
+  echo "check-changed: NOTICE: a full local run repeats the work of the batch ci on the same commits (and waits for the configured lock hook when one is set). Use \`check-changed --quick\` for the local pre-push check; set CHECK_CHANGED_FULL=1 to silence this notice." >&2
+fi
+
+if [ -z "$base" ]; then
+  git fetch -q origin main 2>/dev/null || echo "check-changed: could not fetch origin (using the last known origin/main)" >&2
+  base=$(git merge-base HEAD origin/main)
+fi
+base=$(git rev-parse --verify -q "$base^{commit}") || { echo "check-changed: '$base' is not a revision" >&2; exit 2; }
+# a revision, not a name: `--base FETCH_HEAD` is what the batch ci passes, and the fetch of the fleet map below overwrites FETCH_HEAD
+[ "$require_map" = 0 ] || [ "$map" != none ] || { echo "check-changed: --require-map and --map none contradict each other" >&2; exit 2; }
+
+if [ -n "$fleet" ]; then
+  # the committed change only (the hourly run checks a clean checkout of main); renames as a deletion and an addition
+  fleet_changed=$(git diff --name-only --no-renames "$base" HEAD)
+  [ -n "$fleet_changed" ] || exit 0
+  case $reads_set in '' | *[!A-Za-z0-9._-]*) echo "check-changed: not a check set name: '$reads_set'" >&2; exit 2 ;; esac
+  fleet_names=$(nix eval --json ".#lib.checkSets.$reads_set" | jq -r '.[]') || { echo "check-changed: the set $reads_set could not be read" >&2; exit 2; }
+  # a changed flake.lock selects per input, from its two versions (both must exist; otherwise it selects every check, as it did)
+  lock_args=() lock_dir=
+  if grep -qx flake.lock <<<"$fleet_changed"; then
+    lock_dir=$(mktemp -d)
+    if git show "$base:flake.lock" > "$lock_dir/old" 2>/dev/null && git show "HEAD:flake.lock" > "$lock_dir/new" 2>/dev/null; then lock_args=(--lock-old "$lock_dir/old" --lock-new "$lock_dir/new"); fi
+  fi
+  # shellcheck disable=SC2086 # check names are words
+  sel_rc=0
+  printf '%s\n' "$fleet_changed" | python3 -I "$reads_bin" select "$fleet" $fleet_names ${lock_args[@]+"${lock_args[@]}"} || sel_rc=$?
+  [ -z "$lock_dir" ] || { find "$lock_dir" -type f -delete; rmdir "$lock_dir"; }
+  exit "$sel_rc"
+fi
+
+# --- the plan config: every private name lives here, never in this script ----------------------------------------------
+plan_config=
+if [ -n "$plan_config_arg" ]; then
+  plan_config=$plan_config_arg
+elif [ -n "${CHECK_CHANGED_PLAN_CONFIG:-}" ]; then
+  plan_config=$CHECK_CHANGED_PLAN_CONFIG
+elif [ -f "$root/configs/ci/check-plan.json" ]; then
+  plan_config=$root/configs/ci/check-plan.json
+fi
+[ -n "$plan_config" ] || {
+  echo "check-changed: no readable plan config: pass --plan-config PATH or set CHECK_CHANGED_PLAN_CONFIG (or provide configs/ci/check-plan.json under the repository root)" >&2
+  exit 2
+}
+case $plan_config in /*) ;; *) plan_config=$root/$plan_config ;; esac
+[ -r "$plan_config" ] || {
+  echo "check-changed: no readable plan config: $plan_config (pass --plan-config PATH or set CHECK_CHANGED_PLAN_CONFIG)" >&2
+  exit 2
+}
+jq -e 'type == "object" and (.schema == null or .schema == 1)' "$plan_config" > /dev/null 2>&1 || {
+  echo "check-changed: the plan config $plan_config is not a JSON object of schema 1" >&2
+  exit 2
+}
+read_list() { # read_list ARRAY-NAME JQ-FILTER: fill the named array with the filter's lines (jq over the plan config)
+  local _name=$1 _filter=$2
+  eval "mapfile -t $_name < <(jq -r '$_filter' \"\$plan_config\")"
+}
+all_hosts=(); all_planes=(); always_sets=(); quick_sets=(); always_checks=(); docs_globs=(); render_globs=(); extra_always=()
+read_list all_hosts '.all_hosts // [] | .[]'
+read_list all_planes '.all_planes // [] | .[]'
+read_list always_sets '.always_sets // ["ci-scripts", "ci-nix", "ci-workloads"] | .[]'
+read_list quick_sets '.quick_sets // ["ci-scripts"] | .[]'
+read_list always_checks '.always_checks // ["no-home-in-names"] | .[]'
+read_list docs_globs '.docs_globs // ["*.md", "docs/*"] | .[]'
+read_list render_globs '.render_globs // [] | .[]'
+read_list extra_always '.extra_always // [] | .[]'
+trailer_host=$(jq -r '.trailer_host // ""' "$plan_config")
+trailer_key=$(jq -r '.trailer_key // ""' "$plan_config")
+fleet_reads_ref=$(jq -r '.fleet_reads_ref // ""' "$plan_config")
+[ -n "$fleet_reads_ref" ] || fleet_reads_ref=refs/verdicts/fleet-reads
+ccid_repository=$(jq -r '.ccid_repository // ""' "$plan_config")
+ccid_owner=$(jq -r '.ccid_owner // ""' "$plan_config")
+hosts_select_all_planes=$(jq -r 'if .hosts_select_all_planes == null then true else .hosts_select_all_planes end' "$plan_config")
+# Rules, flattened for the per-path loop: the globs of rule i and its expanded hosts/planes, each joined by unit separator.
+rule_field() { # rule_field LIST INDEX JQ-FILTER
+  jq -r --argjson i "$2" "$3" "$plan_config"
+}
+host_rules_count=$(jq '.host_rules // [] | length' "$plan_config")
+host_rule_globs=(); host_rule_hosts=(); host_rule_planes=()
+plane_rules_count=$(jq '.plane_rules // [] | length' "$plan_config")
+plane_rule_globs=(); plane_rule_hosts=(); plane_rule_planes=()
+for ((i = 0; i < host_rules_count; i++)); do
+  host_rule_globs[i]=$(rule_field x "$i" '.host_rules[$i].globs // [] | join("\u001f")')
+  host_rule_hosts[i]=$(rule_field x "$i" 'def exp($v; $all): if $v == "all" then $all elif ($v | type) == "array" then $v else [] end; exp(.host_rules[$i].hosts; (.all_hosts // [])) | join("\u001f")')
+  host_rule_planes[i]=$(rule_field x "$i" 'def exp($v; $all): if $v == "all" then $all elif ($v | type) == "array" then $v else [] end; exp(.host_rules[$i].planes; (.all_planes // [])) | join("\u001f")')
+done
+for ((i = 0; i < plane_rules_count; i++)); do
+  plane_rule_globs[i]=$(rule_field x "$i" '.plane_rules[$i].globs // [] | join("\u001f")')
+  plane_rule_hosts[i]=$(rule_field x "$i" 'def exp($v; $all): if $v == "all" then $all elif ($v | type) == "array" then $v else [] end; exp(.plane_rules[$i].hosts; (.all_hosts // [])) | join("\u001f")')
+  plane_rule_planes[i]=$(rule_field x "$i" 'def exp($v; $all): if $v == "all" then $all elif ($v | type) == "array" then $v else [] end; exp(.plane_rules[$i].planes; (.all_planes // [])) | join("\u001f")')
+done
+
+# Expire this tool's own kept run dirs (red runs keep their logs): ours, named check-changed.XXXXXX, older than 2 days, not in use by a process.
+tmp_root=${TMPDIR:-/tmp}
+if [ -d "$tmp_root" ]; then
+  for d in "$tmp_root"/check-changed.??????; do
+    case $d in "$tmp_root"/check-changed.[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9]) ;; *) continue ;; esac
+    [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || continue
+    [ -n "$(find "$d" -maxdepth 0 -mtime +2 2>/dev/null)" ] || continue
+    if command -v fuser >/dev/null 2>&1 && fuser -s "$d" 2>/dev/null; then continue; fi
+    if command -v lsof >/dev/null 2>&1 && [ -n "$(lsof +D "$d" 2>/dev/null | head -1)" ]; then continue; fi
+    rm -r -- "$d"
+  done
+fi
+work=$(mktemp -d "$tmp_root/check-changed.XXXXXX")
+# This run's own checkout worktrees (the snapshot's and the render's, `git worktree add` below) are removed BY NAME, green or red. Never a
+# `git worktree prune`: the clone may be shared, and a prune drops every worktree whose directory the machine that runs it cannot see.
+cleanup() {
+  if [ "$keep" != 1 ]; then
+    for d in "$work/tree" "$work/render-tree"; do git worktree remove --force "$d" 2>/dev/null || true; rm -r -- "$d" 2>/dev/null || true; done
+  fi
+  if [ "$keep" != 1 ] && [ -n "${red:-}" ]; then
+    # Red: drop the other large reproducible parts too (unpacked fleet map, snapshot index); keep logs, .rc and .err files.
+    rm -r -- "$work/fleet-map" "$work/index" 2>/dev/null || true
+  fi
+  if [ "$keep" = 1 ] || [ -n "${red:-}" ]; then
+    # Kept dirs hold logs only: drop the ccid job trees and the other reproducible bulk.
+    for d in "$work"/ccid-*; do [ -d "$d" ] && rm -r -- "$d"; done
+    echo "check-changed: logs kept in $work ($(du -sh "$work" 2>/dev/null | cut -f1))"
+  else rm -r -- "$work"; fi
+}
+trap cleanup EXIT
+red=
+
+# --- the change: committed since base, modified, staged and untracked ------------------------------------------------------------
+changed=$( { git diff --name-only "$base"; git ls-files --others --exclude-standard; } | awk 'NF && !s[$0]++')
+[ "$json" = 0 ] || [ "$plan" = 1 ] || { echo "check-changed: --json needs --plan" >&2; exit 2; }
+if [ -z "$changed" ]; then
+  if [ "$json" = 1 ]; then
+    jq -n --argjson quick "$([ "$quick" = 1 ] && echo true || echo false)" --arg base "$(git rev-parse "$base")" '{base: $base, changed: [], docs_only: false, sets: [], checks: [], hosts: [], planes: [], render: false, render_why: null, extra: [], fleet: [], fleet_map: null}'
+  else
+    echo "check-changed: no change against $(git rev-parse --short "$base"); nothing to check"
+  fi
+  exit 0
+fi
+
+# --- the mapping (declared in the plan config; evaluation preserves the original semantics) -----------------------------------------
+hosts=()
+add_host() { local h; for h in "${hosts[@]:-}"; do [ "$h" = "$1" ] && return 0; done; hosts+=("$1"); }
+planes=()
+add_plane() { local h; for h in "${planes[@]:-}"; do [ "$h" = "$1" ] && return 0; done; planes+=("$1"); }
+need_render=0
+render_why=
+docs_only=1
+split_us() { # split_us STRING: the fields of STRING on stdout, one per line (unit-separator joined lists)
+  local s=$1 IFS=$'\037'
+  [ -n "$s" ] || return 0
+  read -ra _fields <<< "$s"
+  printf '%s\n' "${_fields[@]}"
+}
+glob_in() { # glob_in PATH GLOB...: true when PATH matches any glob (bash pattern matching, as in a case statement)
+  local p=$1 g
+  shift
+  for g in "$@"; do case $p in $g) return 0 ;; esac; done
+  return 1
+}
+while IFS= read -r p; do
+  if ! glob_in "$p" "${docs_globs[@]:-}"; then docs_only=0; fi
+  # host rules: first match wins; an empty hosts/planes list is an explicit stop rule
+  for ((i = 0; i < host_rules_count; i++)); do
+    globs=(); mapfile -t globs < <(split_us "${host_rule_globs[i]}")
+    if glob_in "$p" "${globs[@]:-}"; then
+      while IFS= read -r h; do [ -n "$h" ] && add_host "$h"; done < <(split_us "${host_rule_hosts[i]}")
+      while IFS= read -r h; do [ -n "$h" ] && add_plane "$h"; done < <(split_us "${host_rule_planes[i]}")
+      break
+    fi
+  done
+  # plane rules: independent of the host rules, every matching rule contributes
+  for ((i = 0; i < plane_rules_count; i++)); do
+    globs=(); mapfile -t globs < <(split_us "${plane_rule_globs[i]}")
+    if glob_in "$p" "${globs[@]:-}"; then
+      while IFS= read -r h; do [ -n "$h" ] && add_host "$h"; done < <(split_us "${plane_rule_hosts[i]}")
+      while IFS= read -r h; do [ -n "$h" ] && add_plane "$h"; done < <(split_us "${plane_rule_planes[i]}")
+    fi
+  done
+  if glob_in "$p" "${render_globs[@]:-}"; then
+    need_render=1; [ -n "$render_why" ] || render_why=$p
+  fi
+done <<<"$changed"
+# every path that selects a host evaluation selects the plane builds too, when the config asks for it (erring on the side of running)
+if [ "$hosts_select_all_planes" = true ] && [ ${#hosts[@]} -gt 0 ]; then
+  for h in "${all_planes[@]}"; do add_plane "$h"; done
+fi
+# the script run lines that always run (the extra_always of the config)
+extra=("${extra_always[@]:-}")
+[ -n "${extra[0]:-}" ] || extra=()
+
+if [ "$docs_only" = 1 ] && [ "$json" = 0 ]; then echo "check-changed: only documentation changed; the always-on core still runs"; fi
+
+# --- the fleet checks the change touches (their traced reads) --------------------------------------------------------------------
+fleet_sel=() fleet_map=
+map_dir=
+fleet_problem() { # fleet_problem MESSAGE: the fleet selection is unavailable. Fatal with --require-map (a missing map must never read as "nothing selected"), else a warning
+  if [ "$require_map" = 1 ]; then echo "check-changed: $1; refusing to go on without the fleet selection (--require-map)" >&2; exit 2; fi
+  echo "check-changed: warning: $1" >&2
+}
+if [ "$map" = none ]; then :
+elif [ -n "$map" ]; then map_dir=$map; fleet_map=$map
+else
+  # the map the last traced fleet-checks run published
+  mkdir -p "$work/fleet-map"
+  tries=1; [ "$require_map" = 1 ] && tries=${CHECK_CHANGED_FETCH_TRIES:-3}
+  fetch_err=$work/fleet-map-fetch.err
+  fetched=0
+  for ((attempt = 1; attempt <= tries; attempt++)); do
+    : > "$fetch_err"
+    if git fetch -q origin "$fleet_reads_ref" 2>>"$fetch_err" || GIT_CONFIG_SYSTEM=/dev/null git fetch -q origin "$fleet_reads_ref" 2>>"$fetch_err"; then fetched=1; break; fi
+    if [ "$attempt" -lt "$tries" ]; then sleep "${CHECK_CHANGED_FETCH_BACKOFF:-5}"; fi
+  done
+  if [ "$fetched" = 1 ]; then
+    fleet_map=$(git rev-parse FETCH_HEAD)
+    if git archive "$fleet_map" 2>"$work/fleet-map-archive.err" | tar -x -C "$work/fleet-map" 2>>"$work/fleet-map-archive.err" && [ -z "$(find "$work/fleet-map" -maxdepth 0 -empty)" ]; then map_dir=$work/fleet-map
+    else unpack_err=$(tail -n 3 "$work/fleet-map-archive.err" | tr '\n' ' '); fleet_problem "the fleet map ${fleet_map:0:12} of $fleet_reads_ref could not be unpacked: $unpack_err"; fleet_map=; fi
+  else
+    fleet_problem "the fleet map ($fleet_reads_ref of origin) could not be fetched in $tries attempt(s): $(sed -n 1,6p "$fetch_err" | tr '\n' ' ')"
+  fi
+fi
+if [ -n "$map_dir" ]; then
+  mapfile -t traced < <(find "$map_dir" -maxdepth 1 -name '*.json' -printf '%f\n' | sed 's/\.json$//' | sort)
+  # a changed flake.lock selects per input, from its two versions (base and working tree; with either missing it selects every check, as it did)
+  lock_args=()
+  if grep -qx flake.lock <<<"$changed" && git show "$base:flake.lock" > "$work/lock-old" 2>/dev/null && [ -f flake.lock ]; then
+    cp flake.lock "$work/lock-new"
+    lock_args=(--lock-old "$work/lock-old" --lock-new "$work/lock-new")
+  fi
+  if [ ${#traced[@]} -eq 0 ]; then
+    fleet_map=
+    fleet_problem "the fleet map ($map_dir) holds no trace (*.json)"
+  elif sel_out=$(printf '%s\n' "$changed" | python3 -I "$reads_bin" select "$map_dir" "${traced[@]}" ${lock_args[@]+"${lock_args[@]}"} 2>"$work/fleet-select.err"); then
+    mapfile -t fleet_sel < <(printf '%s\n' "$sel_out" | awk 'NF')
+    if grep -q 'DEGENERATE MAP' "$work/fleet-select.err"; then grep 'DEGENERATE MAP' "$work/fleet-select.err" | sed 's/^/check-changed: WARNING: /' >&2; fi
+  else
+    fleet_problem "the reads selector failed: $(tail -n 3 "$work/fleet-select.err" | tr '\n' ' ')"
+  fi
+fi
+
+# The always checks, plus one host evaluation per selected host and one plane build per selected plane.
+nix_names=("${always_checks[@]:-}")
+[ -n "${nix_names[0]:-}" ] || nix_names=()
+for h in "${hosts[@]:-}"; do [ -n "$h" ] && nix_names+=("host-eval-$h"); done
+for h in "${planes[@]:-}"; do [ -n "$h" ] && nix_names+=("system-plane-$h"); done
+# the configured trailer host is affected when the plan names it (checked by --quick, below)
+trailer_affected=0
+for h in "${hosts[@]:-}"; do [ -n "$trailer_host" ] && [ "$h" = "$trailer_host" ] && trailer_affected=1; done
+# --quick: only the quick sets (cache hits unless their inputs changed) and the static checks; nothing is evaluated and nothing is rendered
+if [ "$quick" = 1 ]; then nix_names=(); hosts=(); planes=(); need_render=0; fi
+plan_sets=()
+if [ "$quick" = 1 ]; then plan_sets=("${quick_sets[@]:-}"); else plan_sets=("${always_sets[@]:-}"); fi
+[ -n "${plan_sets[0]:-}" ] || plan_sets=()
+
+if [ "$json" = 1 ]; then
+  run_render=false; [ "$render" = 1 ] && [ "$need_render" = 1 ] && run_render=true
+  jq -n --argjson quick "$([ "$quick" = 1 ] && echo true || echo false)" --arg base "$(git rev-parse "$base")" --arg changed "$changed" --argjson docs "$([ "$docs_only" = 1 ] && echo true || echo false)" \
+    --arg sets "$(printf '%s\n' "${plan_sets[@]:-}")" --arg checks "$(printf '%s\n' "${nix_names[@]:-}")" --arg hosts "$(printf '%s\n' "${hosts[@]:-}")" --arg planes "$(printf '%s\n' "${planes[@]:-}")" \
+    --argjson render "$run_render" --arg why "$render_why" --arg extra "$(printf '%s\n' "${extra[@]:-}")" \
+    --arg fleet "$(printf '%s\n' "${fleet_sel[@]:-}")" --arg fleet_map "$fleet_map" '
+    def lines: split("\n") | map(select(. != ""));
+    {base: $base, changed: ($changed | lines), docs_only: $docs, sets: ($sets | lines), checks: ($checks | lines),
+     hosts: ($hosts | lines), planes: ($planes | lines), render: $render, render_why: (if $render then $why else null end), extra: ($extra | lines),
+     fleet: ($fleet | lines), fleet_map: (if $fleet_map == "" then null else $fleet_map end)}'
+  exit 0
+fi
+echo "check-changed: $(printf '%s\n' "$changed" | wc -l) changed path(s) against $(git rev-parse --short "$base")"
+if [ "$quick" = 1 ]; then echo "  checks   : ${plan_sets[*]:-}, the generated-files freshness check, the quick-selected fleet checks the plan selects$([ "$trailer_affected" = 1 ] && [ -n "$trailer_key" ] && echo ", the $trailer_key trailer") (--quick; no host evaluation; the batch ci runs the rest)"
+else echo "  checks   : ${plan_sets[*]:-}, ${nix_names[*]:-}"; fi
+if [ "$render" = 1 ] && [ "$need_render" = 1 ]; then echo "  render   : yes (first trigger: $render_why)"; else echo "  render   : no"; fi
+[ ${#extra[@]} -eq 0 ] || echo "  extra    : ${extra[*]}"
+if [ -z "$map_dir" ]; then echo "  fleet    : no map of the fleet reads${map:+ ($map)}; the hourly fleet-checks run covers them"
+elif [ ${#fleet_sel[@]} -eq 0 ]; then echo "  fleet    : no fleet check reads what changed"
+else echo "  fleet    : ${fleet_sel[*]}$([ "$quick" = 1 ] && echo ' (--quick runs only those named in lib.checkSets.quick-selected)')"; fi
+[ "$plan" = 1 ] && exit 0
+
+# --- run -------------------------------------------------------------------------------------------------------------------------
+
+# A temporary index so that untracked files are seen by nix (flakes see tracked files only) without touching the real one.
+snap_index=$work/index
+GIT_INDEX_FILE=$snap_index git read-tree HEAD
+GIT_INDEX_FILE=$snap_index git add -A -- . ':!target' 2>/dev/null || GIT_INDEX_FILE=$snap_index git add -A
+snap_tree=$(GIT_INDEX_FILE=$snap_index git write-tree)
+# The dates are HEAD's, so the snapshot commit (its rev, its lastModified) is a function of the tree and HEAD alone: two runs of one change see one
+# flake and the check runner can reuse the first run's evaluation.
+head_date=$(git log -1 --format=%cI HEAD)
+snap=$(GIT_AUTHOR_DATE=$head_date GIT_COMMITTER_DATE=$head_date git -c user.name=check-changed -c user.email=check-changed@invalid commit-tree "$snap_tree" -p HEAD -m "check-changed snapshot")
+
+# The checks run from a worktree of the snapshot (a clean, complete view of the change, untracked files included).
+snapdir=$work/tree
+git worktree add -q --detach "$snapdir" "$snap"
+pids=() names=()
+spawn() { # spawn NAME COMMAND...  (output to $work/NAME.log, status to $work/NAME.rc)
+  local name=$1; shift
+  names+=("$name")
+  ( set +e; "$@" > "$work/$name.log" 2>&1; echo $? > "$work/$name.rc" ) &
+  pids+=($!)
+}
+# the heavy jobs go through run_locked (the CHECK_CHANGED_LOCK_CMD hook) via one-line wrappers
+locked_nix() { run_locked nix_job; }
+locked_fleet() { run_locked fleet_job; }
+locked_quick_fleet() { run_locked quick_fleet_job; }
+# every check in ONE process (one evaluation shared); the ci-workloads set right after it in the same job (it needs the workloads override)
+nix_job() {
+  cd "$snapdir"
+  local rc=0
+  local extra_fleet=()
+  local job_sets=()
+  if [ "$quick" = 1 ]; then
+    for s in "${quick_sets[@]:-}"; do [ -n "$s" ] && job_sets+=(--set "$s"); done
+  else
+    for s in "${always_sets[@]:-}"; do [ -n "$s" ] && [ "$s" != ci-workloads ] && job_sets+=(--set "$s"); done
+  fi
+  if [ "$quick" = 0 ] && [ ${#fleet_sel[@]} -gt 0 ]; then
+    # only the selected checks this tree still has in ci-fleet (the map may name a check the change removes or renames)
+    mapfile -t extra_fleet < <(nix eval --json .#lib.checkSets.ci-fleet | jq -r --arg s "$(printf '%s\n' "${fleet_sel[@]}")" '($s | split("\n")) as $w | .[] | select(. as $n | $w | index($n))')
+  fi
+  CHECKS_PUSH= CHECKS_JOBS=${CHECKS_JOBS:-8} bash "$cached_bin" "${job_sets[@]}" "${nix_names[@]}" "${extra_fleet[@]}" || rc=$?
+  if [ "$quick" = 0 ]; then
+    local wl=0
+    for s in "${always_sets[@]:-}"; do [ "$s" = ci-workloads ] && wl=1; done
+    if [ "$wl" = 1 ]; then
+      local wl_args=(--set ci-workloads -- --no-write-lock-file --refresh)
+      if [ -n "${CHECK_CHANGED_WORKLOADS_URL:-}" ]; then wl_args+=(--override-input workloads "git+$CHECK_CHANGED_WORKLOADS_URL"); fi
+      CHECKS_PUSH= bash "$cached_bin" "${wl_args[@]}" || rc=$?
+    fi
+  fi
+  return $rc
+}
+# --- the ccid engine (CHECK_CHANGED_ENGINE=ccid or --ccid): the SAME jobs CI runs (.ci/ccid.toml: verify, render, quick) through `ccid job-run --local` on the snapshot, with the shared
+# verdict store, so a tree CI or another lane already verified is a hit here and what is computed here is a hit in CI (local = CI keys). The fleet
+# checks the change touches (the traced reads above) run as before until ccid has check families.
+# The key of a verdict names the environment it was computed in: ccid keys every inherited variable of a `commands` check except per-run state, and the executables it resolves on PATH.
+# So a local run does not inherit the workstation's shell: it runs under `env -i` with the runner's job environment (catalog/ci-job-env.json, derived from the runner configuration
+# and held fresh by its freshness check) and its PATH. Left to the local machine: where things live
+# (HOME, XDG_*, CI_*, CCID_* paths, the runner's gitconfig, the nix daemon route), which ccid does not key.
+ci_job_env() {
+  [ -f "$1/catalog/ci-job-env.json" ] || return 0
+  jq -r '.env | to_entries[] | select(.key | test("^(HOME|XDG_|CI_|CCID_|CARGO_HOME$|RUSTUP_HOME$|GIT_CONFIG_SYSTEM$|NIX_REMOTE$|SCCACHE_SERVER_PORT$)") | not) | "\(.key)=\(.value)"' "$1/catalog/ci-job-env.json"
+}
+ccid_job() { # ccid_job JOB
+  if [ -z "${CHECK_CHANGED_FORGE_URL:-}" ]; then
+    echo "check-changed: CHECK_CHANGED_FORGE_URL is required to run a ccid job" >&2
+    return 2
+  fi
+  if [ -z "$ccid_repository" ] || [ -z "$ccid_owner" ]; then
+    echo "check-changed: the plan config names no ccid_repository/ccid_owner for the ccid jobs" >&2
+    return 2
+  fi
+  local declared=() kv token
+  while IFS= read -r kv; do declared+=("$kv"); done < <(ci_job_env "$snapdir")
+  # the READ credential the workstation already has for the forge (never a write token); ccid stages the job's sibling repositories with it
+  local forge_host
+  forge_host=$(printf '%s' "$CHECK_CHANGED_FORGE_URL" | sed -e 's#^[A-Za-z][A-Za-z0-9+.-]*://##' -e 's#/.*$##' -e 's/:.*$//')
+  token=$(printf 'protocol=https\nhost=%s\n\n' "$forge_host" | GIT_TERMINAL_PROMPT=0 git credential fill 2> /dev/null | sed -n 's/^password=//p')
+  # CARGO_HOME: ccid hashes the content of its config.toml into the identity of every commands check; a directory with the runner's config (the include of the shared build profile)
+  mkdir -p "${snapdir%/}.cargo-home"
+  if [ -f "$snapdir/catalog/ci-job-env.json" ]; then
+    jq -j .cargo_home_config "$snapdir/catalog/ci-job-env.json" > "${snapdir%/}.cargo-home/config.toml"
+  else
+    : > "${snapdir%/}.cargo-home/config.toml"
+  fi
+  local job_path jobdir=$work/ccid-$1
+  if [ -f "$snapdir/catalog/ci-job-env.json" ]; then
+    job_path=$(jq -r .env.PATH "$snapdir/catalog/ci-job-env.json")
+  else
+    job_path=$PATH
+  fi
+  # The job runs in a repository of its own, like CI's checkout: a detached HEAD, no remote, so ccid's moon workspace (vcs.defaultBranch is derived from the repository and enters moon's
+  # hash through .moon/workspace.yml) is the one CI computes. A worktree of this clone would inherit origin/HEAD and name origin/main.
+  git init -q "$jobdir"
+  git rev-parse --path-format=absolute --git-common-dir | sed 's#$#/objects#' > "$jobdir/.git/objects/info/alternates"
+  git -C "$jobdir" checkout -q --detach "$snap"
+  env -i "CARGO_HOME=${snapdir%/}.cargo-home" "CCID_CARGO_HOME=${snapdir%/}.cargo-home" "PATH=$job_path" "HOME=$HOME" "USER=${USER:-$(id -un)}" "CCID_FORGE_TOKEN=$token" "${declared[@]}" CCID_INFRA_LOCAL_BASE=$base \
+    CCID_RESULT_CACHE=${CCID_RESULT_CACHE:-${CHECK_CHANGED_RESULT_CACHE:-}} "${CCID_BIN:-ccid}" job-run --local --source "$jobdir" --sha "$snap" --job "$1" \
+    --repository "$ccid_repository" --server-url "$CHECK_CHANGED_FORGE_URL" --owner "$ccid_owner"
+}
+fleet_job() {
+  cd "$snapdir"
+  local extra_fleet=()
+  mapfile -t extra_fleet < <(nix eval --json .#lib.checkSets.ci-fleet | jq -r --arg s "$(printf '%s\n' "${fleet_sel[@]}")" '($s | split("\n")) as $w | .[] | select(. as $n | $w | index($n))')
+  [ ${#extra_fleet[@]} -eq 0 ] || CHECKS_PUSH= bash "$cached_bin" "${extra_fleet[@]}"
+}
+# ccid_provision: the release the channel selects for this platform, verified by digest (the CHECK_CHANGED_CCIDBIN helper, else tools/ccidbin of the repository when present).
+# Used when neither CCID_BIN nor PATH has a ccid. Sets CCID_BIN. Read credential only (CCID_FORGE_TOKEN, else the git credential helper).
+ccid_provision() {
+  local tool helper=${CHECK_CHANGED_CCIDBIN:-}
+  if [ -z "$helper" ] && [ -f "$root/tools/ccidbin" ]; then helper=$root/tools/ccidbin; fi
+  [ -n "$helper" ] || { echo "check-changed: no ccid provisioner helper is configured (CHECK_CHANGED_CCIDBIN)" >&2; return 1; }
+  tool=$(CCIDBIN_FORGE=$CHECK_CHANGED_FORGE_URL bash "$helper") || { echo "check-changed: no released ccid could be provisioned (see above)" >&2; return 1; }
+  CCID_BIN=$tool
+}
+if [ "$engine" = ccid ]; then
+  if [ -z "${CHECK_CHANGED_FORGE_URL:-}" ]; then
+    echo "check-changed: CHECK_CHANGED_FORGE_URL is required to run the ccid engine (or set CHECK_CHANGED_ENGINE=legacy)" >&2
+    exit 2
+  fi
+  command -v "${CCID_BIN:-ccid}" > /dev/null || ccid_provision || exit 2
+  command -v "${CCID_BIN:-ccid}" > /dev/null || { echo "check-changed: the ccid engine (the default) needs a released ccid on PATH or in CCID_BIN (CHECK_CHANGED_ENGINE=legacy runs the old runner)" >&2; exit 2; }
+  if [ "$quick" = 1 ]; then spawn job-quick ccid_job quick
+  else
+    # NO lock hook around the ccid job (2026-11-16 deadlock): ccid waits for the single-flight result lock of a key, and a peer (a CI job) that holds that lock waits for the lock hook inside
+    # its computation. The order is result lock first, the lock hook only around the computation, so what the job runs takes the lock itself.
+    spawn job-verify ccid_job verify
+    if [ "$render" = 1 ] && [ "$need_render" = 1 ]; then spawn job-render ccid_job render; fi
+    if [ ${#fleet_sel[@]} -gt 0 ]; then spawn fleet locked_fleet; fi
+  fi
+fi
+[ "$engine" = ccid ] || spawn nix locked_nix
+
+# --quick additions: all cheap, none evaluates a host
+#  - the committed generated files are fresh (one declaration, tools/queue/regen-generated.sh --check, when the repository carries it)
+#  - the cheap fleet checks the plan selects (lib.checkSets.quick-selected: a check joins by being named there)
+#  - the trailer check when the configured trailer host is affected (`<key>: none` declares no unit)
+quick_generated() { cd "$snapdir" && bash tools/queue/regen-generated.sh --check; }
+quick_fleet_job() {
+  cd "$snapdir"
+  local sel=()
+  mapfile -t sel < <(nix eval --json .#lib.checkSets.quick-selected | jq -r --arg s "$(printf '%s\n' "${fleet_sel[@]}")" '($s | split("\n")) as $w | .[] | select(. as $n | $w | index($n))')
+  [ ${#sel[@]} -eq 0 ] || CHECKS_PUSH= bash "$cached_bin" "${sel[@]}"
+}
+trailer_job() {
+  if [ "$(git -C "$root" rev-list --count "$base"..HEAD)" -eq 0 ]; then echo "no commit yet: the $trailer_key trailer of the tip is checked once you have committed"; return 0; fi
+  # every commit of base..HEAD counts: one declaration anywhere satisfies it (a generated commit on top cannot carry it and must not be amended)
+  if git -C "$root" log --format="%(trailers:key=$trailer_key,valueonly)" "$base"..HEAD | grep -q '[^[:space:]]'; then echo "a commit of the range carries a $trailer_key trailer"; return 0; fi
+  echo "the configured trailer host ($trailer_host) is affected by this change (the plan names $trailer_host) but no commit of base..HEAD has a $trailer_key trailer." >&2
+  echo "Add '$trailer_key: <regex>' for the units the change adds or restarts, or '$trailer_key: none' when it touches no unit.${CHECK_CHANGED_TRAILER_DOC:+ ($CHECK_CHANGED_TRAILER_DOC)}" >&2
+  return 1
+}
+if [ "$quick" = 1 ]; then
+  if [ -f "$snapdir/tools/queue/regen-generated.sh" ]; then spawn generated quick_generated; fi
+  if [ ${#fleet_sel[@]} -gt 0 ]; then spawn fleet-quick locked_quick_fleet; fi
+  if [ "$trailer_affected" = 1 ] && [ -n "$trailer_key" ]; then spawn trailer trailer_job; fi
+fi
+
+# 2. the static checks of ci (each step only when the repository carries it)
+static_job() {
+  cd "$snapdir"
+  local rc=0
+  if [ -f configs/secureboot-hygiene.json ]; then
+    # the released secureboot program is in the ci-tools toolbox
+    PATH="$(nix build --no-link --print-out-paths .#ci-tools)/bin:$PATH" secureboot hygiene --settings configs/secureboot-hygiene.json || rc=$?
+  fi
+  if [ -f scripts/check-secret-freeze.sh ]; then
+    SECRET_FREEZE_BASE=$base bash scripts/check-secret-freeze.sh || rc=$?
+    if [ -f scripts/check-secret-freeze.test.sh ]; then bash scripts/check-secret-freeze.test.sh || rc=$?; fi
+  fi
+  # what check-push-range.sh does in ci, over the commits not pushed yet (that script fetches the tip from origin, which a pre-push run has not)
+  if [ "$(git -C "$root" rev-list --count "$base"..HEAD)" -gt 0 ]; then
+    if [ -f scripts/check-generated-untouched.sh ]; then
+      (cd "$root" && bash scripts/check-generated-untouched.sh "$(git rev-parse "$base")..HEAD") || rc=$?
+    fi
+    # the signature gate needs a verifysig on PATH and the policy of the base commit; without either, say so (the push-range job of ci checks them)
+    if command -v verifysig > /dev/null 2>&1 && git -C "$root" cat-file -e "$(git rev-parse "$base"):configs/ci/commit-signature-rules.toml" 2>/dev/null; then
+      (cd "$root" && policy=$(mktemp) && git show "$(git rev-parse "$base"):configs/ci/commit-signature-rules.toml" > "$policy" \
+        && { verifysig present --rules "$policy" "$(git rev-parse "$base")..HEAD"; r=$?; rm -f "$policy"; exit "$r"; }) || rc=$?
+    else
+      echo "check-changed: verifysig is not available here: the signatures of $(git rev-parse --short "$base")..HEAD are NOT checked locally (the push-range job of the ci checks them)" >&2
+    fi
+  fi
+  local extra_path
+  for extra_path in "${extra[@]:-}"; do
+    if [ -n "$extra_path" ] && [ -f "$extra_path" ]; then sh "$extra_path" || rc=$?; fi
+  done
+  return $rc
+}
+[ "$engine" = ccid ] || spawn static static_job
+
+# 3. the render of the snapshot
+if [ "$engine" != ccid ] && [ "$render" = 1 ] && [ "$need_render" = 1 ]; then
+  render_job() {
+    local rdir=$work/render-tree rc=0
+    git worktree add -q --detach "$rdir" "$snap"
+    cd "$rdir"
+    nix run .#render-heal || rc=$?
+    # 0 fresh; 3 stale and healable (the render unit heals it after the push: say so, it is not red); anything else is red
+    case $rc in
+      0) echo "render: fresh" ;;
+      3) echo "render: the generated tree is stale and healable (the render unit heals it after the push)"; rc=0 ;;
+    esac
+    return $rc
+  }
+  spawn render render_job
+fi
+
+for i in "${!pids[@]}"; do wait "${pids[$i]}" || true; done
+
+# --- the summary: one line per check ---------------------------------------------------------------------------------------------
+echo
+echo "check-changed: result"
+for n in "${names[@]}"; do
+  rc=$(cat "$work/$n.rc" 2>/dev/null || echo 99)
+  case $n in
+    nix)
+      # checks-cached tables: "<status> <name>"; passed/cached/built/cached+pushed/passed-full are green, the rest red
+      awk '$1 ~ /^(cached|built|passed-full|cached\+pushed|failed|eval-failed|missing)$/ && NF == 2 { print }' "$work/nix.log" |
+        awk '{ ok = ($1 ~ /^(cached|built|passed-full|cached\+pushed)$/); c[ok]++; if (!ok) printf "  RED   %-16s %s\n", $1, $2 } END { printf "  nix   %d green, %d red\n", c[1], c[0] }'
+      ;;
+    *) if [ "$rc" = 0 ]; then printf '  ok    %s\n' "$n"; else printf '  RED   %s (exit %s)\n' "$n" "$rc"; fi ;;
+  esac
+  [ "$rc" = 0 ] || red=1
+done
+if [ -n "$red" ]; then
+  echo
+  echo "check-changed: RED. First lines of each failing log:"
+  for n in "${names[@]}"; do
+    [ "$(cat "$work/$n.rc" 2>/dev/null || echo 99)" = 0 ] && continue
+    echo "--- $n"
+    if [ "$n" = nix ]; then grep -E "^(failed|eval-failed|missing)|error:|>  " "$work/$n.log" | head -20; else tail -15 "$work/$n.log"; fi
+  done
+  exit 1
+fi
+echo "check-changed: green"
