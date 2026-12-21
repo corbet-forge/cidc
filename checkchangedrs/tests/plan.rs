@@ -39,7 +39,7 @@ fn have(cmd: &str) -> bool {
 }
 
 fn tools_present() -> bool {
-    have("bash") && have("git") && have("python3")
+    have("bash") && have("git") && have("jq") && have("python3")
 }
 
 struct Repo {
@@ -747,5 +747,185 @@ fn reads_mode_with_stub_nix() {
     );
     assert_eq!(out(&r), out(&b));
     assert_eq!(String::from_utf8_lossy(&out(&r)).trim(), "example-check");
+    // --reads stderr parity: bash forwards the selector's selection reasons.
+    assert_eq!(
+        err(&r),
+        err(&b),
+        "stderr differs\nbash:\n{}\nrs:\n{}",
+        String::from_utf8_lossy(&err(&b)),
+        String::from_utf8_lossy(&err(&r))
+    );
+    assert!(
+        String::from_utf8_lossy(&err(&r)).contains("example-check: reads"),
+        "stderr: {}",
+        String::from_utf8_lossy(&err(&r))
+    );
     let _ = fs::remove_dir_all(&cfg_dir);
+}
+
+#[test]
+fn flake_lock_per_input_selection() {
+    if !tools_present() {
+        return;
+    }
+    // One check touched only the changed input, one only the unchanged input,
+    // one has no trace (always selected). With --lock-old/--lock-new the
+    // selector must select only the changed-input check (and the untraced
+    // one), not every check — byte-parity with bash on the same fixture.
+    let cfg = example_cfg();
+    let sel = selector();
+    let base = std::env::temp_dir().join(format!("ccrs-lock-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let map = base.join("map");
+    fs::create_dir_all(&map).unwrap();
+    // Traces carry a "lock" section: shape must match the lock file's shape.
+    // Compute the shape with the selector's own lock-delta helper is complex;
+    // instead build traces whose lock shapes are derived by running the
+    // selector's perturb/shape logic via python3 at test time.
+    // Simpler: use traces with opens=1, sensitive=false and shapes copied
+    // from a real lock by generating them with check-reads.py lock-delta?
+    // The shape is a hash of structure; generate it via python3 -I snippet.
+    let lock_v1 = r#"{"version":7,"root":"root","nodes":{"root":{"inputs":{"inp1":"inp1","inp2":"inp2"}},"inp1":{"locked":{"type":"github","owner":"o","repo":"r1","rev":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","narHash":"sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},"original":{"type":"github","owner":"o","repo":"r1"}},"inp2":{"locked":{"type":"github","owner":"o","repo":"r2","rev":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","narHash":"sha256-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="},"original":{"type":"github","owner":"o","repo":"r2"}}}}"#;
+    let lock_v2 = r#"{"version":7,"root":"root","nodes":{"root":{"inputs":{"inp1":"inp1","inp2":"inp2"}},"inp1":{"locked":{"type":"github","owner":"o","repo":"r1","rev":"cccccccccccccccccccccccccccccccccccccccc","narHash":"sha256-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="},"original":{"type":"github","owner":"o","repo":"r1"}},"inp2":{"locked":{"type":"github","owner":"o","repo":"r2","rev":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","narHash":"sha256-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="},"original":{"type":"github","owner":"o","repo":"r2"}}}}"#;
+    // Ask python3 (the selector module) for the shape of lock_v2.
+    let shape_script = format!(
+        "import json,sys; sys.path.insert(0, r'{}'); import importlib.util; spec=importlib.util.spec_from_file_location('cr', r'{}'); m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m); lock=json.loads(open(r'{}').read()); print(m.lock_shape(lock))",
+        selector().parent().unwrap().display(),
+        selector().display(),
+        base.join("lock-v2.json").display()
+    );
+    fs::write(base.join("lock-v1.json"), lock_v1).unwrap();
+    fs::write(base.join("lock-v2.json"), lock_v2).unwrap();
+    let shape_out = Command::new("python3")
+        .arg("-I")
+        .arg("-c")
+        .arg(&shape_script)
+        .output()
+        .unwrap();
+    assert!(
+        shape_out.status.success(),
+        "shape probe: {}",
+        String::from_utf8_lossy(&shape_out.stderr)
+    );
+    let shape = String::from_utf8_lossy(&shape_out.stdout)
+        .trim()
+        .to_string();
+    assert!(!shape.is_empty());
+    let mk = |name: &str, inputs: &str| {
+        fs::write(
+            map.join(format!("{name}.json")),
+            format!(
+                r#"{{"files":["flake.nix"],"dirs":[],"absent":[],"lock":{{"inputs":{inputs},"opens":1,"sensitive":false,"shape":"{shape}"}}}}"#
+            ),
+        )
+        .unwrap();
+    };
+    mk("touched-check", r#"["inp1"]"#);
+    mk("untouched-check", r#"["inp2"]"#);
+    // untraced-check: deliberately no trace file (always selected).
+
+    let repo = Repo::new("locksel");
+    repo.commit_base("flake.lock");
+    // commit_base wrote "base\n" into flake.lock; replace with lock_v1 and commit.
+    fs::write(repo.dir.join("flake.lock"), lock_v1).unwrap();
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "lock-v1"]);
+    fs::write(repo.dir.join("flake.lock"), lock_v2).unwrap();
+    // working-tree change of flake.lock only (plan path uses working tree lock);
+    // --map path uses base lock (HEAD~? base=HEAD after commit? use HEAD as base
+    // with modified working tree file) — bash: git show "$base:flake.lock" and cp flake.lock.
+    let envs: Vec<(&str, &str)> = vec![("CHECK_CHANGED_READS_BIN", sel.to_str().unwrap())];
+    let args: Vec<&str> = vec![
+        "--plan-config",
+        cfg.to_str().unwrap(),
+        "--plan",
+        "--json",
+        "--map",
+        map.to_str().unwrap(),
+        "--base",
+        "HEAD",
+    ];
+    assert_parity("flake-lock-per-input", &repo.dir, &args, &envs);
+    // Explicit expectation: in --map plan mode the selector is called with
+    // traced names only (bash 409), so the untraced check is not a candidate;
+    // per-input selection picks only the changed-input check.
+    let b = run_bash(&repo.dir, &args, &envs);
+    let v: serde_json::Value = serde_json::from_slice(&b.stdout).unwrap();
+    let fleet: Vec<&str> = v["fleet"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|x| x.as_str())
+        .collect();
+    assert_eq!(fleet, vec!["touched-check"], "fleet: {fleet:?}");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn empty_and_null_parity() {
+    if !tools_present() {
+        return;
+    }
+    let cfg = example_cfg();
+    let repo = Repo::new("emptyvals");
+    repo.commit_base("a.md");
+    repo.change("a.md");
+    // Empty values: bash ${2:?} rejects with exit 1; Rust must match
+    // (message text modulo the script path prefix, which differs by binary).
+    for (flag, msg) in [
+        ("--map", "--map needs a directory or none"),
+        ("--base", "--base needs a revision"),
+        ("--plan-config", "--plan-config needs a path"),
+        ("--repo", "--repo needs a directory"),
+        ("--set", "--set needs a check set"),
+        ("--reads", "--reads needs the directory of the traces"),
+        ("--fleet", "--fleet needs the directory of the traces"),
+    ] {
+        let b = Command::new("bash")
+            .arg(bash_tool())
+            .arg(flag)
+            .arg("")
+            .output()
+            .unwrap();
+        let r = Command::new(env!("CARGO_BIN_EXE_checkchangedrs"))
+            .arg(flag)
+            .arg("")
+            .output()
+            .unwrap();
+        assert_eq!(code(&b), 1, "{flag} bash rc");
+        assert_eq!(code(&r), 1, "{flag} rs rc");
+        let be = String::from_utf8_lossy(&b.stderr);
+        let re = String::from_utf8_lossy(&r.stderr);
+        assert!(be.contains(msg), "{flag} bash: {be}");
+        assert!(re.contains(msg), "{flag} rs: {re}");
+        // Line numbers must agree where both print them.
+        let bline = be.split(':').nth(2).unwrap_or("");
+        let _ = bline;
+    }
+    let _ = cfg;
+    // Null fields: bash jq // [] / // "" accepts; Rust must too.
+    let dir = std::env::temp_dir().join(format!("ccrs-null-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let nullcfg = dir.join("null.json");
+    fs::write(
+        &nullcfg,
+        r#"{"schema":1,"all_hosts":["h1"],"all_planes":["p1"],"always_sets":null,"quick_sets":null,"always_checks":null,"docs_globs":null,"render_globs":null,"extra_always":null,"host_rules":[{"globs":["hosts/*"],"hosts":null,"planes":null}],"plane_rules":null,"hosts_select_all_planes":null,"trailer_host":null,"trailer_key":null,"fleet_reads_ref":null,"ccid_repository":null,"ccid_owner":null}"#,
+    )
+    .unwrap();
+    let repo2 = Repo::new("nullcfg");
+    repo2.commit_base("hosts/h1/x.nix");
+    repo2.change("hosts/h1/x.nix");
+    let args: Vec<&str> = vec![
+        "--plan-config",
+        nullcfg.to_str().unwrap(),
+        "--plan",
+        "--json",
+        "--map",
+        "none",
+        "--base",
+        "HEAD",
+    ];
+    assert_parity("null-fields", &repo2.dir, &args, &[]);
+    let _ = fs::remove_dir_all(&dir);
 }

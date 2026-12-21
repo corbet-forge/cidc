@@ -76,11 +76,11 @@ pub enum ParseOutcome {
     Ok(Args),
     /// `--help`/`-h`: print usage to stdout, exit 0.
     Help,
-    /// A value-taking flag had no next argument. Bash's `${2:?msg}` prints
-    /// `<script>: line N: 2: msg` to stderr and exits 1 (line number is the
-    /// parser line of the bash script; recorded here as the bash message
-    /// without the script/line prefix by `main`, which has argv[0]).
-    MissingValue(&'static str),
+    /// A value-taking flag had no next argument, or an empty next argument.
+    /// Bash's `${2:?msg}` rejects both (unset or null) printing
+    /// `<script>: line N: 2: msg` to stderr and exiting 1. Carries the bash
+    /// parser line number for that flag so `main` can reproduce the message.
+    MissingValue(&'static str, u32),
     /// Unknown argument: `check-changed: unknown argument '<arg>'`, exit 2.
     Unknown(String),
 }
@@ -97,21 +97,22 @@ pub fn parse_args(argv: &[String]) -> ParseOutcome {
     while i < argv.len() {
         let arg = argv[i].as_str();
         macro_rules! value {
-            ($msg:expr) => {
+            ($msg:expr, $line:expr) => {
                 match argv.get(i + 1) {
-                    Some(v) => {
+                    // Bash ${2:?msg} rejects an empty value as well as a missing one.
+                    Some(v) if !v.is_empty() => {
                         let v = v.clone();
                         i += 2;
                         v
                     }
-                    None => return ParseOutcome::MissingValue($msg),
+                    _ => return ParseOutcome::MissingValue($msg, $line),
                 }
             };
         }
         match arg {
-            "--repo" => a.repo = Some(value!("--repo needs a directory")),
-            "--plan-config" => a.plan_config = Some(value!("--plan-config needs a path")),
-            "--base" => a.base = Some(value!("--base needs a revision")),
+            "--repo" => a.repo = Some(value!("--repo needs a directory", 118)),
+            "--plan-config" => a.plan_config = Some(value!("--plan-config needs a path", 119)),
+            "--base" => a.base = Some(value!("--base needs a revision", 120)),
             "--plan" => {
                 a.plan = true;
                 i += 1;
@@ -140,10 +141,10 @@ pub fn parse_args(argv: &[String]) -> ParseOutcome {
                 engine = Some(false);
                 i += 1;
             }
-            "--fleet" => a.fleet = Some(value!("--fleet needs the directory of the traces")),
-            "--reads" => a.fleet = Some(value!("--reads needs the directory of the traces")),
-            "--set" => a.reads_set = value!("--set needs a check set"),
-            "--map" => a.map = Some(value!("--map needs a directory or none")),
+            "--fleet" => a.fleet = Some(value!("--fleet needs the directory of the traces", 128)),
+            "--reads" => a.fleet = Some(value!("--reads needs the directory of the traces", 128)),
+            "--set" => a.reads_set = value!("--set needs a check set", 129),
+            "--map" => a.map = Some(value!("--map needs a directory or none", 130)),
             "--require-map" => {
                 a.require_map = true;
                 i += 1;
@@ -367,9 +368,19 @@ pub fn glob_in(path: &str, globs: &[String]) -> bool {
     globs.iter().any(|g| glob_match(g, path))
 }
 
+/// serde helper: explicit JSON null deserializes as the default, matching
+/// bash jq `// []` / `// ""` (null means "absent").
+fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
 #[derive(Debug, Deserialize, Default)]
 pub struct Rule {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub globs: Vec<String>,
     #[serde(default)]
     pub hosts: serde_json::Value,
@@ -381,9 +392,9 @@ pub struct Rule {
 pub struct PlanConfig {
     #[serde(default)]
     pub schema: Option<serde_json::Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub all_hosts: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub all_planes: Vec<String>,
     #[serde(default)]
     pub always_sets: Option<Vec<String>>,
@@ -393,23 +404,25 @@ pub struct PlanConfig {
     pub always_checks: Option<Vec<String>>,
     #[serde(default)]
     pub docs_globs: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub render_globs: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub extra_always: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub host_rules: Vec<Rule>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub plane_rules: Vec<Rule>,
+    #[serde(default)]
     pub hosts_select_all_planes: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub trailer_host: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub trailer_key: String,
+    #[serde(default)]
     pub fleet_reads_ref: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub ccid_repository: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub ccid_owner: String,
 }
 

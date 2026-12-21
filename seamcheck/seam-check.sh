@@ -95,7 +95,9 @@ mapfile -t ROOT_INPUTS < <(
       | . as $e
       | $n[$e.value].locked
       | select(. != null and (.type == "github" or .type == "git"))
-      | "\($e.key)\t\(if .type == "git" then (.url // "") else "\(.owner)/\(.repo)" end)"
+      | (if .type == "git" then (.url // "") else "\(.owner // "")/\(.repo // "")" end) as $slug
+      | select($slug != "" and $slug != "/")
+      | "\($e.key)\t\($slug)"
     '
 )
 [ ${#ROOT_INPUTS[@]} -gt 0 ] || {
@@ -112,6 +114,12 @@ for entry in "${ROOT_INPUTS[@]}"; do
   [ -f "$dir/flake.nix" ] || continue
   # The identity check the name alone cannot make.
   remote="$(git -C "$dir" remote get-url origin 2>/dev/null)"
+  # An empty slug would make *"$slug"* match every remote (wildcard bypass);
+  # require non-empty slug (and non-empty url, already enforced in the jq
+  # filter) before the origin identity check can pass.
+  if [ -z "$slug" ] || [ -z "$remote" ]; then
+    MISMATCHED+=("$name"); continue
+  fi
   case "$remote" in
     *"$slug"*) : ;;
     *) MISMATCHED+=("$name"); continue ;;

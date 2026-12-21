@@ -22,13 +22,10 @@ fn main() -> ExitCode {
             print!("{USAGE}");
             ExitCode::from(0)
         }
-        ParseOutcome::MissingValue(msg) => {
-            // bash: `${2:?msg}` -> "<script>: line N: 2: msg", exit 1. The
-            // message text (not the line number) is the parity-relevant part;
-            // include prog like bash does. Line number: parser line 118..134
-            // varies by flag in bash; the brief's corpus does not assert it,
-            // and the exact bash line differs from any Rust constant anyway.
-            eprintln!("{prog}: line 118: 2: {msg}");
+        ParseOutcome::MissingValue(msg, line) => {
+            // bash: `${2:?msg}` -> "<script>: line N: 2: msg", exit 1, for a
+            // missing or empty value; N is the bash parser line for the flag.
+            eprintln!("{prog}: line {line}: 2: {msg}");
             ExitCode::from(1)
         }
         ParseOutcome::Unknown(arg) => {
@@ -56,15 +53,16 @@ fn fleet_problem(msg: &str, require_map: bool) -> Option<u8> {
 }
 
 fn tail_lines(text: &str, n: usize) -> String {
+    // bash: `tail -n 3 file | tr '\n' ' '` — empty input yields "" (no
+    // trailing space); otherwise each line followed by a space.
     let lines: Vec<&str> = text.lines().collect();
     let start = lines.len().saturating_sub(n);
-    lines[start..]
-        .iter()
-        .map(|l| format!("{l} "))
-        .collect::<String>()
-        .trim_end()
-        .to_string()
-        + " "
+    let mut s = String::new();
+    for l in &lines[start..] {
+        s.push_str(l);
+        s.push(' ');
+    }
+    s
 }
 
 fn first_lines(text: &str, n: usize) -> String {
@@ -82,28 +80,28 @@ fn run(args: Args) -> i32 {
     let json = args.json;
     let quick = args.quick;
 
-    // NOTICE (bash lines 191-193): before base resolution, suppressed by
-    // --quick / --plan / CHECK_CHANGED_FULL / GITHUB_ACTIONS / CCID_HEAVY_LOCK.
-    if !quick
-        && !plan
-        && env("CHECK_CHANGED_FULL").is_empty()
-        && env("GITHUB_ACTIONS").is_empty()
-        && env("CCID_HEAVY_LOCK").is_empty()
-    {
-        eprintln!("check-changed: NOTICE: a full local run repeats the work of the batch ci on the same commits (and waits for the configured lock hook when one is set). Use `check-changed --quick` for the local pre-push check; set CHECK_CHANGED_FULL=1 to silence this notice.");
-    }
-
-    // Repository root (bash 138-146).
+    // Repository root (bash 138-146). The NOTICE (bash 191-193) comes AFTER
+    // the cd validation, so a bad --repo must not print it.
     let root: PathBuf = if let Some(r) = &args.repo {
         let p = PathBuf::from(r);
         // bash: root=$(cd "$root" && pwd); a failed cd dies with exit 1.
         match std::env::set_current_dir(&p) {
             Ok(()) => std::env::current_dir().unwrap_or_else(|_| abs_dir(&p)),
             Err(e) => {
-                eprintln!(
-                    "check-changed: line 145: cd: {r}: {}",
-                    e.raw_os_error().map(|c| c.to_string()).unwrap_or_default()
-                );
+                // bash prints the raw strerror text; std::io::Error's
+                // Display appends " (os error N)" — use the OS message alone
+                // to match bash byte-for-byte (modulo the prog prefix).
+                let os_msg = e
+                    .raw_os_error()
+                    .and_then(|c| {
+                        std::io::Error::from_raw_os_error(c)
+                            .to_string()
+                            .split(" (os error")
+                            .next()
+                            .map(|s| s.to_string())
+                    })
+                    .unwrap_or_else(|| e.to_string());
+                eprintln!("check-changed: line 145: cd: {r}: {os_msg}");
                 return 1;
             }
         }
@@ -119,6 +117,18 @@ fn run(args: Args) -> i32 {
     };
     let root = abs_dir(&root);
     let _ = std::env::set_current_dir(&root);
+
+    // NOTICE (bash 191-193): after the repo cd, before base resolution,
+    // suppressed by --quick / --plan / CHECK_CHANGED_FULL / GITHUB_ACTIONS /
+    // CCID_HEAVY_LOCK.
+    if !quick
+        && !plan
+        && env("CHECK_CHANGED_FULL").is_empty()
+        && env("GITHUB_ACTIONS").is_empty()
+        && env("CCID_HEAVY_LOCK").is_empty()
+    {
+        eprintln!("check-changed: NOTICE: a full local run repeats the work of the batch ci on the same commits (and waits for the configured lock hook when one is set). Use `check-changed --quick` for the local pre-push check; set CHECK_CHANGED_FULL=1 to silence this notice.");
+    }
 
     // Reads selector default (bash 150-153): env, else tools/check-reads.py
     // under root, else ../flakereads/check-reads.py next to the bash script.
@@ -156,6 +166,19 @@ fn run(args: Args) -> i32 {
             }
         }
         base_arg = git_str(&root, &["merge-base", "HEAD", "origin/main"]);
+    }
+    // bash (line 197): `base=$(git merge-base HEAD origin/main)` under
+    // set -e exits with git's own status (128) and git's stderr; the
+    // explicit-'' path below only applies to a given --base. Mirror that:
+    // a failed default merge-base propagates git's status/stderr, not 2.
+    let default_merge_base_failed = args.base.is_none() && base_arg.is_none();
+    if default_merge_base_failed {
+        let out = git(&root, &["merge-base", "HEAD", "origin/main"]);
+        if let Ok(o) = out {
+            eprint!("{}", String::from_utf8_lossy(&o.stderr));
+            return o.status;
+        }
+        return 1;
     }
     let base_input = base_arg.clone().unwrap_or_default();
     let base_sha = match git_str(
@@ -357,10 +380,11 @@ fn run(args: Args) -> i32 {
             1
         };
         let backoff = env("CHECK_CHANGED_FETCH_BACKOFF");
-        let backoff_secs: u64 = if backoff.is_empty() {
-            5
+        // bash `sleep` accepts floats (e.g. 0.1); parse as f64 seconds.
+        let backoff_secs: f64 = if backoff.is_empty() {
+            5.0
         } else {
-            backoff.parse().unwrap_or(5)
+            backoff.parse().unwrap_or(5.0)
         };
         let mut fetched = false;
         let mut last_err = String::new();
@@ -392,33 +416,56 @@ fn run(args: Args) -> i32 {
                 Err(e) => last_err.push_str(&format!("{e}\n")),
             }
             if attempt < tries {
-                std::thread::sleep(std::time::Duration::from_secs(backoff_secs));
+                std::thread::sleep(std::time::Duration::from_secs_f64(backoff_secs.max(0.0)));
             }
         }
         if fetched {
-            if let Some(sha) = git_str(&root, &["rev-parse", "FETCH_HEAD"]) {
-                fleet_map = Some(sha.clone());
-                // git archive FETCH_HEAD | tar -x : replicate with a pipe
-                // through `tar`. Bash checks the unpacked dir is non-empty.
-                let unpack_ok = unpack_archive(&root, &sha, &map_root);
-                let non_empty = std::fs::read_dir(&map_root)
-                    .map(|mut d| d.next().is_some())
-                    .unwrap_or(false);
-                if unpack_ok && non_empty {
-                    map_dir = Some(map_root.clone());
-                } else {
-                    fleet_map = None;
-                    let msg = format!(
-                        "the fleet map {} of {} could not be unpacked: ",
-                        &sha[..sha.len().min(12)],
-                        fleet_reads_ref
-                    );
-                    if let Some(code) = fleet_problem(&msg, args.require_map) {
-                        return code as i32;
+            // bash (line 401): fleet_map=$(git rev-parse FETCH_HEAD) under
+            // set -e/pipefail — a failure is fatal (exit with git's status,
+            // git's stderr), never a silent fleet_map=None (fail-open).
+            let sha_out = git(&root, &["rev-parse", "FETCH_HEAD"]);
+            let sha = match sha_out {
+                Ok(o) if o.status == 0 => {
+                    let s = String::from_utf8_lossy(&o.stdout)
+                        .trim_end_matches('\n')
+                        .to_string();
+                    if s.is_empty() {
+                        eprintln!("check-changed: '' is not a revision");
+                        return 2;
                     }
+                    s
                 }
+                Ok(o) => {
+                    eprint!("{}", String::from_utf8_lossy(&o.stderr));
+                    return o.status;
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 1;
+                }
+            };
+            fleet_map = Some(sha.clone());
+            // git archive FETCH_HEAD | tar -x : replicate with a pipe
+            // through `tar`. Bash checks the unpacked dir is non-empty and
+            // reports the last 3 stderr lines ($unpack_err) on failure.
+            let (unpack_ok, unpack_err) = unpack_archive(&root, &sha, &map_root);
+            let non_empty = std::fs::read_dir(&map_root)
+                .map(|mut d| d.next().is_some())
+                .unwrap_or(false);
+            if unpack_ok && non_empty {
+                map_dir = Some(map_root.clone());
             } else {
                 fleet_map = None;
+                // bash: unpack_err=$(tail -n 3 errfile | tr '\n' ' ')
+                let msg = format!(
+                    "the fleet map {} of {} could not be unpacked: {}",
+                    &sha[..sha.len().min(12)],
+                    fleet_reads_ref,
+                    tail_lines(&unpack_err, 3)
+                );
+                if let Some(code) = fleet_problem(&msg, args.require_map) {
+                    return code as i32;
+                }
             }
         } else {
             let msg = format!(
@@ -433,7 +480,22 @@ fn run(args: Args) -> i32 {
     }
 
     if let Some(dir) = &map_dir {
-        match fleet_select(&args, &root, &base_sha, &reads_bin, dir, &changed, &scratch) {
+        // The empty-map message shows $map as given (bash 418), not the
+        // resolved path; pass the display string through.
+        let map_display = match &map_arg {
+            Some(m) if m != "none" => m.clone(),
+            _ => dir.display().to_string(),
+        };
+        match fleet_select(
+            &args,
+            &root,
+            &base_sha,
+            &reads_bin,
+            dir,
+            &changed,
+            &scratch,
+            &map_display,
+        ) {
             FleetOutcome::Selected(sel) => {
                 fleet_sel = sel;
             }
@@ -593,6 +655,7 @@ enum FleetOutcome {
     Problem(String),
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fleet_select(
     _args: &Args,
     root: &Path,
@@ -601,6 +664,7 @@ fn fleet_select(
     map_dir: &Path,
     changed: &[String],
     scratch: &Scratch,
+    map_display: &str,
 ) -> FleetOutcome {
     // traced names (bash 409): find <dir> -maxdepth 1 -name '*.json', strip
     // suffix, sort.
@@ -641,10 +705,7 @@ fn fleet_select(
     }
 
     if traced.is_empty() {
-        let m = format!(
-            "the fleet map ({}) holds no trace (*.json)",
-            map_dir.display()
-        );
+        let m = format!("the fleet map ({map_display}) holds no trace (*.json)");
         return FleetOutcome::Problem(format!("EMPTYMAP:{m}"));
     }
 
@@ -686,9 +747,15 @@ fn fleet_select(
     }
 }
 
-fn unpack_archive(root: &Path, sha: &str, dest: &Path) -> bool {
-    // bash: git archive "$fleet_map" | tar -x -C "$work/fleet-map"
-    let arch = match std::process::Command::new("git")
+fn unpack_archive(root: &Path, sha: &str, dest: &Path) -> (bool, String) {
+    // bash: git archive "$fleet_map" 2>err | tar -x -C dest 2>>err, both
+    // stderr captured to one err file; the caller reports tail -n 3.
+    // Spawn git with piped stdout, tar with piped stdin/stdout/stderr;
+    // copy git stdout to tar stdin on a writer thread, and read tar
+    // stdout/stderr via output capture so neither child blocks on a full
+    // pipe (the old code waited on git while tar's pipes were unread).
+    use std::io::Read as _;
+    let mut arch = match std::process::Command::new("git")
         .current_dir(root)
         .args(["archive", sha])
         .stdout(std::process::Stdio::piped())
@@ -696,7 +763,7 @@ fn unpack_archive(root: &Path, sha: &str, dest: &Path) -> bool {
         .spawn()
     {
         Ok(c) => c,
-        Err(_) => return false,
+        Err(e) => return (false, format!("{e}\n")),
     };
     let mut tar = match std::process::Command::new("tar")
         .args(["-x", "-C"])
@@ -707,16 +774,52 @@ fn unpack_archive(root: &Path, sha: &str, dest: &Path) -> bool {
         .spawn()
     {
         Ok(c) => c,
-        Err(_) => return false,
+        Err(e) => {
+            let _ = arch.kill();
+            let _ = arch.wait();
+            return (false, format!("{e}\n"));
+        }
     };
-    let data = match arch.wait_with_output() {
-        Ok(o) if o.status.success() => o.stdout,
-        _ => return false,
+    // Drain git stderr on a thread; tar stderr/stdout are read below after
+    // stdin closes (tar output is small diagnostics, stdout is discarded).
+    let mut arch_err_pipe = arch.stderr.take();
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = arch_err_pipe.take() {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let mut arch_out = arch.stdout.take();
+    let mut tar_in = tar.stdin.take();
+    let writer = std::thread::spawn(move || {
+        let mut data = Vec::new();
+        if let Some(mut p) = arch_out.take() {
+            let _ = p.read_to_end(&mut data);
+        }
+        if let Some(mut w) = tar_in.take() {
+            let _ = w.write_all(&data);
+        }
+        // tar_in dropped here: EOF for tar.
+    });
+    let arch_status = arch.wait();
+    let arch_err = err_thread.join().unwrap_or_default();
+    let _ = writer.join();
+    let tar_out = tar.wait_with_output();
+    let mut err = String::from_utf8_lossy(&arch_err).to_string();
+    let tar_ok = match &tar_out {
+        Ok(o) if o.status.success() => {
+            err.push_str(&String::from_utf8_lossy(&o.stderr));
+            true
+        }
+        Ok(o) => {
+            err.push_str(&String::from_utf8_lossy(&o.stderr));
+            false
+        }
+        Err(_) => false,
     };
-    if let Some(mut stdin) = tar.stdin.take() {
-        let _ = stdin.write_all(&data);
-    }
-    matches!(tar.wait(), Ok(s) if s.success())
+    let arch_ok = matches!(arch_status, Ok(s) if s.success());
+    (arch_ok && tar_ok, err)
 }
 
 fn load_plan_config(args: &Args, root: &Path) -> Result<PlanConfig, i32> {
@@ -736,7 +839,11 @@ fn load_plan_config(args: &Args, root: &Path) -> Result<PlanConfig, i32> {
             return Err(2);
         }
     };
-    if !plan_config.is_file() {
+    // bash: `[ -r "$plan_config" ]` — unreadable (missing, permission) is
+    // "no readable plan config"; a readable-but-invalid file (e.g. a
+    // directory) falls through to the schema check below.
+    let readable = std::fs::File::open(&plan_config).is_ok();
+    if !readable {
         eprintln!(
             "check-changed: no readable plan config: {} (pass --plan-config PATH or set CHECK_CHANGED_PLAN_CONFIG)",
             plan_config.display()
@@ -843,7 +950,11 @@ fn run_reads(args: &Args, root: &Path, base_sha: &str, reads_bin: &Path, fleet_d
         lock_old.as_deref(),
         lock_new.as_deref(),
     ) {
-        Ok((rc, stdout, _stderr)) => {
+        Ok((rc, stdout, stderr)) => {
+            // bash (line 217) leaves selector stderr attached to our stderr:
+            // selection reasons, DEGENERATE MAP warnings and errors. Forward
+            // it verbatim instead of dropping it.
+            eprint!("{stderr}");
             print!("{stdout}");
             rc
         }

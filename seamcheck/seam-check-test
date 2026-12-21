@@ -130,6 +130,102 @@ expect_override_case() {
 
 expect_override_case "locked-types-github-and-git"
 
+# --- mismatched remote, empty-url git node, and indirect: node -----------------
+# A sibling whose origin does not contain the locked slug must NOT be
+# overridden (reported MISMATCHED). A git node with a missing/empty .url
+# must never match (empty slug wildcard). An `indirect:` node is skipped.
+git_fake_bin2="$work/bin-git2"
+mkdir -p "$git_fake_bin2"
+cat > "$git_fake_bin2/nix" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${NIX_CALLED_LOG:?}"
+case "$*" in
+  *" flake metadata "*)
+    cat <<'JSON'
+{"locks":{"nodes":{
+  "root":{"inputs":{"gh":"gh-input","gt":"gt-input","bad":"bad-input","nurl":"nurl-input","ind":"ind-input"}},
+  "gh-input":{"locked":{"type":"github","owner":"example-org","repo":"gh-repo","rev":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","narHash":"sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}},
+  "gt-input":{"locked":{"type":"git","url":"https://example.invalid/gt-repo.git","rev":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","narHash":"sha256-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="}},
+  "bad-input":{"locked":{"type":"github","owner":"other-org","repo":"bad-repo","rev":"cccccccccccccccccccccccccccccccccccccccc","narHash":"sha256-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="}},
+  "nurl-input":{"locked":{"type":"git","rev":"dddddddddddddddddddddddddddddddddddddddd","narHash":"sha256-DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD="}},
+  "ind-input":{"locked":{"type":"indirect","id":"example-indirect","narHash":"sha256-EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE="}}
+}}}
+JSON
+    ;;
+  *--json*)
+    printf '{"host-a":"/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-host-a.drv"}\n'
+    ;;
+  *)
+    printf '/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-host-a.drv\n'
+    ;;
+esac
+exit 0
+EOF
+chmod 0755 "$git_fake_bin2/nix"
+
+siblings2="$work/inputs2"
+mkdir -p "$siblings2/gh" "$siblings2/gt" "$siblings2/bad" "$siblings2/nurl" "$siblings2/ind"
+for d in "$siblings2/gh" "$siblings2/gt" "$siblings2/bad" "$siblings2/nurl" "$siblings2/ind"; do : > "$d/flake.nix"; done
+git -C "$siblings2/gh" init -q
+git -C "$siblings2/gh" remote add origin "https://example.invalid/example-org/gh-repo.git"
+git -C "$siblings2/gt" init -q
+git -C "$siblings2/gt" remote add origin "https://example.invalid/gt-repo.git"
+git -C "$siblings2/bad" init -q
+git -C "$siblings2/bad" remote add origin "https://example.invalid/example-org/gh-repo.git"
+git -C "$siblings2/nurl" init -q
+git -C "$siblings2/nurl" remote add origin "https://example.invalid/anything.git"
+git -C "$siblings2/ind" init -q
+git -C "$siblings2/ind" remote add origin "https://example.invalid/example-indirect.git"
+
+expect_mismatch_case() {
+  local label=$1
+  local log="$work/nix-$label.log" out="$work/out-$label" err="$work/err-$label" rc=0
+  rm -f -- "$log" "$out" "$err"
+  env -u SEAM_CHECK_REPO \
+    PATH="$git_fake_bin2:$PATH" NIX_CALLED_LOG="$log" SEAM_CHECK_SIBLINGS="$siblings2" \
+    bash "$tool" --repo "$fixture_repo" --local-only host-a >"$out" 2>"$err" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'FAIL %s: expected exit 0, got %d\n' "$label" "$rc" >&2
+    cat -- "$err" >&2
+    fail=1
+    return
+  fi
+  if ! grep -q -- '--override-input gh path:' "$log" ||
+     ! grep -q -- '--override-input gt path:' "$log"; then
+    printf 'FAIL %s: matching github and git siblings must be overridden; nix log:\n' "$label" >&2
+    cat -- "$log" >&2
+    fail=1
+    return
+  fi
+  if grep -q -- '--override-input bad path:' "$log"; then
+    printf 'FAIL %s: mismatched-remote sibling must not be overridden; nix log:\n' "$label" >&2
+    cat -- "$log" >&2
+    fail=1
+    return
+  fi
+  if grep -q -- '--override-input nurl path:' "$log"; then
+    printf 'FAIL %s: git node with missing .url must not be overridden (empty-slug wildcard); nix log:\n' "$label" >&2
+    cat -- "$log" >&2
+    fail=1
+    return
+  fi
+  if grep -q -- '--override-input ind path:' "$log"; then
+    printf 'FAIL %s: indirect: sibling must be skipped; nix log:\n' "$label" >&2
+    cat -- "$log" >&2
+    fail=1
+    return
+  fi
+  if ! grep -q 'NOT overridden' "$err"; then
+    printf 'FAIL %s: mismatched sibling must be named NOT overridden; stderr:\n' "$label" >&2
+    cat -- "$err" >&2
+    fail=1
+    return
+  fi
+  printf 'ok   %s (exit %d, mismatched/empty-url/indirect not overridden)\n' "$label" "$rc"
+}
+
+expect_mismatch_case "mismatched-remote-and-indirect"
+
 if [ "$fail" -eq 0 ]; then
   printf 'seam-check-test: all cases pass\n'
 else
