@@ -1,0 +1,18 @@
+[package]
+name = "checkchangedrs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The check planner: computes the check-changed plan (Rust parity of checkchanged/check-changed --plan)"
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,6 +1,13 @@
 [workspace]
 resolver = "2"
-members = ["buildinputs", "cfrgc", "cigate", "drvpaths", "secretfreeze"]
+members = [
+    "buildinputs",
+    "cfrgc",
+    "checkchangedrs",
+    "cigate",
+    "drvpaths",
+    "secretfreeze",
+]
 
 [workspace.package]
 edition = "2021"

@@ -201,6 +201,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "checkchangedrs"
+version = "0.5.5"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "cidf"
 version = "0.1.0"
 source = "git+https://git.corbet.ch/corbet-forge/cidf?branch=main#e62485cd8a8cc3daae9296122914b7cb0527d0d9"
