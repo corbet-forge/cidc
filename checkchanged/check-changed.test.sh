@@ -7,7 +7,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tool=$here/check-changed
 example=$here/plan-schema.example.json
 tmp=$(mktemp -d)
-trap 'rm -r -- "$tmp"' EXIT
+trap 'chmod -R u+w -- "$tmp" 2>/dev/null || true; rm -r -- "$tmp"' EXIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@invalid
 fail=0
 

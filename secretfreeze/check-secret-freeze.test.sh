@@ -5,7 +5,7 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 gate="$here/check-secret-freeze.sh"
 tmp=$(mktemp -d)
-trap 'rm -r -- "$tmp"' EXIT
+trap 'chmod -R u+w -- "$tmp" 2>/dev/null || true; rm -r -- "$tmp"' EXIT
 list=secret-freeze-grandfathered.txt
 # The test's own commit identity, from a config file of its own (never the job's, and not by naming the GIT_COMMITTER_* variables: ccid's purity scan counts every
 # token that starts with GIT_COMMIT as a read of run metadata and keeps the whole `static` check out of the verdict cache, cmnp src/purity.rs PROVENANCE_PREFIXES).

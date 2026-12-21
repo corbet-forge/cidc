@@ -22,10 +22,25 @@ commands = [["bash", "coverage/coverage.test.sh"]]
 kind = "commands"
 commands = [["bash", "ccidbin/ccidbin.test.sh"]]
 
+# Offline self-tests of the runner-compatible check scripts (bash, sh, git, jq, gawk, python3 stdlib; no PyYAML or nix).
+[checks.scripts]
+kind = "commands"
+commands = [
+  ["bash", "fetchguard/fetch-guard-test"],
+  ["bash", "seamcheck/seam-check-test"],
+  ["python3", "-B", "flakereads/check-reads.test.py"],
+  ["python3", "-B", "scripttrace/reads.test.py"],
+  ["bash", "secretfreeze/check-secret-freeze.test.sh"],
+  ["sh", "cigate/ci-gate.test.sh"],
+  ["sh", "cigate/ci-gate-render.test.sh"],
+  ["bash", "checkchanged/check-changed.test.sh"],
+  ["bash", "k8schecks/check-secrets.test.sh"],
+]
+
 [jobs.verify]
 scheduler = "forgejo"
 runs_on = "linux"
-checks = ["test", "coverage", "ccidbin"]
+checks = ["test", "coverage", "ccidbin", "scripts"]
 workflow = "ci"
 command = ["ccid:run-declared-checks"]
 
