@@ -1,6 +1,6 @@
 # seamcheck
 
-`seam-check.sh` evaluates every `nixosConfigurations` host of a flake repository twice — once as pinned by `flake.lock` (`PUBLISHED`) and once with matching sibling working trees overridden via `--override-input <name> path:<dir>` (`LOCAL`) — and reports the verdict for each host. Nothing is built or deployed.
+`seam-check.sh` evaluates every `nixosConfigurations` host of a flake repository twice — once as pinned by `flake.lock` (`PUBLISHED`) and once with matching sibling working trees overridden via `--override-input <name> path:<dir>` (`LOCAL`) — and reports the verdict for each host. Nothing is built or deployed. The locked-input comparison covers `github` and `git` inputs; other input types are skipped.
 
 ```
 seam-check.sh [--repo DIR] [--published-only|--local-only] [--jobs N] [host ...]

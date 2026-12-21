@@ -82,7 +82,7 @@ fi
 # Use jq to parse flake metadata, and refuse to continue if ROOT_INPUTS comes back empty so the
 # LOCAL column cannot silently fall back to matching PUBLISHED without overriding anything.
 #
-# Each line is "<input-name><TAB><owner>/<repo>" from the lock, because a sibling directory that
+# Each line is "<input-name><TAB><owner>/<repo>" from the lock (the locked url for git inputs), because a sibling directory that
 # merely shares an input's name may be a different repository. A sibling is only substituted when
 # its own `origin` remote actually points at the repository the lock names.
 mapfile -t ROOT_INPUTS < <(
@@ -94,8 +94,8 @@ mapfile -t ROOT_INPUTS < <(
       | select(.value | type == "string")
       | . as $e
       | $n[$e.value].locked
-      | select(. != null and .type == "github")
-      | "\($e.key)\t\(.owner)/\(.repo)"
+      | select(. != null and (.type == "github" or .type == "git"))
+      | "\($e.key)\t\(if .type == "git" then (.url // "") else "\(.owner)/\(.repo)" end)"
     '
 )
 [ ${#ROOT_INPUTS[@]} -gt 0 ] || {

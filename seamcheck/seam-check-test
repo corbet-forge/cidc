@@ -52,6 +52,84 @@ expect_bad_repo "repo-flag-empty" unset --repo "" host-a
 expect_bad_repo "repo-flag-no-arg" unset --repo
 expect_bad_repo "repo-env-missing-dir" "$missing" host-a
 
+# --- locked-input types: github and git nodes are compared, path: is skipped -----------------
+# A richer fake nix answers flake metadata with a synthetic lock and every evaluation with a
+# drv. The lock has one github input, one git input and one path: input. Sibling checkouts are
+# made whose origin remotes match the lock (owner/repo for github, the locked url for git), so
+# the script must override the github and git siblings and skip the path one. The evaluated
+# LOCAL column passes --override-input exactly for the overridden siblings, which the fake nix
+# records in the call log. The path name must never appear there.
+
+git_fake_bin="$work/bin-git"
+mkdir -p "$git_fake_bin"
+cat > "$git_fake_bin/nix" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${NIX_CALLED_LOG:?}"
+case "$*" in
+  *" flake metadata "*)
+    cat <<'JSON'
+{"locks":{"nodes":{
+  "root":{"inputs":{"gh":"gh-input","gt":"gt-input","pt":"pt-input"}},
+  "gh-input":{"locked":{"type":"github","owner":"example-org","repo":"gh-repo","rev":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","narHash":"sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}},
+  "gt-input":{"locked":{"type":"git","url":"https://example.invalid/gt-repo.git","rev":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","narHash":"sha256-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="}},
+  "pt-input":{"locked":{"type":"path","path":"./local-thing","narHash":"sha256-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="}}
+}}}
+JSON
+    ;;
+  *--json*)
+    printf '{"host-a":"/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-host-a.drv"}\n'
+    ;;
+  *)
+    printf '/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-host-a.drv\n'
+    ;;
+esac
+exit 0
+EOF
+chmod 0755 "$git_fake_bin/nix"
+
+fixture_repo="$work/fixture-repo"
+siblings="$work/inputs"
+mkdir -p "$fixture_repo" "$siblings/gh" "$siblings/gt" "$siblings/pt"
+: > "$fixture_repo/flake.nix"
+for d in "$siblings/gh" "$siblings/gt" "$siblings/pt"; do : > "$d/flake.nix"; done
+git -C "$siblings/gh" init -q
+git -C "$siblings/gh" remote add origin "https://example.invalid/example-org/gh-repo.git"
+git -C "$siblings/gt" init -q
+git -C "$siblings/gt" remote add origin "https://example.invalid/gt-repo.git"
+git -C "$siblings/pt" init -q
+git -C "$siblings/pt" remote add origin "https://example.invalid/pt-repo.git"
+
+expect_override_case() {
+  local label=$1
+  local log="$work/nix-$label.log" out="$work/out-$label" err="$work/err-$label" rc=0
+  rm -f -- "$log" "$out" "$err"
+  env -u SEAM_CHECK_REPO \
+    PATH="$git_fake_bin:$PATH" NIX_CALLED_LOG="$log" SEAM_CHECK_SIBLINGS="$siblings" \
+    bash "$tool" --repo "$fixture_repo" --local-only host-a >"$out" 2>"$err" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'FAIL %s: expected exit 0, got %d\n' "$label" "$rc" >&2
+    cat -- "$err" >&2
+    fail=1
+    return
+  fi
+  if ! grep -q -- '--override-input gh path:' "$log" ||
+     ! grep -q -- '--override-input gt path:' "$log"; then
+    printf 'FAIL %s: github and git siblings must both be overridden; nix log:\n' "$label" >&2
+    cat -- "$log" >&2
+    fail=1
+    return
+  fi
+  if grep -q -- '--override-input pt path:' "$log"; then
+    printf 'FAIL %s: path: sibling must be skipped; nix log:\n' "$label" >&2
+    cat -- "$log" >&2
+    fail=1
+    return
+  fi
+  printf 'ok   %s (exit %d, github+git overridden, path skipped)\n' "$label" "$rc"
+}
+
+expect_override_case "locked-types-github-and-git"
+
 if [ "$fail" -eq 0 ]; then
   printf 'seam-check-test: all cases pass\n'
 else
