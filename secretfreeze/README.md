@@ -1,6 +1,6 @@
 # secretfreeze
 
-`check-secret-freeze.sh` fails when a repository gains a new secret store file. A secret store file is a tracked file named `*.enc` or `*.enc.<ext>`, named `*.sops.yaml` or `*.sops.yml` (the rules file `.sops.yaml` itself is not one), or holding a `SealedSecret` (`kind: SealedSecret`, in YAML or JSON). Values belong in a secrets repository; Kubernetes reads them through OpenBao. The files that already existed when the stores were frozen stay listed in a grandfather list of file names only. The list only shrinks: a commit that migrates a file away deletes the file and its line together.
+`check-secret-freeze.sh` and its Rust rewrite, the `secretfreeze` binary, fail when a repository gains a new secret store file. Both read `git` (tracked files and history); neither decrypts anything. Output lines and exit codes are identical. A secret store file is a tracked file named `*.enc` or `*.enc.<ext>`, named `*.sops.yaml` or `*.sops.yml` (the rules file `.sops.yaml` itself is not one), or holding a `SealedSecret` (`kind: SealedSecret`, in YAML or JSON). Values belong in a secrets repository; Kubernetes reads them through OpenBao. The files that already existed when the stores were frozen stay listed in a grandfather list of file names only. The list only shrinks: a commit that migrates a file away deletes the file and its line together.
 
 The check fails on:
 
@@ -14,6 +14,7 @@ Without the base commit in the clone, the ratchet comparison is skipped with a n
 
 ```
 check-secret-freeze.sh [--list PATH] [--generated-prefix REGEX] [--base REV] [repository-root]
+secretfreeze [--list PATH] [--generated-prefix REGEX] [--base REV] [repository-root]
 ```
 
 `repository-root` defaults to the top level of the current repository (`git rev-parse --show-toplevel`). `--list`, `--generated-prefix` and `--base` accept both `--flag value` and `--flag=value`. `--help` / `-h` print usage and exit `0`; any other `--*` flag is an unknown argument and exits `2`.
@@ -30,7 +31,18 @@ A caller keeps its list and generated tree in its own repository and passes them
 
 ```bash
 secretfreeze/check-secret-freeze.sh --list configs/iam/secret-freeze-grandfathered.txt --generated-prefix '^gitops/rendered/' --base "$BASE"
+secretfreeze --list configs/iam/secret-freeze-grandfathered.txt --generated-prefix '^gitops/rendered/' --base "$BASE"
 ```
+
+The `--generated-prefix` value is an extended regular expression searched unanchored, as
+`grep -E` searches. The Rust binary implements that search for the common subset (plain
+prefixes such as `^generated/`, character classes, `.`, `*`/`+`/`?`, alternation and intervals);
+an invalid pattern never matches, as it does not warn in the shell either (the stale entry then
+fails). The binary uses only the standard library and `git`.
+
+The `secretfreeze` binary is built by the release flow (`.ci/release.toml`,
+`.ci/release-build.sh`) as a static `x86_64-unknown-linux-musl` binary named
+`secretfreeze-v0.1.0-x86_64-unknown-linux-musl`.
 
 ## Output examples
 
@@ -55,4 +67,7 @@ Run the offline test suite, which builds throwaway repositories covering listed 
 
 ```bash
 bash secretfreeze/check-secret-freeze.test.sh
+cargo test -p secretfreeze
 ```
+
+The Rust integration tests in `secretfreeze/tests/cli.rs` port every case of the shell suite.
