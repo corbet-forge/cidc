@@ -111,9 +111,9 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -n "$repo" ]; then
-  cd "$repo"
+  cd -- "$repo"
 else
-  cd "$(git rev-parse --show-toplevel)"
+  cd -- "$(git rev-parse --show-toplevel)"
 fi
 
 [ -f "$list" ] || { echo "check-no-new-code: the list $list is missing" >&2; exit 2; }
@@ -162,7 +162,7 @@ done < "$list"
 LC_ALL=C sort -u "$tmp/listed" -o "$tmp/listed"
 
 while IFS= read -r f; do
-  fail "$f: new program code (code belongs in its own repository); a stated exception is listed in $list with its reason"
+  fail "$f: new program code (code belongs in its own repository); list a stated exception in $list with its reason"
 done < <(LC_ALL=C comm -23 "$tmp/now" "$tmp/listed")
 while IFS= read -r f; do
   fail "$f is in $list but is no longer a code file here: delete its line"

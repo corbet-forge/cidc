@@ -98,11 +98,15 @@ cp scripts/code-files-allowed.txt custom-allow.txt; git add custom-allow.txt
 [ "$(runargs --list=custom-allow.txt "$t/r")" = 0 ] || fail "a custom --list= was refused: $(cat "$t/out")"
 [ "$(runargs --list no-such-list.txt "$t/r")" = 2 ] || fail "a missing --list did not exit 2: $(cat "$t/out")"
 grep -q 'check-no-new-code: the list no-such-list.txt is missing' "$t/out" || fail "missing-list message: $(cat "$t/out")"
+# 11b: the list may come from CHECK_NO_NEW_CODE_LIST
+[ "$(CHECK_NO_NEW_CODE_LIST=custom-allow.txt runargs "$t/r")" = 0 ] || fail "CHECK_NO_NEW_CODE_LIST env fallback was refused: $(cat "$t/out")"
 # 12: --exclude drops a pathspec; by default gitops/ is excluded, with --no-default-excludes it is not
 mkdir -p generated; printf 'print(1)\n' > generated/gen.py; git add generated/gen.py
 [ "$(run)" = 1 ] || fail "a generated code file passed without --exclude"
 [ "$(runargs --exclude generated/ --exclude gitops/ "$t/r")" = 0 ] || fail "--exclude generated/ was refused: $(cat "$t/out")"
 [ "$(runargs --exclude=generated/ --exclude=gitops/ "$t/r")" = 0 ] || fail "--exclude=generated/ was refused: $(cat "$t/out")"
+[ "$(runargs --exclude :!generated/ --exclude gitops/ "$t/r")" = 0 ] || fail "--exclude with a leading :! was refused: $(cat "$t/out")"
+[ "$(runargs --exclude=:!generated/ --exclude=gitops/ "$t/r")" = 0 ] || fail "--exclude=:! was refused: $(cat "$t/out")"
 git rm -q -f generated/gen.py; git add -A
 [ "$(runargs --no-default-excludes "$t/r")" = 1 ] || fail "gitops/rendered/r.py passed with --no-default-excludes"
 grep -q 'gitops/rendered/r.py: new program code (' "$t/out" || fail "gitops file not named with --no-default-excludes: $(cat "$t/out")"

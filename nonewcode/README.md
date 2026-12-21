@@ -65,4 +65,4 @@ files, but none enforces a shrinking, reason-annotated allow-list over both
 extension-based code files and extensionless programs (index mode `100755`
 or a `#!` first line) while excluding test-named files and failing on
 stale allow-list entries. That shrinking-list discipline is what this
-65-line `bash` + `git` check exists to provide.
+`bash` + `git` check exists to provide.
