@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# coverage [cargo llvm-cov arguments...]: source-based coverage on the stable toolchain.
+#
+# `-C instrument-coverage` has been stable since Rust 1.60 and rustc ships llvm-cov and llvm-profdata in the llvm-tools
+# component, so coverage needs no second compiler: no nightly toolchain, no second set of compile-cache entries that can
+# never be shared with the test build. The three flags that would drag nightly back in are refused by name, with what to
+# use instead:
+#   --branch     branch coverage (nightly -Z coverage-options=branch): line/region coverage on stable instead
+#   --doctests   doc tests under instrumentation (nightly): cover them in a normal test run, or skip the report
+#   --mcdc       MC/DC coverage (nightly)
+# The instrumented build goes to its own target directory (CARGO_LLVM_COV_TARGET_DIR), so it never invalidates or
+# pollutes the normal target dir that the compile cache serves.
+#
+# Usage: coverage [--lcov --output-path cov/lcov.info | --json --output-path cov/report.json | ...]
+#        coverage --workspace --all-targets
+set -euo pipefail
+
+for a in "$@"; do
+  case "$a" in
+    --branch | --doctests | --mcdc)
+      echo "coverage: $a is nightly-only (it needs a second compiler and a second copy of every crate in the cache)." >&2
+      echo "coverage: use line/region coverage on stable ('-C instrument-coverage')." >&2
+      exit 2
+      ;;
+    --help | -h)
+      echo "coverage: cargo llvm-cov on the stable toolchain; --branch, --doctests and --mcdc are refused (nightly-only)."
+      ;;
+  esac
+done
+
+: "${CARGO_LLVM_COV_TARGET_DIR:=target/llvm-cov-target}"
+export CARGO_LLVM_COV_TARGET_DIR
+exec cargo llvm-cov --no-fail-fast "$@"

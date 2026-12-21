@@ -12,10 +12,15 @@ jobs = ["verify"]
 kind = "cargo"
 workspace = true
 
+# Offline test of the stable-only cargo-llvm-cov policy wrapper against a stub cargo.
+[checks.coverage]
+kind = "commands"
+commands = [["bash", "coverage/coverage.test.sh"]]
+
 [jobs.verify]
 scheduler = "forgejo"
 runs_on = "linux"
-checks = ["test"]
+checks = ["test", "coverage"]
 workflow = "ci"
 command = ["ccid:run-declared-checks"]
 
