@@ -166,6 +166,8 @@ locksplan() { # locksplan OLD-LOCK-FILE NEW-LOCK-FILE JQ-EXPRESSION: the plan of
   git init -q "$repo"
   cp "$1" "$repo/flake.lock"
   git -C "$repo" add -A; git -C "$repo" commit -q -m base
+  # a new file, not a write into the first copy (ZFS can fail when a copy that shares its blocks is written again)
+  rm "$repo/flake.lock"
   cp "$2" "$repo/flake.lock"
   out=$(CHECK_CHANGED_READS_BIN=$sel bash "$tool" --repo "$repo" --plan-config "$example" --plan --json --map "$lockmap" --base HEAD 2>/dev/null)
   if ! printf '%s' "$out" | jq -e "$3" > /dev/null; then echo "FAIL: a change of flake.lock does not satisfy $3"; printf '%s\n' "$out" | sed 's/^/    /'; fail=1; fi
