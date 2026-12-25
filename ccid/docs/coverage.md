@@ -28,8 +28,9 @@ One run, in `--repo`:
    counts. One run holds it at a time; a run at the same time takes the next instance,
    `<directory>.<n>`. It is refused as `unsafe coverage target` inside `--repo` (the staged copy
    when the run floated), as is a `TMPDIR` there. `CARGO_BUILD_TARGET_DIR` and
-   `CARGO_LLVM_COV_TARGET_DIR` are removed from the children's environment. Elsewhere than unix it
-   is a new directory under `TMPDIR` every time;
+   `CARGO_LLVM_COV_TARGET_DIR` are removed from the children's environment. Without
+   `CI_CACHE_ROOT`, `CARGO_HOME` and `HOME`, and elsewhere than unix, it is a new directory under
+   `TMPDIR` every time, removed afterwards, and nothing compiled can be reused (the run says so);
 3. one instrumented execution and two reports of it:
 
    ```sh

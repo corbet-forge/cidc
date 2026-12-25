@@ -333,6 +333,54 @@ fn run_builds_in_the_same_place_every_time_and_finds_it_empty() {
     assert!(first.join("theirs.profraw").is_file());
 }
 
+/// A missing cache is never a reason to fail a check.
+#[test]
+fn run_without_a_cache_root_builds_in_a_new_directory_and_says_so() {
+    let fixture = Fixture::new("schema = 1\nproject = \"p\"\n");
+    let output = fixture
+        .command(&["coverage", "run"])
+        .env_remove("HOME")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+    let target = fixture.target();
+    assert!(target.starts_with(fixture.root.join("tmp")), "{target:?}");
+    assert!(!target.exists(), "the new directory is removed");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("nothing compiled can be reused"),
+        "{}",
+        text(&output)
+    );
+}
+
+/// A clone of a directory has an origin that names no forge: that is no reason to fail a check.
+#[test]
+fn run_in_a_clone_of_a_directory_builds_at_a_path_of_its_own_that_lasts() {
+    let fixture = Fixture::new("schema = 1\nproject = \"p\"\n");
+    for arguments in [
+        &["init", "-q"][..],
+        &["remote", "add", "origin", "/srv/somewhere/p.git"],
+    ] {
+        let status = Command::new("git")
+            .args(arguments)
+            .current_dir(fixture.repo())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    let run = || {
+        let output = fixture.run();
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+        fixture.target()
+    };
+    let first = run();
+    assert!(
+        first.starts_with(fixture.root.join("home/.cargo/targets")),
+        "{first:?}"
+    );
+    assert_eq!(run(), first);
+}
+
 #[test]
 fn run_text_arguments_reach_only_the_text_report() {
     let fixture = Fixture::new(
