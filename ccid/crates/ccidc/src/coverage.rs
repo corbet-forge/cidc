@@ -1876,6 +1876,7 @@ pub fn gate(
 pub(crate) mod diff;
 pub(crate) mod floor_paths;
 mod markers;
+mod migrate;
 mod proof;
 #[cfg(unix)]
 mod wasm_runs;
@@ -2450,6 +2451,19 @@ pub enum Action {
         #[arg(long, default_value = "native")]
         default_targets: String,
     },
+    /// Write markers in the code for the listed exclusions and take the moved entries out of the
+    /// manifest.
+    MigrateExclusions {
+        /// `<target>=<coverage.json>` of a run of the present sources; needed to move arms.
+        #[arg(long)]
+        report: Vec<String>,
+        /// Repository whose sources and manifest are rewritten.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Manifest carrying `[[coverage.exclusions]]`.
+        #[arg(long, default_value = ".ci/ccid.toml")]
+        manifest: PathBuf,
+    },
     /// Run instrumented wasm tests in headless Chrome and keep the browser open until the
     /// profile is uploaded; the `CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER` of `[coverage.wasm]`.
     WasmRunner {
@@ -2768,6 +2782,11 @@ pub fn run(action: Action) -> Result<u8> {
             print!("{document}");
             Ok(0)
         }
+        Action::MigrateExclusions {
+            report,
+            repo,
+            manifest,
+        } => migrate_exclusions(&report, &repo, &manifest),
         Action::Run {
             target,
             repo,
@@ -2781,6 +2800,40 @@ pub fn run(action: Action) -> Result<u8> {
 }
 
 /// The `[coverage]` table of a manifest; a missing manifest is all defaults.
+fn migrate_exclusions(reports: &[String], repo: &Path, manifest: &Path) -> Result<u8> {
+    let root = resolve_root(repo)
+        .canonicalize()
+        .map_err(|error| failure(format!("{}: {error}", repo.display())))?;
+    let read = |path: &Path| {
+        fs::read_to_string(path).map_err(|error| failure(format!("{}: {error}", path.display())))
+    };
+    let mut locations = std::collections::BTreeMap::new();
+    for report in reports {
+        let (target, path) = report
+            .split_once('=')
+            .ok_or_else(|| failure("--report takes <target>=<coverage.json>"))?;
+        Target::from_str(target).map_err(failure)?;
+        let raw = serde_json::from_str(&read(&absolutize(Path::new(path), &root))?)
+            .map_err(|error| failure(format!("{path}: {error}")))?;
+        let found = migrate::locations(&root, &raw).map_err(failure)?;
+        locations.insert(target.to_owned(), found);
+    }
+    let manifest = absolutize(manifest, &root);
+    let migration = match migrate::migrate(&root, &read(&manifest)?, &locations) {
+        Ok(migration) => migration,
+        Err(message) => return refused(&message),
+    };
+    for (file, text) in &migration.files {
+        fs::write(root.join(file), text).map_err(|error| failure(format!("{file}: {error}")))?;
+    }
+    fs::write(&manifest, &migration.manifest)
+        .map_err(|error| failure(format!("{}: {error}", manifest.display())))?;
+    for line in &migration.output {
+        println!("{line}");
+    }
+    Ok(0)
+}
+
 /// Hold the markers to their evidence and name the new ones.
 fn marker_notice(
     root: &Path,

@@ -287,6 +287,14 @@ so a program that calls them directly passes a marker whose evidence no longer h
 `coverage run`, `gate`, `floor` and `diff` name the markers that the base of the diff gate does not
 have, with their reasons, and gives the total. This is a notice; without a base it says so.
 
+`ccid coverage migrate-exclusions --report native=coverage.json --report wasm=coverage.json` writes
+markers for the listed exclusions, records their evidence, and removes the moved entries from the
+manifest. It validates every entry first and writes nothing unless the markers read back as exactly
+the lines and arms the entries excused. It names what it leaves in the list: places where no
+comment can stand, arms without a report of each of their targets, and entries with
+`evidence_packages`; their line numbers move with the new markers. Reports are needed only for arms and must be of the present sources. Run
+`cargo fmt --check` afterwards.
+
 ## Totals gate
 
 ```sh
