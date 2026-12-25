@@ -4750,9 +4750,16 @@ fn a_failed_wasm_stage_hands_back_no_floor_plan() {
         ..Default::default()
     };
     let parent = case.root.parent().expect("parent").to_path_buf();
-    let (code, plan, _measured) =
-        wasm_stage(&case.root, &wasm, &config, &[Gate::Floor], &child, &parent)
-            .expect("wasm stage runs");
+    let (code, plan, _measured) = wasm_stage(
+        &case.root,
+        &wasm,
+        &config,
+        &[Gate::Floor],
+        &child,
+        &parent,
+        None,
+    )
+    .expect("wasm stage runs");
     assert_eq!(code, 1);
     assert!(plan.is_none());
     assert_eq!(floor_text(&case.root, Target::Native), before);

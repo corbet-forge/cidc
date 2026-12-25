@@ -2909,6 +2909,40 @@ fn artifact_root(environment: &Environment, repo: &Path) -> Result<PathBuf> {
     Ok(directory)
 }
 
+/// Make the `<stem>.<extension>` files of `directory` the reports that exist in `from`: each is copied,
+/// and one of an earlier run that `from` lacks is removed. `false` where that failed, which is said.
+fn keep_reports(from: &Path, directory: &Path, stem: &str) -> bool {
+    let kept = fs::create_dir_all(directory).and_then(|()| {
+        for report in REPORTS {
+            let (_, extension) = report.split_once('.').expect("a report name");
+            let name = format!("{stem}.{extension}");
+            let report = from.join(report);
+            if report.is_file() {
+                // Through a temporary file and a rename: concurrent jobs of one repository
+                // share `$ARTIFACT_ROOT`, and a reader sees one whole report, the last one.
+                let part = directory.join(format!(".{name}.{}.part", std::process::id()));
+                fs::copy(&report, &part)?;
+                fs::rename(&part, directory.join(name))?;
+            } else {
+                match fs::remove_file(directory.join(name)) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(error)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    });
+    if let Err(error) = &kept {
+        eprintln!(
+            "ccid coverage run: cannot copy the reports to {}: {error}",
+            directory.display()
+        );
+    }
+    kept.is_ok()
+}
+
 /// The three `cargo llvm-cov` invocations of one run, in order: the
 /// instrumented execution with its JSON export, then the LCOV and annotated
 /// text reports of that same execution.
@@ -3137,9 +3171,8 @@ fn produce(
     gates: &[Gate],
     target: Target,
     environment: &Environment,
+    keep: Option<&Path>,
 ) -> Result<u8> {
-    let temporary = variable(environment, "TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
-    let parent = private_target_parent(&temporary, root)?;
     for name in REPORTS {
         let path = root.join(name);
         match fs::symlink_metadata(&path) {
@@ -3154,6 +3187,8 @@ fn produce(
             Err(error) => return Err(error.into()),
         }
     }
+    let temporary = variable(environment, "TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    let parent = private_target_parent(&temporary, root)?;
     let rustc = nightly_tool(environment, "rustc")?;
     let cargo = nightly_tool(environment, "cargo")?;
     let bin = rustc
@@ -3235,7 +3270,7 @@ fn produce(
                     "[coverage.wasm] runs with --target native: the wasm execution is gated as wasm itself",
                 ));
             }
-            let (code, plan, files) = wasm_stage(root, wasm, config, gates, &child, &parent)?;
+            let (code, plan, files) = wasm_stage(root, wasm, config, gates, &child, &parent, keep)?;
             outcome = Ok(code);
             plans.extend(plan);
             measured.extend(files);
@@ -3316,6 +3351,7 @@ fn wasm_stage(
     gates: &[Gate],
     child: &Environment,
     parent: &Path,
+    keep: Option<&Path>,
 ) -> Result<(u8, Option<FloorPlan>, BTreeSet<String>)> {
     let out = tempfile::Builder::new()
         .prefix("ccid-coverage-wasm-")
@@ -3357,7 +3393,7 @@ fn wasm_stage(
         }
         _ => Err(failure("[coverage.wasm] needs command or runs")),
     };
-    let outcome = match reported {
+    let mut outcome = match reported {
         Ok(true) => Ok(run_gates(
             root,
             out.path(),
@@ -3369,6 +3405,12 @@ fn wasm_stage(
         Ok(false) => Ok((1, None, BTreeSet::new())),
         Err(error) => Err(error),
     };
+    // The private directory goes; with `artifacts` its reports wait for the end of the run.
+    if keep.is_some_and(|keep| !keep_reports(out.path(), keep, "coverage"))
+        && matches!(outcome, Ok((0, ..)))
+    {
+        outcome = Ok((1, None, BTreeSet::new()));
+    }
     out.close()?;
     outcome
 }
@@ -3398,30 +3440,19 @@ pub fn run_coverage(
     } else {
         None
     };
-    let mut outcome = produce(&root, &config, &gates, target, environment);
+    // Where the wasm reports wait until the whole set is published.
+    let wasm = tempfile::tempdir()?;
+    let keep = artifacts.as_ref().map(|_| wasm.path());
+    let mut outcome = produce(&root, &config, &gates, target, environment, keep);
     if let Some(directory) = artifacts {
-        // Like the scripts' exit trap: whatever exists, also after a failure.
-        let copied = fs::create_dir_all(&directory).and_then(|()| {
-            for name in REPORTS {
-                let report = root.join(name);
-                if report.is_file() {
-                    // Through a temporary file and a rename: concurrent jobs of one repository
-                    // share `$ARTIFACT_ROOT`, and a reader sees one whole report, the last one.
-                    let part = directory.join(format!(".{name}.{}.part", std::process::id()));
-                    fs::copy(&report, &part)?;
-                    fs::rename(&part, directory.join(name))?;
-                }
-            }
-            Ok(())
-        });
-        if let Err(error) = copied {
-            eprintln!(
-                "ccid coverage run: cannot copy the reports to {}: {error}",
-                directory.display()
-            );
-            if matches!(outcome, Ok(0)) {
-                outcome = Ok(1);
-            }
+        // Like the scripts' exit trap: also after a failure. A run without a report of its own
+        // leaves the earlier set, so that what lies there is always from one run.
+        if root.join(REPORTS[0]).is_file()
+            && !(keep_reports(&root, &directory, "coverage")
+                & keep_reports(wasm.path(), &directory, "coverage.wasm"))
+            && matches!(outcome, Ok(0))
+        {
+            outcome = Ok(1);
         }
     }
     outcome

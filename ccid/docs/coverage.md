@@ -49,7 +49,7 @@ the shared verify scripts:
 | `full` | none | The paths gate's files or folders that must be covered completely, relative to `--repo`; needs `"paths"` in `gates`, and `"paths"` needs `full` |
 | `require_sources` | none | Every `**/*.rs` below this directory (relative to `--repo`) must be measured, unless its syntax holds no code (see below); needs `"totals"`, `"floor"`, `"paths"` or `"diff"` in `gates`; holds next to exclusions, which the totals gate accounts for (see [Totals gate](#totals-gate) and [Floor gate](#floor-gate)) |
 | `wasm` | none | `[coverage.wasm]`: see below |
-| `artifacts` | `false` | Copy the reports that exist to `$ARTIFACT_ROOT` after the run, also on failure |
+| `artifacts` | `false` | Copy the reports that exist to `$ARTIFACT_ROOT` after the run, also on failure; those of the wasm execution as `coverage.wasm.json`, `coverage.wasm.lcov` and `coverage.wasm.txt`; those of these six that the run did not produce are removed, but a run without a report leaves the earlier set, so whoever moves exclusions names a fresh directory |
 
 Arguments the run sets itself (`--json`, `--lcov`, `--text`, `--html`,
 `--cobertura`, `--codecov`, `--output-path`, `--output-dir`, `--no-report`,
@@ -287,7 +287,7 @@ so a program that calls them directly passes a marker whose evidence no longer h
 `coverage run`, `gate`, `floor` and `diff` name the markers that the base of the diff gate does not
 have, with their reasons, and gives the total. This is a notice; without a base it says so.
 
-`ccid coverage migrate-exclusions --report native=coverage.json --report wasm=coverage.json` writes
+`ccid coverage migrate-exclusions --report native=coverage.json --report wasm=<coverage.wasm.json>` writes
 markers for the listed exclusions, records their evidence, and removes the moved entries from the
 manifest. It validates every entry first and writes nothing unless the markers read back as exactly
 the lines and arms the entries excused. It names what it leaves in the list: places where no

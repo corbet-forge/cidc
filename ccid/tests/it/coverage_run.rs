@@ -447,6 +447,70 @@ fn run_copies_existing_reports_as_artifacts_also_on_failure() {
 }
 
 #[test]
+fn run_keeps_the_wasm_reports_as_artifacts_only_when_asked() {
+    let wasm = wasm_manifest("cp \"$STATE\"/coverage.* \"$CCID_COVERAGE_OUT\"/");
+    for asked in [true, false] {
+        let manifest = if asked {
+            format!("{wasm}[coverage]\nartifacts = true\n")
+        } else {
+            wasm.clone()
+        };
+        let fixture = Fixture::new(&manifest);
+        fixture.reports(1);
+        let artifacts = fixture.root.join("artifacts");
+        let output = fixture
+            .command(&["coverage", "run"])
+            .env("STATE", fixture.state_dir())
+            .env("ARTIFACT_ROOT", &artifacts)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+        if !asked {
+            assert!(!artifacts.exists());
+            continue;
+        }
+        for name in [
+            "coverage.wasm.json",
+            "coverage.wasm.lcov",
+            "coverage.wasm.txt",
+        ] {
+            assert!(artifacts.join(name).is_file(), "{name}");
+        }
+        assert!(artifacts.join("coverage.json").is_file());
+    }
+}
+
+#[test]
+fn run_leaves_only_one_runs_reports_as_artifacts() {
+    let manifest = format!("{}[coverage]\nartifacts = true\n", wasm_manifest("exit 9"));
+    let fixture = Fixture::new(&manifest);
+    let artifacts = fixture.root.join("artifacts");
+    fs::create_dir_all(&artifacts).unwrap();
+    for name in ["coverage.wasm.json", "other.txt"] {
+        fs::write(artifacts.join(name), "old").unwrap();
+    }
+    let run = || {
+        let output = fixture
+            .command(&["coverage", "run"])
+            .env("ARTIFACT_ROOT", &artifacts)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    };
+    // A run without a report of its own leaves the earlier set.
+    fixture.touch("fail_json");
+    run();
+    assert!(artifacts.join("coverage.wasm.json").is_file());
+    // The native gate refuses, so no wasm stage runs: the old wasm report goes, other files stay.
+    fs::remove_file(fixture.state_dir().join("fail_json")).unwrap();
+    fixture.reports(0);
+    run();
+    assert!(artifacts.join("coverage.json").is_file());
+    assert!(!artifacts.join("coverage.wasm.json").exists());
+    assert!(artifacts.join("other.txt").is_file());
+}
+
+#[test]
 fn run_artifact_root_must_be_set_and_outside_the_repository() {
     let fixture = Fixture::new("schema = 1\nproject = \"p\"\n[coverage]\nartifacts = true\n");
     let output = fixture.run();
