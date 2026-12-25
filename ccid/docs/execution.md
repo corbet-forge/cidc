@@ -3,11 +3,16 @@
 ## Worker allocation
 
 `CI_JOBS` is the operator's numeric CPU allocation. Without it, ccid preserves
-the worker's `CARGO_BUILD_JOBS`, then reads its affinity/cgroup CPU quota;
-without a readable quota it uses at most four
-CPUs. `CI_TEST_THREADS` defaults to that allocation. `CI_NIX_JOBS` defaults to
+the worker's `CARGO_BUILD_JOBS`, then takes the CPUs it may run on (affinity and
+the quotas of its control groups), limited by the quota in
+`/sys/fs/cgroup/cpu.max`. A quota of `max` there is no limit. Where that file
+cannot be read, as at the root of a host's control group tree, it uses at most
+four CPUs. `CI_TEST_THREADS` defaults to that allocation. `CI_NIX_JOBS` defaults to
 one concurrent derivation using the allocated cores, and can divide the budget
-among more derivations. These variables do not change container or host limits.
+among more derivations. These variables do not change container or host limits. In a job whose runtime has a
+`[toolchain]`, `CI_JOBS` is at most four of the allocation unless `CI_JOBS` or `CARGO_BUILD_JOBS`
+names it, and `RUST_TEST_THREADS` at most four unless `CI_TEST_THREADS` names it; a `ccid check`
+inside the job takes its test threads from `CI_JOBS` as everywhere.
 
 An explicit `CI_MEMORY_MB` records the scheduler's memory allocation. An
 optional `CI_MEMORY_PER_JOB_MB` reduces parallel jobs to fit it. These are

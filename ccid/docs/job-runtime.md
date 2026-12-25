@@ -135,10 +135,11 @@ After the source is staged and `render --check` passed, before the job command s
 4. **Environment.** `PROTO_HOME=<toolchains>/proto`, `MOON_HOME=<state>/moon-home`,
    `PROTO_AUTO_CLEAN=false`, `PROTO_TELEMETRY=false`, `PROTO_YES=true`, and `PATH` =
    `<this ccid's directory>:<proto>/shims:<proto>/bin:<tools>:<PATH>`. With `[toolchain]` also
-   `RUSTUP_INIT_SKIP_PATH_CHECK=yes`, `RUSTUP_TOOLCHAIN=stable`, `CI_JOBS` (default 2),
-   `CARGO_BUILD_JOBS=$CI_JOBS`, `RUST_TEST_THREADS=${CI_TEST_THREADS:-2}` and
-   `CARGO_NET_GIT_FETCH_WITH_CLI=true`. `ccid check` derives the parallelism of what it runs from
-   `CI_JOBS` itself (see `execution.md`).
+   `RUSTUP_INIT_SKIP_PATH_CHECK=yes`, `RUSTUP_TOOLCHAIN=stable`, `CI_JOBS` and
+   `CARGO_BUILD_JOBS` (the worker allocation of `execution.md`, at most four unless `CI_JOBS` or
+   `CARGO_BUILD_JOBS` names it), `RUST_TEST_THREADS` (at most four unless `CI_TEST_THREADS` names it,
+   for commands outside `ccid check`, which takes its test threads from `CI_JOBS`) and
+   `CARGO_NET_GIT_FETCH_WITH_CLI=true`.
 5. **Git aliases.** Every legacy owner prefix of the release channel's fleet data
    (`Fleet::insteadof_pairs`) becomes a `url.<canonical>.insteadOf` rule, appended as
    `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` after the `GIT_CONFIG_COUNT` entries the environment

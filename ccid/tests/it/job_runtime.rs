@@ -658,6 +658,82 @@ fn the_cida_memory_gate_reports_its_passage_and_refuses_bogus_configuration() {
     );
 }
 
+/// The job's parallelism with a `[toolchain]` is the allocation of `docs/execution.md`, not a fixed
+/// number; a number that is not named itself is at most four. A job command sees what the runtime
+/// set (`[runtime]` allows only `ccid:run-declared-checks`); a check inside the job takes its test threads from `CI_JOBS`, as every `ccid check` does.
+#[test]
+fn the_runtime_takes_the_parallelism_from_the_worker_allocation() {
+    // What this machine gives a job that names no number.
+    let machine = ccid::budget(&Default::default())
+        .unwrap()
+        .jobs
+        .min(4)
+        .to_string();
+    let machine = machine.as_str();
+    // Given; the jobs; the test threads of a job command and of a check inside the job.
+    for (given, jobs, command, check) in [
+        (&[][..], machine, machine, machine),
+        (&[("CI_TEST_THREADS", "7")][..], machine, "7", "7"),
+        (&[("CARGO_BUILD_JOBS", "3")][..], "3", "3", "3"),
+        (
+            &[("CI_JOBS", "5"), ("CARGO_BUILD_JOBS", "3")][..],
+            "5",
+            "4",
+            "5",
+        ),
+        (&[("CI_JOBS", "32")][..], "32", "4", "32"),
+        (
+            &[("CI_JOBS", "5"), ("CI_TEST_THREADS", "7")][..],
+            "5",
+            "7",
+            "7",
+        ),
+    ] {
+        let named = given.iter().find(|(name, _)| *name == "CI_TEST_THREADS");
+        for (view, threads) in [(View::Command, command), (View::Check, check)] {
+            let seen = parallelism(view, given);
+            for (name, value) in [
+                ("CI_JOBS", Some(jobs)),
+                ("CARGO_BUILD_JOBS", Some(jobs)),
+                ("RUST_TEST_THREADS", Some(threads)),
+                ("CI_TEST_THREADS", named.map(|(_, value)| *value)),
+            ] {
+                let got = seen.get(name).map(String::as_str);
+                assert_eq!(got, value, "{name} in {view:?} with {given:?}");
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum View {
+    /// What the job command was started with: read from the parent of a check's shell.
+    Command,
+    /// A declared check the job runs.
+    Check,
+}
+
+/// The environment `view` sees in a job with a `[toolchain]`.
+fn parallelism(view: View, given: &[(&str, &str)]) -> BTreeMap<String, String> {
+    let probe = match view {
+        View::Command => "tr '\\0' '\\n' < /proc/$PPID/environ > \"$OUT/env\"",
+        View::Check => "env > \"$OUT/env\"",
+    };
+    let fixture = Fixture::new(probe, RUNTIME);
+    let out = fixture.root.join("out").display().to_string();
+    // Whatever this test run itself was given counts for nothing.
+    let mut extra = vec![
+        ("OUT", out.as_str()),
+        ("CI_JOBS", ""),
+        ("CARGO_BUILD_JOBS", ""),
+        ("CI_TEST_THREADS", ""),
+    ];
+    extra.extend_from_slice(given);
+    let output = fixture.command(&extra).output().unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    fixture.check_environment()
+}
+
 #[test]
 fn without_the_runtime_a_job_runs_as_before() {
     let probe = "env > \"$OUT/env\"; echo probe-on-stderr >&2";

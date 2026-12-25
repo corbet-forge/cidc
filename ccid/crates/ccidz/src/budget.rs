@@ -11,7 +11,16 @@ pub fn positive(v: &str, name: &str) -> Result<u64> {
 }
 fn cpu_budget() -> u64 {
     let available = thread::available_parallelism().map_or(1, |n| n.get() as u64);
-    if let Ok(quota) = fs::read_to_string("/sys/fs/cgroup/cpu.max") {
+    cpus_allowed(
+        available,
+        fs::read_to_string("/sys/fs/cgroup/cpu.max").ok().as_deref(),
+    )
+}
+
+/// The jobs of a worker with `available` CPUs and this `cpu.max`: a quota limits them, `max` is no
+/// limit, and where no quota can be read at most four are used.
+fn cpus_allowed(available: u64, cpu_max: Option<&str>) -> u64 {
+    if let Some(quota) = cpu_max {
         let fields: Vec<_> = quota.split_whitespace().collect();
         if fields.first() == Some(&"max") {
             return available;
@@ -72,4 +81,24 @@ pub fn budget(environment: &Environment) -> Result<Budget> {
             "CI_TIMEOUT",
         )?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cpus_allowed;
+
+    #[test]
+    fn a_quota_limits_the_jobs_max_does_not_and_none_means_at_most_four() {
+        for (available, cpu_max, jobs) in [
+            (32, Some("300000 100000"), 3),
+            (2, Some("300000 100000"), 2),
+            (32, Some("50000 100000"), 1),
+            (32, Some("max 100000"), 32),
+            (32, Some("nonsense"), 4),
+            (32, None, 4),
+            (2, None, 2),
+        ] {
+            assert_eq!(cpus_allowed(available, cpu_max), jobs, "{cpu_max:?}");
+        }
+    }
 }

@@ -1228,12 +1228,23 @@ mod setup {
             variables.insert(name.into(), value.into());
         }
         if runtime.toolchain.is_some() {
-            let jobs = get(environment, "CI_JOBS")
-                .map(|jobs| jobs.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "2".into());
-            let test_threads = get(environment, "CI_TEST_THREADS")
-                .map(|threads| threads.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "2".into());
+            // The allocation of `docs/execution.md`; each number that is not named itself is at most
+            // four of it: whoever wants the machine says so. CI_TEST_THREADS is never set here: a
+            // check inside the job takes its test threads from CI_JOBS.
+            let allocation = ccidz::budget(environment)?;
+            let named = ["CI_JOBS", "CARGO_BUILD_JOBS"]
+                .iter()
+                .any(|name| get(environment, name).is_some());
+            let jobs = if named {
+                allocation.jobs
+            } else {
+                allocation.jobs.min(4)
+            };
+            let test_threads = match get(environment, "CI_TEST_THREADS") {
+                Some(_) => allocation.test_threads,
+                None => allocation.jobs.min(4),
+            };
+            let (jobs, test_threads) = (jobs.to_string(), test_threads.to_string());
             for (name, value) in [
                 ("RUSTUP_INIT_SKIP_PATH_CHECK", "yes".to_owned()),
                 // A provisioned exact toolchain (recorded by the prep step) wins over stable:
