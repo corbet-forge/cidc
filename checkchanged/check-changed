@@ -167,7 +167,10 @@ run_locked() { # run_locked COMMAND...: COMMAND under the configured lock hook, 
   # reads -- and the hook runs that script. An external command keeps the plain prefix form.
   if [ ${#lock_cmd[@]} -gt 0 ]; then
     if declare -F "$1" > /dev/null 2>&1; then
-      local _tmp="$work/.locked.$$.sh" _rc
+      # A file of its own for each call: the heavy jobs run side by side in subshells, which share $$, so one name
+      # for all let a job run another job's script, or none at all (exit 127).
+      local _tmp _rc
+      _tmp=$(mktemp "$work/.locked.XXXXXX") || return 1
       {
         printf '#!/usr/bin/env bash\nset +e\n'
         declare -f "$1"

@@ -327,6 +327,8 @@ locklog=$tmp/lock.log; : > "$locklog"
 cat > "$tmp/lockhook.sh" <<EOF
 #!/bin/sh
 printf 'LOCK %s\n' "\$*" >> "$locklog"
+# every locked job has written its script before the first one runs it, as two heavy jobs side by side may
+sleep 1
 exec "\$@"
 EOF
 chmod +x "$tmp/lockhook.sh"
@@ -334,6 +336,7 @@ rc=0; (cd "$crepo" && PATH="$tmp/readsbin:$PATH" CHECK_CHANGED_READS_BIN=$sel CH
   CHECK_CHANGED_LOCK_CMD="$tmp/lockhook.sh" GIT_TERMINAL_PROMPT=0 \
   bash "$tool" --repo "$crepo" --plan-config "$example" --legacy --quick --base HEAD --map "$map" > "$tmp/lock.out" 2>&1) || rc=$?
 [ "$rc" = 0 ] || { echo "FAIL: a legacy --quick run through the lock hook exited $rc"; sed 's/^/    /' "$tmp/lock.out"; fail=1; }
+[ "$(sort -u "$locklog" | wc -l)" = "$(wc -l < "$locklog")" ] || { echo "FAIL: two locked jobs ran one script file"; cat "$locklog"; fail=1; }
 grep -q '^LOCK ' "$locklog" || { echo "FAIL: CHECK_CHANGED_LOCK_CMD was never invoked"; sed 's/^/    /' "$tmp/lock.out"; fail=1; }
 # without the hook the same run is green too (the jobs run directly)
 rc=0; (cd "$crepo" && PATH="$tmp/readsbin:$PATH" CHECK_CHANGED_READS_BIN=$sel CHECK_CHANGED_CACHED_BIN="$tmp/runner-stub.sh" \
