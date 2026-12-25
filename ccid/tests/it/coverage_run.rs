@@ -88,6 +88,7 @@ esac
 folder=${{CARGO_TARGET_DIR:-${{CARGO_LLVM_COV_TARGET_DIR:-}}}}
 [ -d "$folder" ] || exit 66
 echo "$folder" > {s}/target
+[ "$kind" = json ] && ls -A "$folder" > {s}/found
 touch "$folder/built"
 [ -e {s}/fail_$kind ] && exit 7
 cp {s}/coverage.$kind "$out"
@@ -258,9 +259,11 @@ fn run_environment_is_nightly_with_a_private_target_outside_the_repository() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output));
     let nightly = fixture.root.join("nightly/bin");
     let target = fixture.target();
-    assert!(target.starts_with(fixture.root.join("tmp")), "{target:?}");
+    // Below the cache root (here the home directory's cargo home), never below TMPDIR: a path that lasts.
+    let cache = fixture.root.join("home/.cargo/targets");
+    assert!(target.starts_with(&cache), "{target:?}");
     assert!(!target.starts_with(fixture.repo()));
-    assert!(!target.exists(), "the private target must be removed");
+    assert!(!target.join("built").exists(), "the build must be removed");
     let environments: Vec<String> = fixture
         .log()
         .into_iter()
@@ -293,6 +296,41 @@ fn run_environment_is_nightly_with_a_private_target_outside_the_repository() {
             );
         }
     }
+}
+
+/// A compile cache keys instrumented code by the path it is built in: the path stays, the content
+/// does not. No profile, object or report of an earlier run may be there when a run starts.
+#[test]
+fn run_builds_in_the_same_place_every_time_and_finds_it_empty() {
+    let fixture = Fixture::new("schema = 1\nproject = \"p\"\n");
+    let found = || fs::read_to_string(fixture.state_dir().join("found")).unwrap();
+    let run = || {
+        let output = fixture.run();
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+        fixture.target()
+    };
+    let first = run();
+    assert!(!first.join("built").exists(), "the build is removed");
+    // What a killed run would have left.
+    fs::create_dir_all(first.join("llvm-cov-target/debug")).unwrap();
+    for name in ["stale.profraw", "llvm-cov-target/debug/old.o"] {
+        fs::write(first.join(name), "old").unwrap();
+    }
+    assert_eq!(run(), first);
+    assert_eq!(found(), ".ccid\n");
+    assert!(!first.join("stale.profraw").exists());
+
+    // While another run holds the place, this one takes one of its own and leaves that one alone.
+    let lock = fs::File::options()
+        .write(true)
+        .open(first.join(".ccid/lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    fs::write(first.join("theirs.profraw"), "theirs").unwrap();
+    let second = run();
+    assert_ne!(second, first);
+    assert_eq!(found(), ".ccid\n");
+    assert!(first.join("theirs.profraw").is_file());
 }
 
 #[test]
@@ -405,7 +443,7 @@ fn run_tool_failure_is_exit_one_and_removes_the_target() {
         "{stderr}"
     );
     assert_eq!(fixture.argv().len(), 3, "no command after the failure");
-    assert!(!fixture.target().exists());
+    assert!(!fixture.target().join("built").exists());
 }
 
 #[test]
@@ -420,7 +458,7 @@ fn run_gate_refusal_is_exit_one() {
         "{}",
         text(&output)
     );
-    assert!(!fixture.target().exists());
+    assert!(!fixture.target().join("built").exists());
 }
 
 #[test]
@@ -554,6 +592,16 @@ fn run_refuses_a_target_inside_the_repository() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("unsafe coverage target"));
     assert!(fixture.argv().is_empty(), "nothing runs before the refusal");
     assert_eq!(fs::read_dir(&inside).unwrap().count(), 0);
+
+    // The build's place is below the cache root: that one may not be in the repository either.
+    let output = fixture
+        .command(&["coverage", "run"])
+        .env("CI_CACHE_ROOT", &inside)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unsafe coverage target"));
+    assert_eq!(fs::read_dir(&inside).unwrap().count(), 0);
 }
 
 #[test]
@@ -646,7 +694,7 @@ fn converted_verify_check_leaves_the_declared_source_unchanged() {
     assert!(repo.join("coverage.txt").is_file());
     assert_eq!(source_digest(&repo, &outputs), before);
     assert!(!fixture.target().starts_with(&repo));
-    assert!(!fixture.target().exists());
+    assert!(!fixture.target().join("built").exists());
 }
 
 fn wasm_manifest(command: &str) -> String {
@@ -813,7 +861,10 @@ fn run_runs_each_wasm_command_prepared_and_reports_once_over_all() {
             "{report}"
         );
     }
-    assert!(!fixture.target().exists(), "the private target is removed");
+    assert!(
+        !fixture.target().join("built").exists(),
+        "the build is removed"
+    );
 }
 
 #[test]
@@ -1051,7 +1102,7 @@ fn run_ends_a_wasm_run_with_everything_it_started_on_a_signal() {
     );
     let target = fs::read_to_string(fixture.state_dir().join("target")).unwrap();
     assert!(
-        !Path::new(target.trim()).exists(),
-        "the private target stays"
+        !Path::new(target.trim()).join("built").exists(),
+        "the build stays"
     );
 }

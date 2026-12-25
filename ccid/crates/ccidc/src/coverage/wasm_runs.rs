@@ -120,11 +120,8 @@ pub(super) fn run(
     config: &Config,
     mut environment: Environment,
     out: &Path,
-    parent: &Path,
 ) -> Result<bool> {
-    let target = tempfile::Builder::new()
-        .prefix("ccid-coverage-wasm-target-")
-        .tempdir_in(parent)?;
+    let target = super::place::Place::open(root, &environment, "wasm")?;
     environment.insert(
         "CARGO_LLVM_COV_TARGET_DIR".into(),
         target.path().as_os_str().to_owned(),

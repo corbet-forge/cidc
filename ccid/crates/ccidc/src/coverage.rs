@@ -1877,6 +1877,7 @@ pub(crate) mod diff;
 pub(crate) mod floor_paths;
 mod markers;
 mod migrate;
+mod place;
 mod proof;
 #[cfg(unix)]
 mod wasm_runs;
@@ -3229,9 +3230,7 @@ fn produce(
             display(&probe)
         )));
     }
-    let directory = tempfile::Builder::new()
-        .prefix("ccid-coverage-")
-        .tempdir_in(&parent)?;
+    let directory = place::Place::open(root, environment, "native")?;
     child.insert(
         "CARGO_TARGET_DIR".into(),
         directory.path().as_os_str().to_owned(),
@@ -3386,11 +3385,8 @@ fn wasm_stage(
             execute(&argv, &environment, root)
         }
         #[cfg(unix)]
-        (None, Some(runs)) => {
-            wasm_runs::prepare(root, own_runner, &mut environment).and_then(|()| {
-                wasm_runs::run(root, wasm, runs, config, environment, out.path(), parent)
-            })
-        }
+        (None, Some(runs)) => wasm_runs::prepare(root, own_runner, &mut environment)
+            .and_then(|()| wasm_runs::run(root, wasm, runs, config, environment, out.path())),
         _ => Err(failure("[coverage.wasm] needs command or runs")),
     };
     let mut outcome = match reported {

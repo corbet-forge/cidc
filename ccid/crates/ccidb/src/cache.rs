@@ -823,7 +823,7 @@ fn prune_asides(path: &Path) {
 /// Remove a tree ccid owns. A tool or test run inside it may leave directories without owner write (a read-only
 /// module cache, a retained store); those are made writable for the owner, never following a link, and the removal is
 /// tried once more.
-fn remove_owned_tree(root: &Path) -> io::Result<()> {
+pub fn remove_owned_tree(root: &Path) -> io::Result<()> {
     match fs::remove_dir_all(root) {
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             writable_for_owner(root);

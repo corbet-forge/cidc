@@ -5544,6 +5544,8 @@ impl RunCase {
         path.push(std::env::var_os("PATH").unwrap_or_default());
         environment.insert("PATH".into(), path);
         environment.insert("TMPDIR".into(), temporary.into_os_string());
+        let cargo_home = directory.path().join("cargo").into_os_string();
+        environment.insert("CARGO_HOME".into(), cargo_home);
         environment.insert("CCID_PUSH_BEFORE".into(), base.into());
         Self {
             directory,

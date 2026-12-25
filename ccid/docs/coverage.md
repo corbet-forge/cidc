@@ -19,11 +19,17 @@ One run, in `--repo`:
    `... cargo`. Every child gets `RUSTC`, `CARGO`, `RUSTUP_TOOLCHAIN=nightly`
    and the nightly bin directory first on `PATH`, so cargo-llvm-cov's own
    compiler calls stay on nightly. `<cargo> llvm-cov --version` must succeed;
-2. a private `CARGO_TARGET_DIR` created under `TMPDIR` (else the platform
-   default), refused as `unsafe coverage target` when that directory is inside
-   `--repo` (the staged copy when the run floated), and removed afterwards in
-   every case; `CARGO_BUILD_TARGET_DIR` and `CARGO_LLVM_COV_TARGET_DIR` are
-   removed from the children's environment;
+2. a private `CARGO_TARGET_DIR`. Its path is the same on every run of one repository and job
+   (`GITHUB_JOB`, else `CI_JOB_NAME`), because a compile cache keys instrumented code by that path:
+   it lies in `targets/` below the cache root (`CI_CACHE_ROOT`, else `CARGO_HOME`, else
+   `~/.cargo`), beside the derived target directories of `ccid check`, whatever `CARGO_TARGET_DIR`
+   the run was given. Only the path lasts: the directory is emptied before the run and afterwards
+   in every case (its `.ccid` lock stays), so no profile, object or report of an earlier run
+   counts. One run holds it at a time; a run at the same time takes the next instance,
+   `<directory>.<n>`. It is refused as `unsafe coverage target` inside `--repo` (the staged copy
+   when the run floated), as is a `TMPDIR` there. `CARGO_BUILD_TARGET_DIR` and
+   `CARGO_LLVM_COV_TARGET_DIR` are removed from the children's environment. Elsewhere than unix it
+   is a new directory under `TMPDIR` every time;
 3. one instrumented execution and two reports of it:
 
    ```sh
@@ -117,8 +123,8 @@ ignore = "/native-only/"   # optional
 ```
 
 `command` and `runs` exclude each other; `command` writes its own reports, `runs` leaves them to ccid. Each
-run gets the environment below, one private `CARGO_LLVM_COV_TARGET_DIR` (removed afterwards) and the
-runner; the first failing run ends the check. Then ccid writes one report over all runs
+run gets the environment below, one private `CARGO_LLVM_COV_TARGET_DIR` (lasting in path and emptied
+like the native one, a place of its own) and the runner; the first failing run ends the check. Then ccid writes one report over all runs
 (`cargo llvm-cov report --locked --branch --target wasm32-unknown-unknown`, with the `text` arguments on the
 text report), leaving out `/tests/`, `/tests.rs` and `ignore`.
 
