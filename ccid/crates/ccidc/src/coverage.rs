@@ -22,7 +22,6 @@ use crate::{Environment, Result};
 use clap::Subcommand;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use sha2::Digest;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
@@ -124,6 +123,9 @@ pub struct Exclusion {
 pub struct Config {
     #[serde(default)]
     pub exclusions: Vec<Exclusion>,
+    /// What markers naming `[evidence: <name>]` rest on, by name.
+    #[serde(default)]
+    pub evidence: std::collections::BTreeMap<String, proof::Proof>,
     /// Arguments of the one `cargo llvm-cov` execution (default [`DEFAULT_LLVM_COV`]).
     #[serde(default)]
     pub llvm_cov: Option<Vec<String>>,
@@ -872,7 +874,7 @@ fn validate_exclusion(entry: &Exclusion, root: &Path) -> std::result::Result<(),
                 return Err("Exclusion evidence changed; review it".to_owned());
             }
             let bytes = fs::read(&dependency).map_err(|error| error.to_string())?;
-            if format!("{:x}", sha2::Sha256::digest(&bytes)) != digest {
+            if proof::digest(&bytes) != digest {
                 return Err("Exclusion evidence changed; review it".to_owned());
             }
         }
@@ -1212,6 +1214,8 @@ struct Evidence {
     files: BTreeSet<String>,
     lines: BTreeMap<(String, u64), u64>,
     branches: BTreeMap<(String, u64, u64, u64), u64>,
+    /// `[line, col, end_line, end_col]` of the branches of each file.
+    locations: BTreeMap<String, BTreeSet<[i64; 4]>>,
 }
 
 /// Read the raw JSON export and its LCOV report and cross-check them (the
@@ -1430,7 +1434,12 @@ fn evidence(
             return Err("Missing emitted branch locations".to_owned());
         }
     }
+    let locations = expected
+        .into_iter()
+        .map(|(file, raw)| (file, raw.branches.into_iter().collect()))
+        .collect();
     Ok(Evidence {
+        locations,
         root,
         files,
         lines,
@@ -1439,23 +1448,115 @@ fn evidence(
 }
 
 /// The exclusions of one target, each validated and held to the evidence.
-struct Excluded<'a> {
-    /// How many exclusions name the target.
+struct Excluded {
+    /// How many exceptions name the target: entries of the list, and the lines
+    /// and arms the markers in the code excuse.
     applied: usize,
-    lines: BTreeMap<(String, u64), &'a Exclusion>,
-    branches: BTreeMap<(String, u64, u64, u64), &'a Exclusion>,
+    /// The reason of each excused line and arm.
+    lines: BTreeMap<(String, u64), String>,
+    branches: BTreeMap<(String, u64, u64, u64), String>,
+}
+
+/// What the list and the markers excuse, each line and arm only once.
+#[derive(Default)]
+struct Excused {
+    lines: BTreeMap<(String, u64), String>,
+    branches: BTreeMap<(String, u64, u64, u64), String>,
+}
+
+impl Excused {
+    fn line(&mut self, file: &str, line: u64, reason: &str) -> std::result::Result<(), String> {
+        let key = (file.to_owned(), line);
+        match self.lines.insert(key, reason.to_owned()) {
+            Some(_) => Err(format!("Duplicate line exclusion: {file}:{line}")),
+            None => Ok(()),
+        }
+    }
+
+    fn arm(
+        &mut self,
+        key: (String, u64, u64, u64),
+        reason: &str,
+    ) -> std::result::Result<(), String> {
+        let place = format!("{}:{}:{}:{}", key.0, key.1, key.2, key.3);
+        match self.branches.insert(key, reason.to_owned()) {
+            Some(_) => Err(format!("Duplicate branch exclusion: {place}")),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The markers of the measured files that name `target`, per file.
+fn markers_of<'a>(
+    files: impl IntoIterator<Item = &'a String>,
+    root: &Path,
+    target: Target,
+) -> std::result::Result<Vec<(&'a String, Vec<markers::Marker>)>, String> {
+    let mut found = Vec::new();
+    for file in files {
+        // A file that cannot be read has no exceptions.
+        let Ok(text) = fs::read_to_string(root.join(file)) else {
+            continue;
+        };
+        let mut markers = markers::markers(file, &text)?;
+        markers.retain(|marker| marker.targets.iter().any(|name| name == target.as_str()));
+        if !markers.is_empty() {
+            found.push((file, markers));
+        }
+    }
+    Ok(found)
+}
+
+/// `(file, line, block, id)` of one branch arm.
+type ArmKey = (String, u64, u64, u64);
+
+/// The two arms of the branch that starts at `column` of `line`.
+fn arms_at(
+    evidence: &Evidence,
+    file: &str,
+    line: u64,
+    column: u64,
+) -> std::result::Result<Vec<ArmKey>, Option<usize>> {
+    let on_line: Vec<u64> = evidence
+        .locations
+        .get(file)
+        .into_iter()
+        .flatten()
+        .filter(|location| location[0] == line as i64)
+        .map(|location| location[1] as u64)
+        .collect();
+    let there = on_line.iter().filter(|start| **start == column).count();
+    if there != 1 {
+        return Err(Some(there));
+    }
+    // LCOV numbers the branches of a line in the order they start in.
+    let block = on_line.iter().filter(|start| **start < column).count() as u64;
+    let arms: Vec<_> = evidence
+        .branches
+        .range((file.to_owned(), line, block, 0)..(file.to_owned(), line, block + 1, 0))
+        .map(|(key, _)| key.clone())
+        .collect();
+    if arms.len() == 2 {
+        Ok(arms)
+    } else {
+        Err(None)
+    }
 }
 
 /// Validate every exclusion and keep those of `target`: each must name an
 /// emitted, unexecuted line or branch arm of the evidence, and a line
 /// exclusion must come with every branch arm on its line.
-fn excluded<'a>(
-    exclusions: &'a [Exclusion],
+fn excluded(
+    exclusions: &[Exclusion],
     target: Target,
-    root: &Path,
-    lines: &BTreeMap<(String, u64), u64>,
-    branches: &BTreeMap<(String, u64, u64, u64), u64>,
-) -> std::result::Result<Excluded<'a>, String> {
+    evidence: &Evidence,
+) -> std::result::Result<Excluded, String> {
+    let Evidence {
+        root,
+        lines,
+        branches,
+        ..
+    } = evidence;
     for entry in exclusions {
         validate_exclusion(entry, root)?;
     }
@@ -1475,20 +1576,66 @@ fn excluded<'a>(
             applied.push((entry, file, entry.line as u64, branch));
         }
     }
-    let mut allowed: BTreeMap<(String, u64), &Exclusion> = BTreeMap::new();
-    let mut allowed_branches: BTreeMap<(String, u64, u64, u64), &Exclusion> = BTreeMap::new();
+    let mut excused = Excused::default();
     for (entry, file, line, branch) in &applied {
-        if let Some((block, id)) = branch {
-            if allowed_branches
-                .insert((file.clone(), *line, *block, *id), *entry)
-                .is_some()
-            {
-                return Err("Duplicate branch exclusion".to_owned());
+        match branch {
+            Some((block, id)) => {
+                excused.arm((file.clone(), *line, *block, *id), &entry.reason)?;
             }
-        } else if allowed.insert((file.clone(), *line), *entry).is_some() {
-            return Err("Duplicate line exclusion".to_owned());
+            None => excused.line(file, *line, &entry.reason)?,
         }
     }
+    let mut marked = 0;
+    for (file, found) in markers_of(&evidence.files, root, target)? {
+        for marker in found {
+            let at = format!("{file}:{}", marker.at);
+            let emitted = |count: usize| -> Vec<u64> {
+                lines
+                    .range((file.clone(), marker.line)..=(file.clone(), u64::MAX))
+                    .take(count)
+                    .map(|((_, line), _)| *line)
+                    .collect()
+            };
+            let count = match marker.excuse {
+                markers::Excuse::Line => Some(1),
+                markers::Excuse::Lines(count) => Some(count as usize),
+                markers::Excuse::Arm { value, column } => {
+                    let arms = arms_at(evidence, file, marker.line, column).map_err(|there| {
+                        let text = &marker.source[..];
+                        match there {
+                            Some(0) => format!("{at}: no branch starts at the arm's text in `{text}`"),
+                            Some(_) => format!(
+                                "{at}: several branches start there, the marker cannot tell the branches apart: `{text}`"
+                            ),
+                            None => format!("{at}: the reports hold no two arms for `{text}`"),
+                        }
+                    })?;
+                    excused.arm(arms[usize::from(!value)].clone(), &marker.reason)?;
+                    marked += 1;
+                    None
+                }
+            };
+            let Some(count) = count else { continue };
+            let found = emitted(count);
+            if found.first() != Some(&marker.line) {
+                return Err(format!(
+                    "{at}: no emitted line below the marker: line {} is not measured",
+                    marker.line
+                ));
+            }
+            if found.len() < count {
+                return Err(format!("{at}: only {} emitted lines follow", found.len()));
+            }
+            for line in found {
+                excused.line(file, line, &marker.reason)?;
+                marked += 1;
+            }
+        }
+    }
+    let Excused {
+        lines: allowed,
+        branches: allowed_branches,
+    } = excused;
 
     if !allowed.keys().all(|key| lines.contains_key(key)) {
         return Err("Exclusion absent from actual LLVM evidence".to_owned());
@@ -1515,7 +1662,7 @@ fn excluded<'a>(
         ));
     }
     Ok(Excluded {
-        applied: applied.len(),
+        applied: applied.len() + marked,
         lines: allowed,
         branches: allowed_branches,
     })
@@ -1557,13 +1704,10 @@ pub(crate) fn source_gaps(
     exclusions: &[Exclusion],
     target: Target,
 ) -> std::result::Result<SourceGaps, String> {
+    let evidence = evidence(lcov, raw_json, root)?;
     let Evidence {
-        root,
-        files,
-        mut lines,
-        mut branches,
-        ..
-    } = evidence(lcov, raw_json, root)?;
+        root, files, lines, ..
+    } = &evidence;
     let mut annotated_lines: BTreeMap<(String, u64), bool> = BTreeMap::new();
     let mut annotated_files: BTreeSet<String> = BTreeSet::new();
     let mut current: Option<String> = None;
@@ -1579,7 +1723,7 @@ pub(crate) fn source_gaps(
         .expect("fixed annotated pattern");
     for record in annotated.split('\n') {
         if record.starts_with('/') && record.ends_with(".rs:") {
-            let file = source_path(&record[..record.len() - 1], &root)?;
+            let file = source_path(&record[..record.len() - 1], root)?;
             if !annotated_files.insert(file.clone()) {
                 return Err("Duplicate annotated source".to_owned());
             }
@@ -1602,7 +1746,7 @@ pub(crate) fn source_gaps(
             annotated_lines.insert((file, number), magnitude > 0.0);
         }
     }
-    if annotated_files != files
+    if annotated_files != *files
         || annotated_lines.keys().cloned().collect::<BTreeSet<_>>()
             != lines.keys().cloned().collect::<BTreeSet<_>>()
     {
@@ -1615,18 +1759,23 @@ pub(crate) fn source_gaps(
         return Err("Inconsistent emitted line coverage".to_owned());
     }
 
-    let excluded = excluded(exclusions, target, &root, &lines, &branches)?;
+    let excluded = excluded(exclusions, target, &evidence)?;
+    let Evidence {
+        files,
+        mut lines,
+        mut branches,
+        ..
+    } = evidence;
     let mut report = Report::default();
-    for ((file, line), entry) in &excluded.lines {
+    for ((file, line), reason) in &excluded.lines {
         report
             .output
-            .push(format!("Excluded line: {file}:{line} {}", entry.reason));
+            .push(format!("Excluded line: {file}:{line} {reason}"));
         lines.remove(&(file.clone(), *line));
     }
-    for ((file, line, block, id), entry) in &excluded.branches {
+    for ((file, line, block, id), reason) in &excluded.branches {
         report.output.push(format!(
-            "Excluded branch: {file}:{line}:{block}:{id} {}",
-            entry.reason
+            "Excluded branch: {file}:{line}:{block}:{id} {reason}"
         ));
         branches.remove(&(file.clone(), *line, *block, *id));
     }
@@ -1654,7 +1803,7 @@ pub(crate) fn source_gaps(
     let emitted_arms: BTreeSet<(String, u64, u64, u64)> = branches.keys().cloned().collect();
     let covered_lines = lines.len() - missing_lines.len();
     let covered_branches = branches.len() - missing_branches.len();
-    if exclusions.is_empty() {
+    if exclusions.is_empty() && excluded.applied == 0 {
         report
             .output
             .push(format!("lines: {covered_lines}/{}", lines.len()));
@@ -1726,6 +1875,8 @@ pub fn gate(
 
 pub(crate) mod diff;
 pub(crate) mod floor_paths;
+mod markers;
+mod proof;
 #[cfg(unix)]
 mod wasm_runs;
 
@@ -1801,13 +1952,7 @@ fn accounted(
     declared: &TotalsExclusions<'_>,
 ) -> std::result::Result<Vec<[Tally; 2]>, String> {
     let evidence = evidence(declared.lcov, raw_json, declared.root)?;
-    let excluded = excluded(
-        declared.exclusions,
-        declared.target,
-        &evidence.root,
-        &evidence.lines,
-        &evidence.branches,
-    )?;
+    let excluded = excluded(declared.exclusions, declared.target, &evidence)?;
     let mut per_file: BTreeMap<&str, [Tally; 2]> = BTreeMap::new();
     for ((file, _), count) in &evidence.lines {
         let tally = &mut per_file.entry(file.as_str()).or_default()[0];
@@ -1944,18 +2089,39 @@ pub fn totals(
     totals_with(raw_json, exclusions)
 }
 
+/// Whether a file of the raw export holds a marker for the target.
+fn marked(
+    raw_json: &serde_json::Value,
+    declared: &TotalsExclusions<'_>,
+) -> std::result::Result<bool, String> {
+    let root = resolve_root(declared.root);
+    let files: Vec<String> = raw_json["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|unit| unit["files"].as_array())
+        .flatten()
+        .filter_map(|file| file["filename"].as_str())
+        .filter_map(|name| source_path(name, &root).ok())
+        .collect();
+    Ok(!markers_of(&files, &root, declared.target)?.is_empty())
+}
+
 fn totals_with(
     raw_json: &serde_json::Value,
     exclusions: Option<&TotalsExclusions<'_>>,
 ) -> std::result::Result<Vec<String>, String> {
-    let declared = exclusions.filter(|declared| {
-        declared.exclusions.iter().any(|entry| {
-            entry
-                .targets
-                .iter()
-                .any(|name| name == declared.target.as_str())
-        })
-    });
+    let mut declared = None;
+    if let Some(given) = exclusions {
+        let target = given.target.as_str();
+        let listed = given
+            .exclusions
+            .iter()
+            .any(|entry| entry.targets.iter().any(|name| name == target));
+        if listed || marked(raw_json, given)? {
+            declared = Some(given);
+        }
+    }
     let accounted = match declared {
         Some(declared) => Some(accounted(raw_json, declared)?),
         None => None,
@@ -2362,8 +2528,11 @@ impl Judged {
             Err(message) => return Ok(Err(message)),
         };
         let config = load_config(&absolutize(manifest, &root))?;
-        let require_sources = config.require_sources.clone();
         let context = GateContext::from_config(&config, std::env::vars_os().collect(), None);
+        if let Err(message) = marker_notice(&root, &config, &context) {
+            return Ok(Err(message));
+        }
+        let require_sources = config.require_sources.clone();
         Ok(Ok(Self {
             root,
             target,
@@ -2612,6 +2781,21 @@ pub fn run(action: Action) -> Result<u8> {
 }
 
 /// The `[coverage]` table of a manifest; a missing manifest is all defaults.
+/// Hold the markers to their evidence and name the new ones.
+fn marker_notice(
+    root: &Path,
+    config: &Config,
+    context: &GateContext,
+) -> std::result::Result<(), String> {
+    let found = proof::check(root, &config.evidence, &context.ignores)?;
+    let previous = variable(&context.environment, "CCID_PUSH_BEFORE");
+    let previous = previous.as_ref().map(|value| value.to_string_lossy());
+    for line in proof::notice(root, &found, previous.as_deref(), &context.ignores) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
 fn load_config(path: &Path) -> Result<Config> {
     match fs::read_to_string(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
@@ -3152,6 +3336,10 @@ pub fn run_coverage(
         .map_err(|error| failure(format!("{}: {error}", repo.display())))?;
     let config = load_config(&absolutize(manifest, &root))?;
     let gates = config.validate_run().map_err(failure)?;
+    let context = GateContext::from_config(&config, environment.clone(), None);
+    if let Err(message) = marker_notice(&root, &config, &context) {
+        return refused(&message);
+    }
     let artifacts = if config.artifacts {
         Some(artifact_root(environment, &root)?)
     } else {

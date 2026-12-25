@@ -167,6 +167,7 @@ dependencies = [
  "clap",
  "fantoccini",
  "hyper-util",
+ "proc-macro2",
  "regex",
  "serde",
  "serde_json",

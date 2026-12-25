@@ -241,6 +241,52 @@ A line exclusion on a line that has branches is allowed only when every
 emitted arm of that line has its own branch exclusion. A branch exclusion
 needs its file listed in `evidence_sources`. New evidence pins the repository's own source files there and third-party lock entries in `evidence_locked`, never the hash of `Cargo.lock`; old whole-lock pins keep validating.
 
+## Markers
+
+An exception can stand in the code instead of the list, so that edits above it do not move it:
+
+```rust
+// ccid:uncovered(native, wasm) <reason>
+// ccid:uncovered(native; 3 lines) <reason>
+// ccid:uncovered-arm(native; false; "a > 1") <reason>
+```
+
+A marker is a plain `//` comment alone on its line and applies to the next line that is no
+comment; several may stand above one line. The targets are named; there is no default. The first
+form excuses that line, the second exactly that many emitted lines from it on, the third the arm
+with that value of the branch that starts at the quoted text, which must stand once on the line
+(`\"` and `\\` are escapes). The reason is required and ends the line, or is followed by
+`[evidence: <name>]`. Comments are read between the Rust tokens, so text in a string or a macro
+body is never a marker.
+
+The run refuses: an unreadable marker or any other comment starting with `ccid:`; a marker whose
+line is not measured, or with no branch at the quoted text, or with several branches starting
+there; an excused line or arm that was executed; a line or arm excused twice, by two markers or by
+a marker and the list. Markers and `[[coverage.exclusions]]` apply together to every gate, and a
+line that has branches still needs every arm excused. A file the run does not measure has no
+exceptions.
+
+What several markers rest on is written once, and checked on every run:
+
+```toml
+[coverage.evidence.<name>]
+doc = "docs/coverage-notes.md#anchor"
+hashed = "sha256-without-markers"
+sources = { "src/other.rs" = "<digest>" }
+locked = { some-crate = { version = "1.2.3", source = "registry+..." } }
+```
+
+`locked` is as `evidence_locked`. `hashed` says how the digests of `sources` were taken and is
+required with them: SHA-256 of the file without its marker lines, so that writing or moving a marker
+breaks no evidence (the digests of `evidence_sources` are taken the same way; for a file without
+markers this is the digest of its bytes). A marker's own file needs no digest. A name without a
+record and a record no marker names are refused. The commands `coverage run`, `gate`, `floor` and
+`diff` check the records; the library's gate functions apply markers but do not check the records,
+so a program that calls them directly passes a marker whose evidence no longer holds.
+
+`coverage run`, `gate`, `floor` and `diff` name the markers that the base of the diff gate does not
+have, with their reasons, and gives the total. This is a notice; without a base it says so.
+
 ## Totals gate
 
 ```sh

@@ -1,5 +1,6 @@
 //! Ports of the four Python gate test files, plus decision-table coverage.
 use super::*;
+use sha2::Digest as _;
 use std::fs;
 
 const ROOT: &str = "/tmp/policy-coverage-fixture";
@@ -5852,4 +5853,198 @@ fn an_attribute_macro_on_an_extern_block_is_code() {
     assert!(judged(
         "#[link(name = \"c\")]\nextern \"C\" {\n    #[link_name = \"x\"]\n    fn f();\n}\n"
     ));
+}
+
+// Markers in the code, through the gates.
+
+/// A repository with `source` as `src/lib.rs` and reports of it: `lines` as `(line, count)`,
+/// `branches` as `(line, column, true count, false count)`.
+fn marked(
+    source: &str,
+    lines: &[(u64, u64)],
+    branches: &[(u64, u64, u64, u64)],
+) -> ExceptionFixture {
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let root = directory.path().to_path_buf();
+    fs::create_dir_all(root.join("src")).expect("fixture src");
+    fs::write(root.join("src/lib.rs"), source).expect("fixture source");
+    let file = format!("{}/src/lib.rs", root.display());
+    let mut lcov = format!("SF:{file}\n");
+    let mut text = format!("{file}:\n");
+    for (line, count) in lines {
+        lcov.push_str(&format!("DA:{line},{count}\n"));
+        text.push_str(&format!(" {line}| {count}|source\n"));
+    }
+    let hit = lines.iter().filter(|(_, count)| *count > 0).count();
+    lcov.push_str(&format!("LF:{}\nLH:{hit}\n", lines.len()));
+    let (mut found, mut taken, mut on_line) = (0, 0, BTreeMap::<u64, u64>::new());
+    for (line, _, yes, no) in branches {
+        let block = on_line.entry(*line).or_default();
+        for (value, count) in [yes, no].into_iter().enumerate() {
+            let id = *block * 2 + value as u64;
+            lcov.push_str(&format!("BRDA:{line},{block},{id},{count}\n"));
+            found += 1;
+            taken += u64::from(*count > 0);
+        }
+        *block += 1;
+    }
+    lcov.push_str(&format!("BRF:{found}\nBRH:{taken}\nend_of_record\n"));
+    let records: Vec<_> = branches
+        .iter()
+        .map(|(line, column, yes, no)| {
+            serde_json::json!([line, column, line, column + 1, yes, no, 0, 0, 4])
+        })
+        .collect();
+    let raw = serde_json::json!({
+        "type": "llvm.coverage.json.export",
+        "data": [{"files": [{
+            "filename": file,
+            "branches": records,
+            "summary": {
+                "lines": {"count": lines.len(), "covered": hit},
+                "branches": {"count": found, "covered": taken},
+            },
+        }]}],
+    });
+    ExceptionFixture {
+        _directory: directory,
+        root,
+        lcov,
+        raw,
+        text,
+    }
+}
+
+#[test]
+fn a_marker_excuses_the_line_it_stands_above() {
+    let fixture = marked(
+        "fn f() {\n    // ccid:uncovered(native) no such host\n    gone();\n}\n",
+        &[(1, 1), (3, 0), (4, 1)],
+        &[],
+    );
+    let report = exception_check(&fixture, &[], Target::Native).unwrap();
+    assert_eq!(
+        report.output,
+        [
+            "Excluded line: src/lib.rs:3 no such host",
+            "lines: 2/2; exclusions: 1",
+            "branches: 0/0"
+        ]
+    );
+    // For another target it is no exception.
+    assert!(refused(&exception_check(&fixture, &[], Target::Wasm)).contains("('src/lib.rs', 3)"));
+}
+
+#[test]
+fn a_marker_at_no_uncovered_line_is_refused() {
+    for (lines, message) in [
+        (
+            &[(1, 1), (3, 2)][..],
+            "Excluded line exercised; remove its exception: src/lib.rs:3",
+        ),
+        (
+            &[(1, 1), (4, 0)][..],
+            "src/lib.rs:2: no emitted line below the marker: line 3",
+        ),
+    ] {
+        let fixture = marked(
+            "fn f() {\n    // ccid:uncovered(native) why\n    gone();\n    other();\n}\n",
+            lines,
+            &[],
+        );
+        let error = refused(&exception_check(&fixture, &[], Target::Native));
+        assert!(error.contains(message), "{error}");
+    }
+}
+
+#[test]
+fn a_marker_for_several_lines_takes_exactly_the_emitted_ones_that_follow() {
+    let source = "// ccid:uncovered(native; 3 lines) why\na();\n\nb();\nc();\n";
+    let fixture = marked(source, &[(2, 0), (4, 0), (5, 0)], &[]);
+    let report = exception_check(&fixture, &[], Target::Native).unwrap();
+    assert_eq!(report.output[3], "lines: 0/0; exclusions: 3");
+    for (lines, message) in [
+        (
+            &[(2, 0), (4, 1), (5, 0)][..],
+            "exercised; remove its exception: src/lib.rs:4",
+        ),
+        (
+            &[(2, 0), (4, 0)][..],
+            "src/lib.rs:1: only 2 emitted lines follow",
+        ),
+    ] {
+        let fixture = marked(source, lines, &[]);
+        let error = refused(&exception_check(&fixture, &[], Target::Native));
+        assert!(error.contains(message), "{error}");
+    }
+}
+
+#[test]
+fn an_arm_marker_takes_the_branch_that_starts_at_its_text() {
+    let source = "// ccid:uncovered-arm(native; false; \"b > 1\") why\nif a > 1 && b > 1 {}\n";
+    let columns = [(2, 4, 1, 1), (2, 13, 1, 0)];
+    let fixture = marked(source, &[(2, 1)], &columns);
+    let report = exception_check(&fixture, &[], Target::Native).unwrap();
+    assert_eq!(report.output[0], "Excluded branch: src/lib.rs:2:1:3 why");
+    // The arm was taken; no branch starts there; two branches start there.
+    for (branches, message) in [
+        (
+            &[(2, 4, 1, 1), (2, 13, 1, 1)][..],
+            "Excluded branch exercised",
+        ),
+        (
+            &[(2, 4, 1, 0)][..],
+            "src/lib.rs:1: no branch starts at the arm's text",
+        ),
+    ] {
+        let fixture = marked(source, &[(2, 1)], branches);
+        let error = refused(&exception_check(&fixture, &[], Target::Native));
+        assert!(error.contains(message), "{error}");
+    }
+    let three = [(2, 4, 1, 1), (2, 13, 1, 0), (2, 14, 1, 0)];
+    let mut two = marked(source, &[(2, 1)], &three);
+    two.raw["data"][0]["files"][0]["branches"][2] =
+        serde_json::json!([2, 13, 2, 20, 1, 0, 0, 0, 4]);
+    let error = refused(&exception_check(&two, &[], Target::Native));
+    assert!(error.contains("cannot tell the branches apart"), "{error}");
+}
+
+#[test]
+fn what_the_list_excuses_a_marker_may_not_excuse_again() {
+    let fixture = marked("// ccid:uncovered(native) why\ngone();\n", &[(2, 0)], &[]);
+    let mut listed = branch_exclusion(&fixture);
+    (listed.line, listed.source, listed.branch) = (2, Some("gone();".to_owned()), None);
+    listed.evidence_sources = None;
+    let error = refused(&exception_check(&fixture, &[listed], Target::Native));
+    assert!(
+        error.contains("Duplicate line exclusion: src/lib.rs:2"),
+        "{error}"
+    );
+}
+
+#[test]
+fn totals_account_for_markers_alone() {
+    let mut fixture = marked(
+        "// ccid:uncovered(native) why\ngone();\nrun();\n",
+        &[(2, 0), (3, 1)],
+        &[],
+    );
+    fixture.raw["data"][0]["totals"] = serde_json::json!({
+        "lines": {"count": 2, "covered": 1},
+        "branches": {"count": 0, "covered": 0},
+    });
+    let output = totals(
+        &fixture.raw,
+        None,
+        Some(&TotalsExclusions {
+            lcov: &fixture.lcov,
+            root: &fixture.root,
+            exclusions: &[],
+            target: Target::Native,
+        }),
+    );
+    assert_eq!(
+        output.unwrap(),
+        ["lines: 1/2; excluded: 1", "branches: 0/0; excluded: 0"]
+    );
 }
