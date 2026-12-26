@@ -646,10 +646,7 @@ fn run_selection(
         let (started, before) = (Instant::now(), ccidl::wait::ledger());
         let outcome =
             cmnp::executor::execute(&request).and_then(|()| run_doubtful_replays(&request));
-        for name in &names {
-            enter_waits(&root, name, asked);
-        }
-        enter_identical_run_waits(&root);
+        enter_run_waits(&root, &names, asked);
         late = overrun(work, started, &before);
         outcome
     };
@@ -748,6 +745,26 @@ fn enter_waits(root: &Path, check: &str, since: u64) {
     if let Some(time) = cached_verdict::receipt_time(root, check, since) {
         ccidl::wait::add_seconds(&time.waiting);
     }
+}
+
+/// What the executor's run of `names` waited: what each check's run told, and the waits for identical runs.
+fn enter_run_waits(root: &Path, names: &[String], since: u64) {
+    // A replayed result brings the receipt of the run that computed it: those waits were that run's.
+    let replayed: BTreeSet<String> = fs::read(root.join(".ccid/cache-metrics.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|metrics| metrics["checks"].as_array().cloned())
+        .into_iter()
+        .flatten()
+        .filter(|check| check["computed"] == 0)
+        .filter_map(|check| check["check"].as_str().map(str::to_owned))
+        .collect();
+    for name in names {
+        if !replayed.contains(name) {
+            enter_waits(root, name, since);
+        }
+    }
+    enter_identical_run_waits(root);
 }
 
 /// The executor's own wait for another run of the same key, which it reports in its metrics.
@@ -1486,6 +1503,30 @@ mod epoch_tests {
         .unwrap();
         let before = ccidl::wait::ledger();
         enter_identical_run_waits(folder.path());
+        assert_eq!(
+            ccidl::wait::since(&before),
+            ccidl::wait::Ledger::from([("identical-run".to_owned(), Duration::from_secs(5))])
+        );
+    }
+
+    /// A replayed result brings the receipt of the run that computed it. Where that run began after this one asked
+    /// (two jobs of one commit), its waits are not this run's: counted, they hide this run's own work from `overrun`.
+    #[test]
+    fn a_replayed_receipt_adds_no_waiting() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir_all(folder.path().join(".ccid/results")).unwrap();
+        fs::write(
+            folder.path().join(".ccid/cache-metrics.json"),
+            r#"{"checks":[{"check":"a","computed":0,"wait_seconds":5.0}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            folder.path().join(".ccid/results/a.jsonl"),
+            r#"{"event":"check-time","check":"a","at":100,"total_seconds":61.0,"waiting_seconds":60.0,"waiting":{"admission":60.0}}"#,
+        )
+        .unwrap();
+        let before = ccidl::wait::ledger();
+        enter_run_waits(folder.path(), &["a".to_owned()], 99);
         assert_eq!(
             ccidl::wait::since(&before),
             ccidl::wait::Ledger::from([("identical-run".to_owned(), Duration::from_secs(5))])
