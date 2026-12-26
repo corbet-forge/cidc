@@ -68,12 +68,18 @@ pub fn cargo_commands(
         options.push("--release".into());
     }
     let defaults = strings(&["fmt", "test", "clippy"]);
-    let actions = check.actions.as_ref().unwrap_or(&defaults);
+    // The cheap ones first, whatever order they are listed in: a style error then costs no test run.
+    let mut actions = check.actions.clone().unwrap_or(defaults);
+    actions.sort_by_key(|action| match action.as_str() {
+        "fmt" => 0,
+        "clippy" => 1,
+        _ => 2,
+    });
     if actions.is_empty() {
         return Err(failure("Cargo action selection is empty"));
     }
     let mut commands = Vec::new();
-    for action in actions {
+    for action in &actions {
         let mut command = cargo.to_vec();
         match action.as_str() {
             "fmt" => command.extend(strings(&["fmt", "--all", "--", "--check"])),
@@ -96,7 +102,8 @@ pub fn cargo_commands(
                 _ => return Err(failure("Unknown Cargo test runner")),
             },
             "clippy" => {
-                command.extend(strings(&["clippy", "--all-targets"]));
+                // `--keep-going`: one run names the style errors of every crate, not only the first one's.
+                command.extend(strings(&["clippy", "--keep-going", "--all-targets"]));
                 command.extend(options.clone());
                 command.extend(strings(&["--", "-D", "warnings"]));
             }
@@ -546,6 +553,17 @@ mod tests {
         );
         // A bare prefix without a subcommand is left alone.
         assert_eq!(commands[1].len(), 4);
+    }
+
+    #[test]
+    fn the_style_checks_run_before_the_tests() {
+        for actions in ["", "actions = ['test', 'clippy', 'fmt']"] {
+            let check: Check = toml::from_str(&format!("kind = 'cargo'\n{actions}")).unwrap();
+            let commands = cargo_commands(&check, &strings(&["cargo"]), "2").unwrap();
+            let order: Vec<_> = commands.iter().map(|c| c[1].as_str()).collect();
+            assert_eq!(order, ["fmt", "clippy", "test"], "{actions}");
+            assert!(commands[1].contains(&"--keep-going".to_owned()));
+        }
     }
 
     #[test]

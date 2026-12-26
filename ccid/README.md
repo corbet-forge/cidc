@@ -214,7 +214,7 @@ kind = "commands"
 commands = [["bash", "scripts/check-documents.sh"]]
 ```
 
-Cargo actions are `fmt`, `test`, `clippy`, `check`, `build`. Other options are
+Cargo actions are `fmt`, `test`, `clippy`, `check`, `build`. They run `fmt` first, then `clippy` (with `--keep-going`), then the others as listed, so a style error costs no test run. Other options are
 `workspace`, `all_features`, `all_targets`, `features`, `packages`, `exclude`, and `release`.
 All builds/tests use `--locked`. An explicit toolchain uses `rustup run`, which
 does not install a missing compiler. `system` records the existing compiler.
