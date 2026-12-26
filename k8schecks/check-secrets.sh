@@ -113,7 +113,7 @@ pem_a='-----BEGIN '
 pem_b='[A-Z ]*PRIVATE KEY'
 pem_pattern="${pem_a}${pem_b}"
 age_a='AGE-SECRET-'
-age_b='KEY-1'
+age_b='KEY-(PQ-)?1' # post-quantum identities carry PQ-
 age_pattern="${age_a}${age_b}"
 
 exempt_args=()

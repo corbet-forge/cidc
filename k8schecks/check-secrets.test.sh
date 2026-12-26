@@ -167,6 +167,15 @@ run_gate "$gate" "$repo"
 expect_rc 1 "tracked age secret-key marker fails"
 expect_contains "private key material at" "age marker is reported"
 
+# 7b. So does a post-quantum age identity.
+repo=$(mkrepo age-pq)
+write_configmap "$repo"
+pq_b='KEY-PQ-1FAKEFAKEFAKE'
+printf '%s\n' "${age_a}${pq_b}" >"$repo/key.txt"
+commit_all "$repo"
+run_gate "$gate" "$repo"
+expect_rc 1 "tracked post-quantum age secret key fails"
+
 # 8. .sops.yaml and allowed-signers/* are skipped cleanly.
 repo=$(mkrepo skipped)
 cat >"$repo/.sops.yaml" <<'Y'
