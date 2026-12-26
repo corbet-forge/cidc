@@ -7,6 +7,11 @@
 - A nix check lists a flake's checks once per checkout: a later step takes the names from a record in the git directory, and a `list` step answered that way evaluates nothing and waits for no heavy-eval lock. A record that does not fit the tree, lock file, Nix version, system, arguments or `NIX_CONFIG` is not used, and one line says why.
 - A check that a release runs (`CIDR_RELEASE_DIR`) is never answered from the result cache, so a release build needs no `cache = false` for that.
 - `ccid render` and `ccid check` name a job that runs its own script, and a script that links `.moon/cache` or takes a lock; `render` also names tests that run a second time beside `ccid coverage run`. Notices only.
+- A pass whose name holds "skip" is stored again when node, bun or deno report it as passed. A real skip stays a notice.
+- A miss says which parts of the key differ from the check's last stored pass (`cache-miss`). Names only.
+- The job log carries the counts of the Rust compile cache (`compile-cache`, backend `kache`), and every daemon's events are counted, not only the first one's.
+- A missing `CCID_RESULT_CACHE` folder is warned about with its path.
+- The files ccid makes in a checkout are named in `info/exclude`, so `git add -A` does not commit them.
 
 ## 0.1.5 — 2026-12-26
 

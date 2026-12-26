@@ -388,6 +388,8 @@ pub struct Prepared {
     store: Option<PathBuf>,
     /// The check's declared `cache_outputs`, normalized and validated.
     outputs: Vec<String>,
+    /// Digests of the parts of `check_identity`, to name what changed after a miss (see `last_pass`).
+    declared: last_pass::Declared,
     /// The check declares `cache_portable`: a pass made elsewhere counts on a runner.
     portable: bool,
     /// For a portable check keyed on a runner: the `check_identity` a run elsewhere keys, without the runner markers.
@@ -1996,6 +1998,7 @@ pub(crate) fn prepare_resolved(
         checkout_dependencies,
         cache,
         store,
+        declared: last_pass::Declared::of(&identity),
         outputs,
     })
 }
@@ -2275,6 +2278,8 @@ fn publish_record(
     if replace {
         write_record_locked(directory, record)?;
     }
+    // Only for the report of a later miss: it never fails a pass.
+    let _ = last_pass::remember(directory, record, prepared);
     if let Some(cache) = prepared.cache.as_deref() {
         crate::cached_outputs::maybe_prune(cache);
     }
@@ -2782,6 +2787,7 @@ pub fn plan_bypass(
         .map(|reason| format!("observes live state: {reason}"))
 }
 
+pub(crate) mod last_pass;
 pub(crate) mod read_sets;
 
 #[cfg(test)]

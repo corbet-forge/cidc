@@ -4451,3 +4451,31 @@ fn a_wait_for_a_verdict_record_lock_is_waiting() {
     holder.join().unwrap();
     assert!(ccidl::wait::since(&before)["store-lock"] >= std::time::Duration::from_millis(200));
 }
+
+#[test]
+fn a_miss_names_the_parts_of_the_key_that_differ_from_the_last_pass() {
+    let repository = fixture("miss-parts");
+    let root = repository.path();
+    let store = tempfile::tempdir().unwrap();
+    let mut env = store_environment(store.path());
+    let mut declared = check();
+    declared.cache_env = vec!["FIXTURE_MODE".into()];
+    env.insert("FIXTURE_MODE".into(), "one-secret".into());
+    let first = prepared_for(root, &env, &declared);
+    assert_eq!(last_pass::miss(&first)["reason"], "first run");
+    let directory = first.store.clone().unwrap();
+    ensure_store(&directory).unwrap();
+    last_pass::remember(&directory, &record_for(&first), &first).unwrap();
+
+    env.insert("FIXTURE_MODE".into(), "two-secret".into());
+    let other = last_pass::miss(&prepared_for(root, &env, &declared));
+    assert_eq!(other["differs"], json!(["environment"]));
+    assert_eq!(other["variables"], json!(["FIXTURE_MODE"]));
+    assert!(!other.to_string().contains("secret"), "{other}");
+
+    env.insert("FIXTURE_MODE".into(), "one-secret".into());
+    fs::write(root.join("src/lib.rs"), "pub fn value() -> u8 { 2 }\n").unwrap();
+    commit_all(root, "another source");
+    let other = last_pass::miss(&prepared_for(root, &env, &declared));
+    assert_eq!(other["differs"], json!(["sources"]));
+}

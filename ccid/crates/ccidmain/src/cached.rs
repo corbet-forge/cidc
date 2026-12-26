@@ -403,6 +403,15 @@ fn run_selection(
             "checks": verdict_names,
         }));
     }
+    if use_verdicts {
+        if let Some(folder) = value(&environment, "CCID_RESULT_CACHE") {
+            if !Path::new(&folder).is_dir() {
+                eprintln!("WARNING: CCID_RESULT_CACHE names a folder that does not exist: {folder}. Passes may not be stored.");
+                event(json!({"event": "verdict-store-missing", "path": folder}));
+            }
+        }
+    }
+    let _own_files = crate::own_files::Ignored::of(&root);
     let producer = if use_verdicts {
         Some(cached_verdict::producer(None, &environment)?)
     } else {
@@ -468,7 +477,9 @@ fn run_selection(
                                     ),
                                 })),
                             }
-                        } else if lookup.status != cached_verdict::Status::Miss {
+                        } else if lookup.status == cached_verdict::Status::Miss {
+                            event(cached_verdict::last_pass::miss(slot));
+                        } else {
                             event(json!({
                                 "event": "verdict-inspect",
                                 "check": entry.check,

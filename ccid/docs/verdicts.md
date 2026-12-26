@@ -449,6 +449,16 @@ What helps without it is on one machine. A gate that runs the jobs there may kee
 pass and not run them again while everything the run rests on is unchanged. Such a record belongs to
 that gate: it is no verdict, ccid neither writes nor reads it, and it counts nowhere else.
 
+### After a miss
+
+`cache-miss` says why nothing was found: `differs` names the parts of the key that are not those of the check's last
+stored pass (`sources`, `git dependencies`, `tool`, `environment`, `manifest`, `profile`, `ccid`), `variables` and
+`tools` the names among them, never a value. Without an earlier pass the reason is `first run`. It only reports.
+
+The files ccid makes in a checkout (`.ccid/`, `.moon/cache/`, its own `moon.yml` and `.moon/workspace.yml`) are named
+in the repository's `info/exclude`. One that was committed already stays tracked. A `CCID_RESULT_CACHE` folder that
+does not exist is warned about (`verdict-store-missing`); the exit status stays.
+
 ### Skipped tests
 
 A test that finds something missing and returns early ends as passed. A stored pass would then stand
@@ -464,7 +474,8 @@ learns of a skip in two ways:
   `no grim: skipped`, `OK (skipped=2)`). Not a notice: the exact reports of zero (`0 skipped`, `0 tests skipped`,
   `skipped=0`, `skipped: 0`, `skipped="0"`, node's `# skipped 0`, bun's `0 skip`), a name, path or flag that holds the word, ccid's own events,
   cargo-nextest's summary and the source lines a compiler quotes; of a libtest result line only what follows the test's
-  name counts. The rule leans wide: a line taken for a notice costs a run, a missed one makes a pass out of nothing. In
+  name counts, and a line with which a runner reports a test as passed is all name: node's `✔ name (3.1ms)`, bun's
+  `(pass) name`, deno's `name ... ok (5ms)`. A `✔` without node's duration stays a notice. The rule leans wide: a line taken for a notice costs a run, a missed one makes a pass out of nothing. In
   a run that is recorded, libtest and cargo-nextest are told to show what passing tests print
   (`RUST_TEST_NOCAPTURE`, `NEXTEST_SUCCESS_OUTPUT`), or the line would be lost.
 

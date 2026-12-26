@@ -40,6 +40,7 @@ pub mod job_run;
 pub mod jobs;
 mod narrowing;
 mod nix_inventory;
+mod own_files;
 mod own_scripts;
 mod pack;
 mod proof_watch;
@@ -865,6 +866,7 @@ fn run_checks_inner(
         cache::Freshness::invalidate(&target)?;
         None
     };
+    let _own_files = own_files::Ignored::of(&root);
     let scratch_for_kache = _stable_scratch
         .as_ref()
         .map(|scratch| scratch.path().to_owned())
