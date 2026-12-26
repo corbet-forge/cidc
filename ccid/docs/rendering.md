@@ -97,8 +97,8 @@ fetch_tokens = ["example-crates"]   # cargo registry names, as in .cargo/config.
 ```
 
 For each name the renderer adds `CCID_FETCH_TOKEN_<NAME>: ${{ secrets.CARGO_REGISTRIES_<NAME>_TOKEN }}` to the `job-run`
-step (`<NAME>` is the registry name in upper case, `-` as `_`: `EXAMPLE_CRATES`), never a value. The secret holds a READ token;
-who owns it is the forge's declaration of Actions secrets, not the repository. `ccid job-run`
+step (`<NAME>` is the registry name in upper case, `-` as `_`: `EXAMPLE_CRATES`), never a value. The secret holds a READ token,
+for one repository; who owns it is the forge's declaration of Actions secrets, not the repository. `ccid job-run`
 
 1. refuses a missing or empty secret (the error names the secret and the variable, never a value);
 2. refuses to go on while the checkout's `.cargo/config.toml` names a credential provider, a credential process or an alias of
@@ -107,6 +107,11 @@ who owns it is the forge's declaration of Actions secrets, not the repository. `
    the repository has one); a failing fetch fails the job;
 4. runs the job command with `CARGO_NET_OFFLINE=true` and none of the secrets: the build, its scripts and its tests read the
    crates the fetch left in the cargo home and never see the token.
+
+`job-run` takes `CCID_FETCH_TOKEN_*` and `CCID_FETCH_KEY_*` out of its environment before it starts anything, so the
+`[runtime]` setup and every other program inherit none of them. On Linux a `job-run` that holds such a secret is also closed
+to the other processes of its account: they can read neither the environment it was started with (`/proc/<pid>/environ`)
+nor its memory.
 
 #### The job token, and a private git dependency
 

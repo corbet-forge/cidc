@@ -332,6 +332,127 @@ fn job_run_uses_declared_fetch_keys_without_leaking_them_to_the_command() {
     assert!(!root.join("out.ssh").exists() && !root.join("out.env").exists());
 }
 
+/// The token is in no environment but the fetch's: not in what `job-run` starts before it (a stand-in git), not in the
+/// job's, and not in the `/proc/<pid>/environ` that any of them can read, that of the `job-run` which started the fetch
+/// included.
+#[cfg(target_os = "linux")]
+#[test]
+fn job_run_leaves_no_trace_of_a_fetch_token_to_other_processes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    fs::create_dir_all(repo.join(".ci")).unwrap();
+    fs::write(
+        repo.join(".ci/ccid.toml"),
+        "schema = 1\nproject = 'fixture'\n[render]\nrender_schema = 2\n\
+         [checks.test]\nkind = 'commands'\ncommands = [['true']]\n\
+         [jobs.verify]\nscheduler = 'forgejo'\nchecks = ['test']\nworkflow = 'ci'\n\
+         command = ['sh', '.ci/run.sh']\nfetch_tokens = ['example-crates']\n",
+    )
+    .unwrap();
+    // What a process looks through: its own environment and every environment it may read.
+    let search = "{ { env; cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'; } | grep -a 'canary-value-' || true; }";
+    fs::write(
+        repo.join(".ci/run.sh"),
+        format!("{search} >> \"$OUT.seen\"\necho job >> \"$OUT.order\"\n"),
+    )
+    .unwrap();
+    crate::render_with_fixture(&repo, Path::new(".ci/ccid.toml"), false).unwrap();
+    let git = |words: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(&repo)
+            .args(words)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {words:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "c",
+    ]);
+    let head = git(&["rev-parse", "HEAD"]);
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let real_git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|directory| directory.join("git"))
+        .find(|file| file.is_file())
+        .unwrap();
+    crate::write_program(
+        &bin.join("git"),
+        format!(
+            "#!/bin/sh\n{search} >> \"$OUT.seen\"\necho git >> \"$OUT.order\"\nexec {} \"$@\"\n",
+            real_git.display()
+        ),
+    );
+    // The fetch holds the token itself; its parent, job-run, must not show it.
+    crate::write_program(
+        &bin.join("cargo"),
+        "#!/bin/sh\necho \"${CARGO_REGISTRIES_EXAMPLE_CRATES_TOKEN:-none}\" > \"$OUT.fetch\"\n\
+         { cat /proc/$PPID/environ 2>/dev/null | tr '\\0' '\\n' | grep -a 'canary-value-' || true; } >> \"$OUT.seen\"\n\
+         echo fetch >> \"$OUT.order\"\n",
+    );
+    let out = root.join("out");
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_ccid"))
+        .current_dir(&repo)
+        .args(["job-run", "--local", "--source"])
+        .arg(&repo)
+        .args([
+            "--sha",
+            &head,
+            "--job",
+            "verify",
+            "--repository",
+            "fixtures/repo",
+            "--server-url",
+            "https://forge.example",
+            "--owner",
+            "fixtures",
+        ])
+        .env("CCID_FORGE_TOKEN", "unused")
+        .env("CCID_FETCH_TOKEN_EXAMPLE_CRATES", "canary-value-7f3a")
+        .env("PATH", &path)
+        .env("OUT", &out)
+        .env_remove("CCID_PLACEMENT_FILE")
+        .env_remove("CARGO_NET_OFFLINE")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let order = fs::read_to_string(root.join("out.order")).unwrap();
+    assert!(
+        order.starts_with("git\n") && order.contains("fetch\njob\n"),
+        "{order}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("out.fetch")).unwrap(),
+        "canary-value-7f3a\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("out.seen")).unwrap(),
+        "",
+        "the token was seen outside the fetch"
+    );
+}
+
 /// `fetch_tokens = ['example-crates']`: `ccid job-run --local` fetches the dependencies first with the READ token in the fetch
 /// process alone (`cargo fetch --locked`), then runs the job command offline and without it; a missing secret, or a checkout
 /// whose cargo configuration names a credential program, stops the job before anything runs.

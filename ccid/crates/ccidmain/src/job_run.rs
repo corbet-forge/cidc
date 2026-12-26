@@ -995,6 +995,46 @@ fn remove_fetch_key_variables(command: &mut Command, extra: &BTreeMap<String, St
     }
 }
 
+/// The secrets the shim handed to `job-run` (`CCID_FETCH_KEY_*`, `CCID_FETCH_TOKEN_*`), taken out of its environment before
+/// anything else runs: no program it starts inherits them, and only the fetch that needs one gets it. The environment a
+/// process was started with stays in `/proc/<pid>/environ` whatever it removes, so a `job-run` that holds a secret is also
+/// closed to other processes of its account (they can read neither that nor its memory). The command it ends with is a new
+/// program with the environment given to it.
+struct Secrets(BTreeMap<String, String>);
+
+impl Secrets {
+    fn take() -> Result<Self> {
+        let names: Vec<std::ffi::OsString> = std::env::vars_os()
+            .map(|(name, _)| name)
+            .filter(|name| {
+                let name = name.to_string_lossy();
+                name.starts_with("CCID_FETCH_KEY_") || name.starts_with("CCID_FETCH_TOKEN_")
+            })
+            .collect();
+        #[cfg(target_os = "linux")]
+        if !names.is_empty() {
+            rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)
+                .map_err(|error| {
+                    failure(format!(
+                        "cannot keep the secrets of this job closed: {error}"
+                    ))
+                })?;
+        }
+        let mut held = BTreeMap::new();
+        for name in names {
+            if let (Some(text), Ok(value)) = (name.to_str(), std::env::var(&name)) {
+                held.insert(text.to_owned(), value);
+            }
+            std::env::remove_var(name);
+        }
+        Ok(Self(held))
+    }
+
+    fn get(&self, name: &str) -> Option<String> {
+        self.0.get(name).cloned()
+    }
+}
+
 /// The READ tokens a job declares, as `(CARGO_REGISTRIES_<NAME>_TOKEN, value)`: `fetch_tokens` take the secret the shim maps into
 /// `CCID_FETCH_TOKEN_<NAME>`, `fetch_job_tokens` the job token itself (`CCID_FORGE_TOKEN`). A missing or empty value fails naming
 /// the variable, never a value.
@@ -1709,7 +1749,7 @@ fn origin_url(repo: &Path, git: &std::ffi::OsStr) -> Result<String> {
 /// Prepare the job's declared fetch keys once: refuse a pre-set `GIT_SSH_COMMAND`
 /// and decode every secret before the submodule checkout and the job command reuse
 /// the same files and command. `None` for a job without `fetch_keys`.
-fn prepare_job_fetch_keys(plan: &jobs::Plan) -> Result<Option<String>> {
+fn prepare_job_fetch_keys(plan: &jobs::Plan, secrets: &Secrets) -> Result<Option<String>> {
     if plan.fetch_keys.is_empty() {
         return Ok(None);
     }
@@ -1723,9 +1763,7 @@ fn prepare_job_fetch_keys(plan: &jobs::Plan) -> Result<Option<String>> {
             "GIT_SSH_COMMAND is already set; refusing to override it for fetch_keys",
         ));
     }
-    prepare_fetch_keys(plan, &fetch_key_temp_base(), &|name| {
-        std::env::var(name).ok()
-    })
+    prepare_fetch_keys(plan, &fetch_key_temp_base(), &|name| secrets.get(name))
 }
 
 /// Whether a `--local` run holds a read credential for staging siblings: what `git credential fill` answers for the forge host
@@ -1934,6 +1972,7 @@ pub fn run(options: &Options, pace: &Pace) -> Result<ExitCode> {
     if let Some(source) = &options.local {
         crate::contributed::refuse_working_copy("job-run", source)?;
     }
+    let secrets = Secrets::take()?;
     let token = std::env::var("CCID_FORGE_TOKEN").ok();
     if token.is_none() && options.local.is_none() {
         return Err(failure("CCID_FORGE_TOKEN (the job token) is required"));
@@ -1982,7 +2021,7 @@ pub fn run(options: &Options, pace: &Pace) -> Result<ExitCode> {
             // The empty token: the sibling fetches authenticate through git's credential helper, not a header with the secret.
             Some((String::new(), source.clone()))
         };
-        let fetch_command = prepare_job_fetch_keys(&plan)?;
+        let fetch_command = prepare_job_fetch_keys(&plan, &secrets)?;
         return execute_job(
             options,
             &exe,
@@ -1990,7 +2029,7 @@ pub fn run(options: &Options, pace: &Pace) -> Result<ExitCode> {
             staged
                 .as_ref()
                 .map(|(token, dir)| (token.as_str(), dir.as_path())),
-            fetch_command,
+            (fetch_command, &secrets),
             pace,
             times.file.path(),
         );
@@ -2066,7 +2105,7 @@ pub fn run(options: &Options, pace: &Pace) -> Result<ExitCode> {
             return Err(error);
         }
     };
-    let fetch_command = prepare_job_fetch_keys(&plan)?;
+    let fetch_command = prepare_job_fetch_keys(&plan, &secrets)?;
     if plan.submodules {
         checkout_submodules(&dir, &token, fetch_command.as_deref(), pace)?;
     }
@@ -2088,7 +2127,7 @@ pub fn run(options: &Options, pace: &Pace) -> Result<ExitCode> {
         &exe,
         plan,
         Some((&token, &dir)),
-        fetch_command,
+        (fetch_command, &secrets),
         pace,
         times.file.path(),
     )
@@ -2140,7 +2179,7 @@ fn execute_job(
     exe: &Path,
     plan: jobs::Plan,
     push: Option<(&str, &Path)>,
-    fetch_command: Option<String>,
+    (fetch_command, secrets): (Option<String>, &Secrets),
     pace: &Pace,
     times: &Path,
 ) -> Result<ExitCode> {
@@ -2204,7 +2243,9 @@ fn execute_job(
         || !plan.fetch_job_tokens.is_empty()
         || !plan.fetch_rewrites.is_empty()
     {
-        let mut secret_environment = fetch_token_values(&plan, &|name| std::env::var(name).ok())?;
+        let mut secret_environment = fetch_token_values(&plan, &|name| {
+            secrets.get(name).or_else(|| std::env::var(name).ok())
+        })?;
         if !secret_environment.is_empty() {
             refuse_credential_programs(Path::new("."))?;
         }
@@ -2237,7 +2278,7 @@ fn execute_job(
         &plan.tools,
         &crate::declared_tools::Access {
             server_url: &options.server_url,
-            lookup: &|name| std::env::var(name).ok(),
+            lookup: &|name| secrets.get(name),
         },
     )?;
     if let Some(tools) = &tools {
@@ -3813,7 +3854,10 @@ mod tests {
             let plan = jobs::plan(root.path(), Path::new("ci.toml"), "verify", None).unwrap();
             (root, plan)
         };
-        assert_eq!(prepare_job_fetch_keys(&no_keys).unwrap(), None);
+        assert_eq!(
+            prepare_job_fetch_keys(&no_keys, &Secrets(BTreeMap::new())).unwrap(),
+            None
+        );
     }
 
     /// Real Git fetches an ssh submodule through the prepared `GIT_SSH_COMMAND`: the
