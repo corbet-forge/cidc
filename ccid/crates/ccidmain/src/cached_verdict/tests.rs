@@ -4534,3 +4534,45 @@ fn a_record_of_the_channels_other_system_binary_is_admitted_and_no_other() {
     assert!(!channel_admits(&channel, &tool("c", "1"), || None));
     assert!(!channel_admits(&channel, &tool("b", "2"), || None));
 }
+
+#[test]
+fn a_pass_with_skips_answers_only_the_same_tree_on_the_same_class_of_runner() {
+    let fixture = fixture("kept-skips");
+    let root = fixture.path();
+    let store = tempfile::tempdir().unwrap();
+    let (lane, mut runner) = lane_and_runner(store.path());
+    runner.insert(RUNS_ON_ENV.into(), "linux".into());
+    let asked = prepared_for(root, &runner, &check());
+    let directory = store.path().join(STORE_DIR);
+    receipt(root, "verify", &["SKIPPED: no sandbox here"]);
+    // a run elsewhere than CI, or of a job that does not say what it runs on (a release's), keeps nothing
+    record_as(&asked, ProducerKind::Lane, &lane);
+    let mut unnamed = runner.clone();
+    unnamed.remove(OsStr::new(RUNS_ON_ENV));
+    record_as(&asked, ProducerKind::Ci, &unnamed);
+    assert_eq!(lookup_with_skips(&asked, &runner), None);
+    record_as(&asked, ProducerKind::Ci, &runner);
+    // no verdict: whatever asks for one finds nothing
+    assert!(read_record(&directory, &asked.key).unwrap().is_none());
+    assert_eq!(lookup(&asked, &runner).status, Status::Miss);
+    assert_eq!(
+        lookup_with_skips(&asked, &runner),
+        Some(vec!["SKIPPED: no sandbox here".to_owned()])
+    );
+    assert_eq!(lookup_with_skips(&asked, &unnamed), None);
+    assert_eq!(lookup_with_skips(&asked, &lane), None);
+    let mut other = runner.clone();
+    other.insert(RUNS_ON_ENV.into(), "macos".into());
+    assert_eq!(lookup_with_skips(&asked, &other), None);
+    // the same key over another whole tree
+    let mut moved = asked.clone();
+    moved.full_tree = "f".repeat(64);
+    assert_eq!(lookup_with_skips(&moved, &runner), None);
+    // a run that does not say which tests were skipped keeps nothing
+    let empty = tempfile::tempdir().unwrap();
+    let mut elsewhere = asked.clone();
+    elsewhere.store = Some(empty.path().join(STORE_DIR));
+    fs::remove_file(root.join(".ccid/results/verify.jsonl")).unwrap();
+    record_as(&elsewhere, ProducerKind::Ci, &runner);
+    assert_eq!(lookup_with_skips(&elsewhere, &runner), None);
+}

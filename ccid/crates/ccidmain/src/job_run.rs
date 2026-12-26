@@ -913,6 +913,13 @@ fn command_environment(
         );
     }
     let release = crate::release::command_arguments(&plan.command, &plan.job).is_some();
+    // A pass with skips answers a later run of the same tree, never a release's (nor a tag's).
+    let tag = std::env::var("GITHUB_REF").is_ok_and(|name| name.starts_with("refs/tags/"));
+    if !release && !tag {
+        if let Some(label) = &plan.runs_on {
+            env.insert(crate::cached_verdict::RUNS_ON_ENV.into(), label.clone());
+        }
+    }
     if !jobs::is_self_checks_command(&plan.command) {
         env.insert("CCID_BIN".into(), exe.display().to_string());
         if !release {

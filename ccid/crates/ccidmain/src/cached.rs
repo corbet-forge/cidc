@@ -154,6 +154,42 @@ fn write_hit_receipt(
     Ok(())
 }
 
+/// The kept pass with skips of a check's key, or of its whole-tree key when the key is narrowed.
+fn kept_with_skips(
+    entry: &crate::cached_verdict::Prepared,
+    environment: &Environment,
+) -> Option<(String, Vec<String>)> {
+    let found = |entry: &crate::cached_verdict::Prepared| {
+        crate::cached_verdict::lookup_with_skips(entry, environment)
+            .map(|skipped| (entry.key.clone(), skipped))
+    };
+    found(entry).or_else(|| {
+        entry
+            .is_narrowed()
+            .then(|| entry.whole_tree().ok())
+            .flatten()
+            .and_then(|whole| found(&whole))
+    })
+}
+
+/// The receipt of a check answered by a pass with skips: it names them, so a caller that keeps its own record of passes
+/// hears of them as after the run itself.
+fn write_skips_receipt(root: &Path, name: &str, key: &str, skipped: &[String]) -> Result<()> {
+    let directory = root.join(".ccid/results");
+    std::fs::create_dir_all(&directory)?;
+    let receipt = json!({
+        "event": "check-success",
+        "check": name,
+        "key": key,
+        "skips": {"known": true, "skipped": skipped},
+    });
+    std::fs::write(
+        directory.join(format!("{name}.jsonl")),
+        format!("{receipt}\n"),
+    )?;
+    Ok(())
+}
+
 /// A check the executor answered from its cache ran nothing. Where the receipt it restored says that a test was
 /// skipped, or does not say, that answer is the pass nobody may reuse, and the check runs now. Only the restored receipt
 /// can tell: a fresh checkout holds none before the run.
@@ -477,6 +513,23 @@ fn run_selection(
                                     ),
                                 })),
                             }
+                        } else if let Some((key, skipped)) = kept_with_skips(entry, &environment) {
+                            event(json!({
+                                "event": "verdict-hit-with-skips",
+                                "check": entry.check,
+                                "key": key,
+                                "reason": "this tree passed on this class of runner with these tests skipped",
+                                "skipped": skipped,
+                            }));
+                            write_skips_receipt(&root, &entry.check, &key, &skipped)?;
+                            hit_metrics.push(json!({
+                                "event": "cache-check",
+                                "check": entry.check,
+                                "key": key,
+                                "status": "cached",
+                                "computed": 0,
+                            }));
+                            hits.insert(entry.check.clone());
                         } else if lookup.status == cached_verdict::Status::Miss {
                             event(cached_verdict::last_pass::miss(slot));
                         } else {

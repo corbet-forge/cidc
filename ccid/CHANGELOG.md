@@ -6,6 +6,8 @@
 - Without `MemAvailable` in `/proc/meminfo`, admission counts `MemFree`+`Buffers`+`Cached` and says so.
 - A checkout whose `.moon/cache` links into another state directory runs cached again: the link is replaced (cidb).
 - The questions asked before a cached run (versions, paths, the moon probe) have no limit of their own; one that writes nothing and uses no processor for 15 minutes is ended (cidb).
+- A run with skipped tests is still no verdict, but the same tree on the same class of runner is no longer tested a second
+  time: the pass is kept as "passed, with skips", printed with its skip list, and read by no release, tag, plan or gate.
 
 ## 0.1.7 — 2026-12-27
 
@@ -18,7 +20,6 @@
 - A command in which nothing moves for 15 minutes (no output, processor time or file traffic, and no wait of its own) is ended as stuck, with the processes and its last line; so is the dependency fetch before a job, which no longer ends after 600 s. When checks run three times their usual time and ten minutes more, `ccid cached` says so (`check-overdue`) once, and ends nothing. The fixed stage limits of the Tor jobs are gone as well. Linux only. Not ended any more: a loop that burns processor time, and a hang of `nix` itself.
 - ccid sets no time limit of its own. Without `CI_TIMEOUT`, checks, jobs, lock and slot waits and the toolchain and state locks are not bounded by time (the default was 2700 s), and a release run no longer raises it to 7200 s. A `CI_TIMEOUT` that is set keeps its meaning. What ccid does end is what stands still: see `docs/execution.md`, "Stuck".
 - No thread limit of ccid's own: a `[runtime]` with a `[toolchain]` no longer sets `CI_JOBS` and the test threads to 2 when the caller names none, and where `cpu.max` cannot be read the jobs are no longer four. They are the CPUs the job may run on (affinity and control group quotas) unless a number is named.
-
 
 ## 0.1.6 — 2026-12-27
 

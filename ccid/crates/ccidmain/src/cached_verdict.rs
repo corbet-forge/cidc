@@ -2554,6 +2554,94 @@ pub fn lookup_chain(
     (first, None)
 }
 
+/// Below the store: the passes in which a test was skipped. Nothing that asks for a verdict reads them; they answer only
+/// a run of the very same tree on the same class of runner ([`lookup_with_skips`]).
+const WITH_SKIPS_DIR: &str = "with-skips";
+
+/// The label the job runs on, told by `ccid job-run` to every job but a release's.
+pub(crate) const RUNS_ON_ENV: &str = "CCID_RUNS_ON";
+
+/// "Passed, with skips": a pass that did not test everything. A skip can come from something that was missing for a
+/// moment, so this pass never stands for another tree, another class of runner, or a release.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WithSkips {
+    /// The whole tree of the commit, also where the key was narrowed to a part of it.
+    full_tree: String,
+    runner_class: String,
+    skipped: Vec<String>,
+    record: Record,
+}
+
+fn runner_class(environment: &Environment) -> Option<String> {
+    value(environment, "CI")?;
+    let label = value(environment, RUNS_ON_ENV).filter(|label| !label.is_empty())?;
+    Some(format!(
+        "{label} {} {}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ))
+}
+
+fn with_skips_path(directory: &Path, key: &str, full_tree: &str, class: &str) -> PathBuf {
+    let name = Sha256::digest(format!("{key}\0{full_tree}\0{class}").as_bytes());
+    directory
+        .join(WITH_SKIPS_DIR)
+        .join(format!("{name:x}.json"))
+}
+
+fn keep_with_skips(directory: &Path, kept: &WithSkips) -> Result<()> {
+    ensure_store(directory)?;
+    let folder = directory.join(WITH_SKIPS_DIR);
+    ensure_store(&folder)?;
+    let mut file = tempfile::NamedTempFile::new_in(&folder)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if fs::metadata(&folder).is_ok_and(|meta| meta.mode() & 0o020 != 0) {
+            file.as_file()
+                .set_permissions(fs::Permissions::from_mode(0o660))?;
+        }
+    }
+    serde_json::to_writer(&mut file, kept)?;
+    file.flush()?;
+    file.persist(with_skips_path(
+        directory,
+        &kept.record.key,
+        &kept.full_tree,
+        &kept.runner_class,
+    ))
+    .map_err(|error| failure(format!("Cannot keep a pass with skips: {error}")))?;
+    Ok(())
+}
+
+/// The tests a kept pass of this very tree, key and runner class skipped; `None` when there is none to answer with.
+pub fn lookup_with_skips(prepared: &Prepared, environment: &Environment) -> Option<Vec<String>> {
+    let class = runner_class(environment)?;
+    let directory = prepared.store.as_ref()?;
+    let path = with_skips_path(directory, &prepared.key, &prepared.full_tree, &class);
+    if !fs::symlink_metadata(&path).ok()?.file_type().is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    File::open(&path)
+        .ok()?
+        .take(MAX_RECORD_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let kept: WithSkips = serde_json::from_slice(&bytes).ok()?;
+    let record = &kept.record;
+    record.validate(&prepared.key).ok()?;
+    let answers = kept.full_tree == prepared.full_tree
+        && kept.runner_class == class
+        && !kept.skipped.is_empty()
+        && record.components == prepared.components
+        && record.result == ResultWord::Success
+        && record.producer.kind == ProducerKind::Ci
+        && channel_accepts(&record.tool, environment).is_ok();
+    answers.then_some(kept.skipped)
+}
+
 /// Record a successful run of every prepared check that actually went through the result cache.
 /// `bypassed` names checks that ran uncached for a semantic reason; their result is not reused.
 /// The record is written only when the checkout still holds the inputs the key was built from:
@@ -2663,13 +2751,7 @@ pub fn record_success(
             }));
             continue;
         }
-        // A run in which a test was skipped did not test everything: it is never kept.
-        if let Some((reason, skipped)) = crate::skips::refusal(&entry.root, &entry.check) {
-            event(
-                json!({"event":"verdict-skipped","check":entry.check,"reason":reason,"skipped":skipped}),
-            );
-            continue;
-        }
+        let skips = crate::skips::refusal(&entry.root, &entry.check);
         let record = Record {
             schema: SCHEMA,
             key: entry.key.clone(),
@@ -2689,6 +2771,37 @@ pub fn record_success(
                 of,
             }),
         };
+        // A run in which a test was skipped did not test everything: it is no verdict. Where the run says which tests,
+        // it is kept for a run of this same tree alone; a check with declared outputs is run again.
+        if let Some((reason, skipped)) = skips {
+            event(
+                json!({"event":"verdict-skipped","check":entry.check,"reason":reason,"skipped":skipped}),
+            );
+            let class = runner_class(environment).filter(|_| {
+                producer.kind == ProducerKind::Ci && !skipped.is_empty() && entry.outputs.is_empty()
+            });
+            if let Some(runner_class) = class {
+                let kept = WithSkips {
+                    full_tree: entry.full_tree.clone(),
+                    runner_class,
+                    skipped,
+                    record,
+                };
+                match keep_with_skips(directory, &kept) {
+                    Ok(()) => event(json!({
+                        "event": "verdict-kept-with-skips",
+                        "check": entry.check,
+                        "key": entry.key,
+                        "tree": kept.full_tree,
+                        "runner_class": kept.runner_class,
+                    })),
+                    Err(error) => event(
+                        json!({"event":"verdict-store-error","check":entry.check,"reason":error.to_string()}),
+                    ),
+                }
+            }
+            continue;
+        }
         match publish_record(directory, &record, entry, producer) {
             Ok(()) => {
                 recorded.insert(entry.check.clone());
@@ -2713,7 +2826,6 @@ pub fn record_success(
             })),
         }
     }
-    let _ = environment;
     Ok(recorded)
 }
 

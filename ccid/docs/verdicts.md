@@ -486,6 +486,14 @@ learns of a skip in two ways:
   a run that is recorded, libtest and cargo-nextest are told to show what passing tests print
   (`RUST_TEST_NOCAPTURE`, `NEXTEST_SUCCESS_OUTPUT`), or the line would be lost.
 
+**Passed, with skips.** In CI, such a run is kept apart from the verdicts, where the run says which tests it skipped and the
+check declares no outputs. It answers one thing only: `ccid cached` of the very same tree (the whole tree of the commit),
+the same key, on the same class of runner (the job's `runs_on` label, system and processor), for example on the default
+branch for the tree the queue has just tested. The skipped tests are printed again (`verdict-hit-with-skips`) and reach a
+caller's `CCID_SKIPS` file as after the run. It is no verdict: a plan, `--require-hit` and a land gate do not see it; a
+release job and a tag neither keep nor read it (`job-run` does not tell them `CCID_RUNS_ON`); any other tree runs the
+check anew.
+
 A caller that keeps its own record of passes (a gate that runs the jobs itself) sets `CCID_SKIPS` to a file of its own.
 Its run is watched like a recorded one, the checks still get ccid's file, and every line that says a test was skipped is
 added to the caller's, however the check was answered; a check that cannot say is added as such. The caller's path has
