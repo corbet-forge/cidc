@@ -30,7 +30,7 @@
 //!   file description, hence the shared lock, until it exits. A crash or kill
 //!   closes the descriptor and the kernel drops the lock.
 
-use crate::{failure, sha256_file, Environment, Result};
+use crate::{download, failure, sha256_file, Environment, Result};
 use clap::Subcommand;
 use rustix::io::{fcntl_setfd, FdFlags};
 use std::{
@@ -703,33 +703,76 @@ fn runner_reports(directory: &Path, version: &str) -> bool {
         })
 }
 
-fn fetch(url: &str, output: &Path, environment: &Environment) -> Result<()> {
-    let status = command(
-        "curl",
-        &[
-            "-A",
-            "ci-dependency-fetch/1.0",
-            "--fail",
-            "--location",
-            "--retry",
-            "3",
-            "--output",
-            &output.to_string_lossy(),
-            url,
-        ],
-        environment,
-    )?
-    .status()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(failure(format!("download of {url} failed ({status})")))
+fn fetch(url: &str, output: &Path, resume: bool, environment: &Environment) -> Result<()> {
+    download::fetch(&download::Get {
+        url,
+        output,
+        resume,
+        args: &["-A", "ci-dependency-fetch/1.0"],
+        environment: Some(environment),
+    })
+    .map_err(failure)
+}
+
+/// The verified release archive in the runner's tool store, fetched when no job has left it there. It lives in
+/// `<store>/wasm-bindgen/<version>-<sha256>/`, appears there by rename once its checksum matched, and is hashed again by
+/// every job that reads it. One job at a time per version.
+fn stored_archive(
+    version: &str,
+    url: &str,
+    archive_name: &str,
+    environment: &Environment,
+) -> Result<PathBuf> {
+    let store = download::tool_store(|name| environment.get(OsStr::new(name)).cloned())
+        .join("wasm-bindgen");
+    fs::create_dir_all(&store)?;
+    let lock = fs::File::create(store.join(format!("{version}.lock")))?;
+    lock.lock()?;
+    let prefix = format!("{version}-");
+    for entry in fs::read_dir(&store)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(sha256) = name.to_str().and_then(|name| name.strip_prefix(&prefix)) else {
+            continue;
+        };
+        let archive = entry.path().join(archive_name);
+        if sha256_file(&archive).is_ok_and(|actual| actual == sha256) {
+            return Ok(archive);
+        }
     }
+    let sum = store.join(format!("{version}.sha256sum"));
+    fetch(&format!("{url}.sha256sum"), &sum, false, environment)?;
+    let expected = fs::read_to_string(&sum)?
+        .split_whitespace()
+        .next()
+        .filter(|sum| sum.len() == 64 && sum.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase)
+        .ok_or_else(|| failure(format!("{archive_name}.sha256sum holds no sha256")))?;
+    // Only this name is ever continued, and nothing reads it: a part left by a job that died is checked like any other.
+    let part = store.join(format!("{version}.part"));
+    let left_over = part.exists();
+    let mut actual = fetch(url, &part, true, environment).and_then(|()| sha256_file(&part))?;
+    if actual != expected && left_over {
+        fs::remove_file(&part)?;
+        actual = fetch(url, &part, false, environment).and_then(|()| sha256_file(&part))?;
+    }
+    if actual != expected {
+        fs::remove_file(&part)?;
+        return Err(failure(format!(
+            "sha256 mismatch for {archive_name}: expected {expected}, got {actual}"
+        )));
+    }
+    let directory = store.join(format!("{version}-{expected}"));
+    fs::create_dir_all(&directory)?;
+    let archive = directory.join(archive_name);
+    fs::rename(&part, &archive)?;
+    Ok(archive)
 }
 
 /// Fetch, verify and unpack the wasm-bindgen test runner pinned by the
 /// repository's `Cargo.lock` into `<into>/<version>`; an existing directory
-/// that reports the right version is reused without network.
+/// that reports the right version is reused, and so is a verified archive in
+/// the runner's tool store: neither needs the network.
 pub fn wasm_bindgen(repo: &Path, into: &Path, environment: &Environment) -> Result<PathBuf> {
     let version = wasm_bindgen_version(repo)?;
     if std::env::consts::ARCH != "x86_64" {
@@ -771,25 +814,9 @@ fn unpack(
     target: &Path,
     environment: &Environment,
 ) -> Result<()> {
-    let downloads = work.join("download");
+    let archive = stored_archive(version, url, archive_name, environment)?;
     let output = work.join("out");
-    fs::create_dir(&downloads)?;
     fs::create_dir(&output)?;
-    let archive = downloads.join(archive_name);
-    let sum = downloads.join(format!("{archive_name}.sha256sum"));
-    fetch(url, &archive, environment)?;
-    fetch(&format!("{url}.sha256sum"), &sum, environment)?;
-    let expected = fs::read_to_string(&sum)?
-        .split_whitespace()
-        .next()
-        .map(str::to_owned)
-        .ok_or_else(|| failure("empty .sha256sum"))?;
-    let actual = sha256_file(&archive)?;
-    if expected != actual {
-        return Err(failure(format!(
-            "sha256 mismatch for {archive_name}: expected {expected}, got {actual}"
-        )));
-    }
     let status = command(
         "tar",
         &[

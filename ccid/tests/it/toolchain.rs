@@ -559,6 +559,8 @@ mod wasm {
 
     fn run(s: &Served) -> std::process::Output {
         s.f.ccid()
+            .env("CCID_TOOL_ROOT", s.f.root.join("tools"))
+            .env("CCID_RETRY_PAUSE", "0")
             .env(
                 "WASM_BINDGEN_DOWNLOAD_BASE",
                 format!("file://{}", s.serve.parent().unwrap().display()),
@@ -602,6 +604,49 @@ mod wasm {
             String::from_utf8_lossy(&again.stderr)
         );
         assert_eq!(again.stdout, out.stdout);
+    }
+
+    #[test]
+    fn the_next_job_takes_the_archive_from_the_tool_store() {
+        if std::env::consts::ARCH != "x86_64" {
+            return;
+        }
+        let mut s = serve("wasm-store", true);
+        // What a job that died left behind is never used.
+        let store = s.f.root.join("tools/ccid-declared-tools/wasm-bindgen");
+        fs::create_dir_all(&store).unwrap();
+        fs::write(store.join(format!("{VERSION}.part")), "half").unwrap();
+        let first = run(&s);
+        assert!(
+            first.status.success(),
+            "{}",
+            String::from_utf8_lossy(&first.stderr)
+        );
+        assert!(!store.join(format!("{VERSION}.part")).exists());
+        // Nothing to fetch from any more, and a `$RUNNER_TEMP` of its own.
+        let served = s.f.root.join("served-gone");
+        fs::rename(&s.serve, &served).unwrap();
+        s.into = s.f.root.join("into-next");
+        let next = run(&s);
+        assert!(
+            next.status.success(),
+            "{}",
+            String::from_utf8_lossy(&next.stderr)
+        );
+        // A stored archive that no longer matches its name is not used.
+        let kept = fs::read_dir(&store)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.is_dir())
+            .unwrap();
+        for entry in fs::read_dir(kept).unwrap() {
+            fs::write(entry.unwrap().path(), "changed").unwrap();
+        }
+        s.into = s.f.root.join("into-changed");
+        assert_eq!(run(&s).status.code(), Some(1));
+        assert!(!s.into.join(VERSION).exists());
+        fs::rename(&served, &s.serve).unwrap();
+        assert!(run(&s).status.success());
     }
 
     #[test]
