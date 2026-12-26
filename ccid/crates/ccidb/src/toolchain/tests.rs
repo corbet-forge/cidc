@@ -45,6 +45,21 @@ fn target_pairs_split_at_the_first_colon() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_lock_of_another_user_says_which_setting_gives_the_folder() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("install.lock.gate");
+    fs::write(&path, "").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    // Root opens it all the same: then there is nothing to say.
+    if let Err(error) = open_lock(&path) {
+        let error = error.to_string();
+        assert!(error.contains("CI_CACHE_ROOT"), "{error}");
+    }
+}
+
 #[test]
 fn a_lock_that_cannot_be_opened_is_named() {
     let dir = tempfile::tempdir().unwrap();

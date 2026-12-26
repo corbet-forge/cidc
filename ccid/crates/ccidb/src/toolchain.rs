@@ -358,7 +358,17 @@ fn open_lock(path: &Path) -> Result<File> {
         .truncate(false)
         .write(true)
         .open(path)
-        .map_err(|error| failure(format!("cannot open the lock {}: {error}", path.display())))
+        .map_err(|error| {
+            let whose = if error.kind() == std::io::ErrorKind::PermissionDenied {
+                ". This user may not write there: give CI_CACHE_ROOT (the cache root; without it CARGO_HOME) or CI_TOOLCHAIN_ROOT a folder of its own"
+            } else {
+                ""
+            };
+            failure(format!(
+                "cannot open the lock {}: {error}{whose}",
+                path.display()
+            ))
+        })
 }
 
 /// The main toolchain lock, held shared. Dropping it releases the lock.

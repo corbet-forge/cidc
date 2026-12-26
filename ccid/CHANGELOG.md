@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A toolchain lock that this user may not write says which setting gives ccid another folder (`CI_CACHE_ROOT`, `CARGO_HOME`, `CI_TOOLCHAIN_ROOT`).
 - ccid lives in the repository cidc, in the directory `ccid/`, with its history; `moved-commits.tsv` names the new id of every old commit. The release channel is `ccid/channel.json` there. A release has the tag `ccid-v<version>`; the package in the registry keeps its place.
 - A check waits for admission and memory for at most half of the time it has left, and a job whose time is over after such a wait says `job time over while waiting for memory` instead of failing like a check.
 - Waiting is told apart from work. Every wait ccid knows (the heavy-eval lock, `cida` admission, pressure gates, the state, toolchain, target and store locks, source slots) is measured by cause and said when it starts and ends. It no longer counts against the check's `CI_TIMEOUT`; what bounded a wait still does. A wait for the heavy-eval lock, which ccid gives no bound of its own, does not count however long it was. With the result cache that is not so: the executor's clock of a task is twice `CI_TIMEOUT` and runs while the task waits, so a nix check's wait is still cut there. A check's receipt has a `check-time` event, a verdict record has `time` (total, waiting by cause, CPU seconds; never keyed; an earlier ccid does not read such a record and runs the check again), and a job ends with one line of work and waiting. See `docs/execution.md`, "Waiting".
