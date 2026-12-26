@@ -34,6 +34,12 @@ expect() { # expect PATH WORD...: the plan for PATH contains each WORD (a leadin
   done
 }
 
+# a base whose tree cannot be read: no list of changes, so no "nothing to check"
+repo=$tmp/broken; git init -q "$repo"; echo base > "$repo/a"; git -C "$repo" add -A; git -C "$repo" commit -q -m base; echo changed >> "$repo/a"
+tree=$(git -C "$repo" rev-parse 'HEAD^{tree}'); rm -f -- "$repo/.git/objects/${tree:0:2}/${tree:2}"
+rc=0; out=$(bash "$tool" --repo "$repo" --plan-config "$example" --plan --map none --base HEAD 2>&1) || rc=$?
+if [ "$rc" != 2 ] || grep -q 'nothing to check' <<< "$out"; then echo "FAIL: an unreadable change list ended $rc: $out"; fail=1; fi
+
 # --- the neutral example config: host-a / host-b / plane-a, one stop rule -------------------------------
 expect hosts/host-a/disks.nix host-eval-host-a '!host-eval-host-b' 'render   : yes' system-plane-plane-a
 expect hosts/plane-only/x.nix system-plane-plane-a '!host-eval-host-a' '!host-eval-host-b' 'render   : yes'

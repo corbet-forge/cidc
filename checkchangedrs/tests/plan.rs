@@ -929,3 +929,31 @@ fn empty_and_null_parity() {
     assert_parity("null-fields", &repo2.dir, &args, &[]);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_change_list_git_cannot_give_is_an_error_not_nothing_to_check() {
+    if !tools_present() {
+        return;
+    }
+    let repo = Repo::new("unreadable-base");
+    repo.commit_base("a");
+    repo.change("a");
+    let tree = Command::new("git")
+        .current_dir(&repo.dir)
+        .args(["rev-parse", "HEAD^{tree}"])
+        .output()
+        .unwrap();
+    let tree = String::from_utf8(tree.stdout).unwrap();
+    let (dir, rest) = tree.trim().split_at(2);
+    fs::remove_file(repo.dir.join(".git/objects").join(dir).join(rest)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_checkchangedrs"))
+        .args(["--plan", "--map", "none", "--base", "HEAD", "--repo"])
+        .arg(&repo.dir)
+        .arg("--plan-config")
+        .arg(example_cfg())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(!said.contains("nothing to check"), "{said}");
+}

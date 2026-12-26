@@ -316,7 +316,9 @@ trap cleanup EXIT
 red=
 
 # --- the change: committed since base, modified, staged and untracked ------------------------------------------------------------
-changed=$( { git diff --name-only "$base"; git ls-files --others --exclude-standard; } | awk 'NF && !s[$0]++')
+# a list git could not give is not an empty one: "nothing to check" would pass the change
+changed=$( { git diff --name-only "$base" && git ls-files --others --exclude-standard; } | awk 'NF && !s[$0]++') \
+  || { echo "check-changed: git could not list the changed paths" >&2; exit 2; }
 [ "$json" = 0 ] || [ "$plan" = 1 ] || { echo "check-changed: --json needs --plan" >&2; exit 2; }
 if [ -z "$changed" ]; then
   if [ "$json" = 1 ]; then

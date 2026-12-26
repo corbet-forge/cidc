@@ -219,14 +219,19 @@ fn run(args: Args) -> i32 {
     let mut changed: Vec<String> = Vec::new();
     {
         let mut seen = HashSet::new();
-        let diff = git_str(&root, &["diff", "--name-only", &base_sha]).unwrap_or_default();
+        // A list git could not give is not an empty one: "nothing to check" would pass the change.
+        let (Some(diff), Some(untracked)) = (
+            git_str(&root, &["diff", "--name-only", &base_sha]),
+            git_str(&root, &["ls-files", "--others", "--exclude-standard"]),
+        ) else {
+            eprintln!("check-changed: git could not list the changed paths");
+            return 2;
+        };
         for l in diff.lines() {
             if !l.is_empty() && seen.insert(l.to_string()) {
                 changed.push(l.to_string());
             }
         }
-        let untracked =
-            git_str(&root, &["ls-files", "--others", "--exclude-standard"]).unwrap_or_default();
         for l in untracked.lines() {
             if !l.is_empty() && seen.insert(l.to_string()) {
                 changed.push(l.to_string());
