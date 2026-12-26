@@ -9,7 +9,7 @@
 //! Environment contract (all fail closed when absent or malformed):
 //! - `CI_COMMIT_SHA`: exact staged main commit (40 lowercase hex).
 //! - `CI_PIPELINE_NUMBER`: scheduler pipeline number (evidence namespacing).
-//! - `CI_TIMEOUT`: total seconds for the enclosing deadline (default 2700, as budget).
+//! - `CI_TIMEOUT`: total seconds for the enclosing deadline (no default, as budget).
 //! - `CI_JOBS`: build/test parallelism (default 2, forwarded to drivers).
 //! - `CARGO_HOME`: absolute persistent cache root (evidence + tool caches).
 //! - `HOME`: cache-owned tool location (`$HOME/.cache/ctrn-tools`).
@@ -170,7 +170,7 @@ fn global_deadline(env: &Environment) -> Result<Instant> {
         .get(&OsString::from("CI_TIMEOUT"))
         .and_then(|value| value.to_str())
     {
-        None | Some("") => 2700,
+        None | Some("") => ccidz::NO_LIMIT,
         Some(raw) => raw
             .trim()
             .parse()

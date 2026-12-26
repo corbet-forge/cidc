@@ -161,7 +161,7 @@ impl Fixture {
             .env("GITHUB_API_URL", format!("{}/api/v1", self.forge.url))
             .env("CI_CACHE_ROOT", self.state.path().join("targets"))
             .env("CARGO_TARGET_DIR", self.state.path().join("targets"))
-            .env("CI_TIMEOUT", "60")
+            .env_remove("CI_TIMEOUT")
             .env_remove("CCID_RESULT_CACHE")
             .env_remove("CCID_CACHE_CHILD")
             .env_remove("CCID_TARGET_LOCK_HELD")

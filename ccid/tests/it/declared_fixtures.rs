@@ -197,7 +197,7 @@ mod fixture_run {
             .arg("fixture-run")
             .args(args)
             .current_dir(root)
-            .env("CI_TIMEOUT", "60");
+            .env_remove("CI_TIMEOUT");
         command
     }
 
@@ -572,7 +572,7 @@ mod fixture_run {
             )
             .env("CI_CACHE_ROOT", root.join("targets"))
             .env("CARGO_TARGET_DIR", root.join("targets"))
-            .env("CI_TIMEOUT", "60")
+            .env_remove("CI_TIMEOUT")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -634,7 +634,7 @@ mod fixture_run {
             )
             .env("CI_CACHE_ROOT", root.join("targets"))
             .env("CARGO_TARGET_DIR", root.join("targets"))
-            .env("CI_TIMEOUT", "60")
+            .env_remove("CI_TIMEOUT")
             .stdout(events.try_clone().unwrap())
             .stderr(events)
             .spawn()

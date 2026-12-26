@@ -655,8 +655,18 @@ fn run_selection(
             environment: bounded.into_iter().collect::<cmnp::Environment>(),
         };
         let (started, before) = (Instant::now(), ccidl::wait::ledger());
+        // A check that loops burns processor time and is never ended: say when it runs far past what it usually takes.
+        let usual: Option<u64> = names
+            .iter()
+            .map(|name| {
+                let slot = prepared.iter().find(|entry| entry.check == *name)?;
+                cached_verdict::last_pass::usual(slot)
+            })
+            .sum();
+        let notice = usual.map(|usual| overdue_notice(names.join(", "), usual));
         let outcome =
             cmnp::executor::execute(&request).and_then(|()| run_doubtful_replays(&request));
+        drop(notice);
         enter_run_waits(&root, &names, asked);
         late = overrun(work, started, &before);
         outcome
@@ -692,6 +702,35 @@ fn run_selection(
     outcome
 }
 
+/// How long a selection may work before it is told of: three times what it usually takes, and ten minutes more than it.
+fn overdue_after(usual: u64) -> Duration {
+    Duration::from_secs(usual.saturating_mul(3).max(usual.saturating_add(600)))
+}
+
+/// Say, while the returned guard lives, when `checks` run far past their `usual` seconds, and again each time that has
+/// doubled. Nothing is ended.
+fn overdue_notice(checks: String, usual: u64) -> std::sync::mpsc::Sender<()> {
+    let (guard, over) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        let mut next = overdue_after(usual);
+        while over.recv_timeout(next.saturating_sub(started.elapsed()))
+            == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        {
+            let running = started.elapsed().as_secs();
+            eprintln!("ccid: {checks} has run {running} s, waits included; it usually works {usual} s. Nothing ends it: see whether it loops.");
+            event(json!({
+                "event": "check-overdue",
+                "checks": checks,
+                "running_seconds": running,
+                "usual_seconds": usual,
+            }));
+            next = next.saturating_mul(2);
+        }
+    });
+    guard
+}
+
 /// The executor has one clock for a task, and it runs while the task waits: it gets twice the time limit. The
 /// work keeps the limit itself, which the task's ccid reads from this variable, and [`overrun`] holds the whole
 /// selection to it. The variable is no check input: no `CCID_` name is keyed.
@@ -701,7 +740,7 @@ const WORK_TIMEOUT: &str = "CCID_WORK_TIMEOUT";
 fn waiting_room(environment: &mut Environment) -> u64 {
     let work: u64 = value(environment, "CI_TIMEOUT")
         .and_then(|seconds| seconds.parse().ok())
-        .unwrap_or(2700);
+        .unwrap_or(ccidz::NO_LIMIT);
     set(environment, WORK_TIMEOUT, work.to_string());
     set(
         environment,
@@ -1334,7 +1373,7 @@ fn measure_whole_tree(
         traced.remove(std::ffi::OsStr::new(name));
     }
     // Not below the executor: the limit is the whole one.
-    let limit = value(&traced, "CI_TIMEOUT").unwrap_or_else(|| "2700".to_owned());
+    let limit = value(&traced, "CI_TIMEOUT").unwrap_or_else(|| ccidz::NO_LIMIT.to_string());
     set(&mut traced, WORK_TIMEOUT, limit);
     let receipt = root
         .join(".ccid/results")
@@ -1571,5 +1610,17 @@ mod epoch_tests {
         let label = verdict_epoch_label();
         assert!(label.ends_with(&VERDICT_EPOCH.to_string()), "{label}");
         assert!(!label.contains(SOURCE_REVISION), "{label}");
+    }
+}
+
+#[cfg(test)]
+mod overdue_tests {
+    use super::*;
+
+    #[test]
+    fn a_selection_is_told_of_at_three_times_its_usual_work_and_ten_minutes_over() {
+        assert_eq!(overdue_after(10), Duration::from_secs(610));
+        assert_eq!(overdue_after(300), Duration::from_secs(900));
+        assert_eq!(overdue_after(1000), Duration::from_secs(3000));
     }
 }

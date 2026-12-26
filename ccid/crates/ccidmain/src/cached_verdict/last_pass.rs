@@ -39,6 +39,9 @@ struct Pass {
     epoch: u32,
     declared: Declared,
     ccid: String,
+    /// The seconds the check worked in that run, its waits left out.
+    #[serde(default)]
+    work_seconds: u64,
 }
 
 impl Pass {
@@ -54,6 +57,7 @@ impl Pass {
             epoch: components.epoch,
             declared: prepared.declared.clone(),
             ccid,
+            work_seconds: 0,
         }
     }
 }
@@ -76,10 +80,24 @@ pub(super) fn remember(directory: &Path, record: &Record, prepared: &Prepared) -
                 .set_permissions(fs::Permissions::from_mode(0o660))?;
         }
     }
-    serde_json::to_writer(&mut file, &Pass::of(prepared, record.tool.sha256.clone()))?;
+    let mut pass = Pass::of(prepared, record.tool.sha256.clone());
+    pass.work_seconds = record
+        .time
+        .as_ref()
+        .map_or(record.duration_seconds, |time| {
+            time.total_seconds.saturating_sub(time.waiting_seconds)
+        });
+    serde_json::to_writer(&mut file, &pass)?;
     file.persist(path(directory, prepared))
         .map_err(|error| failure(format!("Cannot keep the last pass: {error}")))?;
     Ok(())
+}
+
+/// What the check worked at its last stored pass, where that says something.
+pub(crate) fn usual(prepared: &Prepared) -> Option<u64> {
+    let bytes = fs::read(path(prepared.store.as_deref()?, prepared)).ok()?;
+    let seconds = serde_json::from_slice::<Pass>(&bytes).ok()?.work_seconds;
+    (seconds > 0).then_some(seconds)
 }
 
 /// The names of the entries that are not equal in both maps.

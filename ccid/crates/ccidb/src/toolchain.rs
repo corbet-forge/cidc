@@ -50,7 +50,7 @@ pub use wasm_test::{wasm_test, Place};
 
 const MAX_ROUNDS: u32 = 3;
 const POLL: Duration = Duration::from_millis(100);
-const DEFAULT_TIMEOUT_SECONDS: u64 = 2700;
+const DEFAULT_TIMEOUT_SECONDS: u64 = ccidz::NO_LIMIT;
 
 /// What a job needs besides stable with rustfmt and clippy.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -70,7 +70,7 @@ impl World {
             .env("CI_REPOSITORY_URL", "https://example.invalid/checks/once")
             .env("CI_CACHE_ROOT", self.base.join("targets"))
             .env("CARGO_TARGET_DIR", self.base.join("targets"))
-            .env("CI_TIMEOUT", "60")
+            .env_remove("CI_TIMEOUT")
             .env("CI_JOBS", "1")
             .output()
             .unwrap();

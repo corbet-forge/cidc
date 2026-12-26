@@ -17,4 +17,4 @@ pub mod heavy_lock;
 pub mod memory_gate;
 
 use budget::positive;
-pub use budget::{budget, Budget};
+pub use budget::{budget, Budget, NO_LIMIT};

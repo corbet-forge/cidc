@@ -261,10 +261,10 @@ mod unix {
     }
 
     #[test]
-    fn ci_timeout_is_whole_seconds_with_the_scripts_default() {
+    fn ci_timeout_is_whole_seconds_and_unset_is_no_limit() {
         assert_eq!(
             timeout(&environment(&[])).unwrap(),
-            Duration::from_secs(2700)
+            Duration::from_secs(ccidz::NO_LIMIT)
         );
         assert_eq!(
             timeout(&environment(&[("CI_TIMEOUT", "7")])).unwrap(),

@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 ccidl = { path = "../ccidl" }
 ccidv = { path = "../ccidv" }
+ccidz = { path = "../ccidz" }
 clap = { version = "4.5", features = ["derive", "env"] }
 regex = "1"
 serde = { version = "1", features = ["derive"] }

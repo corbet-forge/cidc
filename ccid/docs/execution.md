@@ -3,20 +3,25 @@
 ## Worker allocation
 
 `CI_JOBS` is the operator's numeric CPU allocation. Without it, ccid preserves
-the worker's `CARGO_BUILD_JOBS`, then reads its affinity/cgroup CPU quota;
-without a readable quota it uses at most four
-CPUs. `CI_TEST_THREADS` defaults to that allocation. `CI_NIX_JOBS` defaults to
-one concurrent derivation using the allocated cores, and can divide the budget
-among more derivations. These variables do not change container or host limits.
+the worker's `CARGO_BUILD_JOBS`, then takes the CPUs it may run on (affinity and
+the quotas of its control groups), limited by the quota in
+`/sys/fs/cgroup/cpu.max`. A quota of `max` there, or a file that cannot be read,
+is no limit: ccid has no number of its own. `CI_TEST_THREADS` defaults to that
+allocation. `CI_NIX_JOBS` defaults to one concurrent derivation using the
+allocated cores, and can divide the budget
+among more derivations. These variables do not change container or host limits. In a job whose runtime has a
+`[toolchain]`, `CI_JOBS`, `CARGO_BUILD_JOBS` and `RUST_TEST_THREADS` are that allocation.
 
 An explicit `CI_MEMORY_MB` records the scheduler's memory allocation. An
 optional `CI_MEMORY_PER_JOB_MB` reduces parallel jobs to fit it. These are
 admission inputs, not a replacement for the worker's enclosing memory limit.
-`CI_TIMEOUT` is the total selected-check deadline in seconds, default 2700.
+`CI_TIMEOUT`, when set, is the total selected-check deadline in seconds; ccid sets none (see "No time limit, and
+"Stuck"").
 Waiting does not count against it (see "Waiting"). Expired commands receive TERM then KILL as a process group.
 
 `job-run` fetches a cargo workspace (a `Cargo.lock` at its root) with `cargo fetch --locked` before a job that
-declares checks. That fetch has a limit of its own, `CCID_FETCH_TIMEOUT` seconds (default 600); reaching it ends the
+declares checks. That fetch is ended when it stands still (see "Stuck"), or at `CCID_FETCH_TIMEOUT` seconds when
+somebody sets that; reaching it ends the
 job with `time limit, waiting for a lock that another build holds` (or `waiting for the network or for cargo`) and no
 check run. A fetch that fails otherwise is reported and left to the checks. The job does not go offline for it, so a
 check may still fetch (a floated dependency) and may still wait for the lock of a `CARGO_HOME` that jobs share.
@@ -341,3 +346,18 @@ workspace members only, so registry and git dependencies stay non-incremental an
 removes incremental state: a build cache is never deleted to free space (the former 2048 MiB cap, `CCID_INCREMENTAL_CAP_MB`,
 is gone). Pinned (schema 1) workflows carry the same `CARGO_INCREMENTAL: "1"` in their workflow environment. Debug
 information stays off (`CARGO_PROFILE_*_DEBUG` is the job's declaration).
+
+## No time limit, and "Stuck"
+
+ccid sets no time limit: not for a run, a job, a check, a nested check, a lock or a slot. `CI_TIMEOUT`, when somebody
+sets it, keeps its meaning. Where a release raises nothing and a run has no `CI_TIMEOUT`, it ends when its work does.
+
+What ccid ends on its own is a command that stands still: for 15 minutes nothing in its process tree wrote output, used
+a second of processor time, or read or wrote 64 KiB of files. A tree that waits does not stand still: one of ccid's own
+waits (admission, memory, a lock, a slot), or a process blocked on a file lock. The message says for how long nothing
+moved, which processes were there and the last line of output. Linux only: elsewhere nothing is ended.
+
+Not ended: a loop that burns processor time, and a command that keeps printing. When the checks of `ccid cached` run
+three times as long as they usually work (and at least ten minutes longer), the log says so and a `check-overdue` event
+is written, again each time that has doubled; the usual time is that of each check's last stored pass. A job that runs its own script is
+watched only inside the `ccid` commands the script starts; around it stands the runner's own job timeout.

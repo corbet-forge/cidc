@@ -6,6 +6,10 @@
 - `job-run` takes `CCID_FETCH_TOKEN_*` and `CCID_FETCH_KEY_*` out of its environment before it starts anything, and on Linux closes itself to other processes of its account while it holds them: a `[runtime]` setup step inherited them, and a job could read them from `/proc/<pid>/environ` while `job-run` stayed alive (`portable-paths` folded into the job).
 - A `[[tools]]` entry may name a `fetch_token`, a registry read token as in a job's `fetch_tokens`, to fetch a file from the job's own forge that is not readable anonymously. `ccid render` refuses it where a job does not run on `linux` or `[release]` is declared. An older ccid refuses the key. See `docs/job-runtime.md`.
 - `ccid render` takes the floor file of each coverage target the manifest measures (`.ci/coverage-floor.native.tsv`, and `.wasm.tsv` with `[coverage.wasm]`) as its own when `[coverage] gates` holds `floor`; a repository need not list it in `[surface] keep`.
+- A command in which nothing moves for 15 minutes (no output, processor time or file traffic, and no wait of its own) is ended as stuck, with the processes and its last line; so is the dependency fetch before a job, which no longer ends after 600 s. When checks run three times their usual time and ten minutes more, `ccid cached` says so (`check-overdue`) and ends nothing. Linux only. Not ended any more: a loop that burns processor time, and a hang of `nix` itself.
+- ccid sets no time limit of its own. Without `CI_TIMEOUT`, checks, jobs, lock and slot waits and the toolchain and state locks are not bounded by time (the default was 2700 s), and a release run no longer raises it to 7200 s. A `CI_TIMEOUT` that is set keeps its meaning. What ccid does end is what stands still: see `docs/execution.md`, "Stuck".
+- No thread limit of ccid's own: a `[runtime]` with a `[toolchain]` no longer sets `CI_JOBS` and the test threads to 2 when the caller names none, and where `cpu.max` cannot be read the jobs are no longer four. They are the CPUs the job may run on (affinity and control group quotas) unless a number is named.
+
 
 ## 0.1.6 — 2026-12-27
 

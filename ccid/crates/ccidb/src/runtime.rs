@@ -272,7 +272,6 @@ mod setup {
         time::{Duration, Instant},
     };
 
-    const DEFAULT_TIMEOUT_SECONDS: u64 = 2700;
     const POLL: Duration = Duration::from_millis(100);
 
     /// The job's runtime, set up: the variables to add to the job command and the locks it
@@ -476,7 +475,7 @@ mod setup {
 
     pub(crate) fn timeout(environment: &Environment) -> Result<Duration> {
         match get(environment, "CI_TIMEOUT") {
-            None => Ok(Duration::from_secs(DEFAULT_TIMEOUT_SECONDS)),
+            None => Ok(Duration::from_secs(ccidz::NO_LIMIT)),
             Some(value) => value
                 .to_str()
                 .and_then(|value| value.parse::<u64>().ok())
@@ -1228,12 +1227,13 @@ mod setup {
             variables.insert(name.into(), value.into());
         }
         if runtime.toolchain.is_some() {
-            let jobs = get(environment, "CI_JOBS")
-                .map(|jobs| jobs.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "2".into());
-            let test_threads = get(environment, "CI_TEST_THREADS")
-                .map(|threads| threads.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "2".into());
+            // The allocation of `docs/execution.md`, with no limit of our own. CI_TEST_THREADS is never set here: a
+            // check inside the job takes its test threads from CI_JOBS.
+            let allocation = ccidz::budget(environment)?;
+            let (jobs, test_threads) = (
+                allocation.jobs.to_string(),
+                allocation.test_threads.to_string(),
+            );
             for (name, value) in [
                 ("RUSTUP_INIT_SKIP_PATH_CHECK", "yes".to_owned()),
                 // A provisioned exact toolchain (recorded by the prep step) wins over stable:

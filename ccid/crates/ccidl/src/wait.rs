@@ -87,6 +87,7 @@ pub fn begin(cause: &'static str, what: impl Into<String>, holder: Option<&str>)
         }
         None => eprintln!("ccid: waiting for {what}"),
     }
+    stand(true);
     Waiting {
         cause,
         what,
@@ -96,10 +97,48 @@ pub fn begin(cause: &'static str, what: impl Into<String>, holder: Option<&str>)
 
 impl Drop for Waiting {
     fn drop(&mut self) {
+        stand(false);
         let waited = self.since.elapsed();
         add(self.cause, waited);
         eprintln!("ccid: waited {} s for {}", seconds(waited), self.what);
     }
+}
+
+/// The name a process carries (`/proc/<pid>/comm`) while it waits, so that whoever watches it from outside does not
+/// take its standing still for being stuck.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) const WAITING_NAME: &str = "ccid-waiting";
+
+static WAITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Count a wait that begins or ends, and show it in the process's name.
+fn stand(begins: bool) {
+    use std::sync::atomic::Ordering;
+    let waits = if begins {
+        WAITS.fetch_add(1, Ordering::SeqCst) + 1
+    } else {
+        WAITS.fetch_sub(1, Ordering::SeqCst).saturating_sub(1)
+    };
+    #[cfg(target_os = "linux")]
+    if waits == usize::from(begins) {
+        static OWN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let own = OWN.get_or_init(|| {
+            std::fs::read_to_string("/proc/self/comm")
+                .map(|name| name.trim_end().to_owned())
+                .unwrap_or_default()
+        });
+        // Best effort: a process that cannot rename itself is watched as if it did not wait.
+        let name = if begins { WAITING_NAME } else { own };
+        let _ = std::fs::write("/proc/self/comm", name);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = waits;
+}
+
+/// Whether this process is in a wait of its own.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn waiting_here() -> bool {
+    WAITS.load(std::sync::atomic::Ordering::SeqCst) > 0
 }
 
 struct Pending {
@@ -137,6 +176,7 @@ pub fn gate(cause: &'static str, what: impl Into<String>, mark: &Path) -> Gate {
             told: false,
         });
     });
+    stand(true);
     Gate(())
 }
 
@@ -337,6 +377,7 @@ fn gate_ended() -> Option<Duration> {
 
 impl Drop for Gate {
     fn drop(&mut self) {
+        stand(false);
         if let Some(pending) = GATE.with(|gate| gate.borrow_mut().take()) {
             // Nobody polled: the mark's time says when the wait ended, and without a mark it never did.
             let waited = std::fs::metadata(&pending.mark)

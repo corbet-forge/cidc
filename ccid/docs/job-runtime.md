@@ -143,7 +143,7 @@ After the source is staged and `render --check` passed, before the job command s
 2. **State lock.** `<state>/lock`, shared, for the whole job: jobs of the repository run together
    (see "Concurrent jobs of one repository"). The scripts' `flock 9` takes it exclusive, so a job of
    the same repository that still runs a script excludes them and waits for them; a job that does not
-   get it within `CI_TIMEOUT` seconds (default 2700) ends with exit 1.
+   get it within `CI_TIMEOUT` seconds, when that is set, ends with exit 1.
 3. **Tools.** `nix build --no-link --print-out-paths` of moon, proto and every `tools` entry at the
    nixpkgs revision and NAR hash of the rendered check-shell (`crates/ccidmain/src/render/check-shell.nix`; a test keeps
    the two pins equal). Each output's `bin` goes in front of `PATH`, the last one first. moon and
@@ -152,10 +152,9 @@ After the source is staged and `render --check` passed, before the job command s
 4. **Environment.** `PROTO_HOME=<toolchains>/proto`, `MOON_HOME=<state>/moon-home`,
    `PROTO_AUTO_CLEAN=false`, `PROTO_TELEMETRY=false`, `PROTO_YES=true`, and `PATH` =
    `<this ccid's directory>:<proto>/shims:<proto>/bin:<tools>:<PATH>`. With `[toolchain]` also
-   `RUSTUP_INIT_SKIP_PATH_CHECK=yes`, `RUSTUP_TOOLCHAIN=stable`, `CI_JOBS` (default 2),
-   `CARGO_BUILD_JOBS=$CI_JOBS`, `RUST_TEST_THREADS=${CI_TEST_THREADS:-2}` and
-   `CARGO_NET_GIT_FETCH_WITH_CLI=true`. `ccid check` derives the parallelism of what it runs from
-   `CI_JOBS` itself (see `execution.md`).
+   `RUSTUP_INIT_SKIP_PATH_CHECK=yes`, `RUSTUP_TOOLCHAIN=stable`, `CI_JOBS`,
+   `CARGO_BUILD_JOBS` and `RUST_TEST_THREADS` (the worker allocation of `execution.md`) and
+   `CARGO_NET_GIT_FETCH_WITH_CLI=true`.
 5. **Git aliases.** Every legacy owner prefix of the release channel's fleet data
    (`Fleet::insteadof_pairs`) becomes a `url.<canonical>.insteadOf` rule, appended as
    `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` after the `GIT_CONFIG_COUNT` entries the environment

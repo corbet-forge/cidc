@@ -72,6 +72,7 @@ pub mod copy;
 pub mod fleet;
 pub mod notices;
 pub mod runner;
+pub mod stuck;
 pub mod tee;
 #[doc(hidden)]
 pub mod testkit;

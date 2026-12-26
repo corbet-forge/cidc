@@ -43,17 +43,6 @@ const REPRODUCIBLE_BUILD: [(&str, &str); 5] = [
 const VERDICT: &str = "ccid/verdict";
 /// The branch a release is cut from.
 const BRANCH: &str = "main";
-/// The seconds a check of a release may run: a release builds everything on a cold cache and cross compiles, so
-/// two hours unless the job already allows more.
-const CHECK_DEADLINE: u64 = 7_200;
-
-fn check_deadline(current: Option<&str>) -> String {
-    current
-        .and_then(|value| value.parse::<u64>().ok())
-        .map_or(CHECK_DEADLINE, |value| value.max(CHECK_DEADLINE))
-        .to_string()
-}
-
 /// The last 20 non-empty lines of a failed check run's streamed output (stdout, then stderr),
 /// formatted for the failure message; empty when there is nothing to show. The run's output
 /// itself streamed to the job log as it was written (see [`crate::tee`]); this repeats its tail.
@@ -240,10 +229,6 @@ impl Job {
             command.arg("--check").arg(check);
         }
         command.envs(self.environment(dir));
-        command.env(
-            "CI_TIMEOUT",
-            check_deadline(std::env::var("CI_TIMEOUT").ok().as_deref()),
-        );
         if !credentials {
             for name in CREDENTIALS {
                 command.env_remove(name);
@@ -930,14 +915,6 @@ mod tests {
         held.retain(|name, _| !config.is_scratch(name));
         let sums = draft::sums_text(&held);
         assert!(sums.contains("a.bin") && !sums.contains("macos-tests"));
-    }
-
-    #[test]
-    fn a_release_check_gets_two_hours_or_what_the_job_allows() {
-        assert_eq!(check_deadline(None), "7200");
-        assert_eq!(check_deadline(Some("2700")), "7200");
-        assert_eq!(check_deadline(Some("10000")), "10000");
-        assert_eq!(check_deadline(Some("soon")), "7200");
     }
 
     #[test]

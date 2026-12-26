@@ -3,6 +3,10 @@ use crate::{failure, value, Environment, Result};
 use serde::Serialize;
 use std::{fs, thread};
 
+/// The time limit of what nobody gave one (`CI_TIMEOUT`): ccid sets none of its own. A number rather than an absent
+/// one because it goes on to what ccid starts; more than a century, so no clock reaches it.
+pub const NO_LIMIT: u64 = u32::MAX as u64;
+
 pub fn positive(v: &str, name: &str) -> Result<u64> {
     if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) || v.starts_with('0') {
         return Err(failure(format!("{name} must be a positive integer")));
@@ -11,7 +15,16 @@ pub fn positive(v: &str, name: &str) -> Result<u64> {
 }
 fn cpu_budget() -> u64 {
     let available = thread::available_parallelism().map_or(1, |n| n.get() as u64);
-    if let Ok(quota) = fs::read_to_string("/sys/fs/cgroup/cpu.max") {
+    cpus_allowed(
+        available,
+        fs::read_to_string("/sys/fs/cgroup/cpu.max").ok().as_deref(),
+    )
+}
+
+/// The jobs of a worker with `available` CPUs and this `cpu.max`: a quota limits them, and `max` or a file that cannot
+/// be read is no limit.
+fn cpus_allowed(available: u64, cpu_max: Option<&str>) -> u64 {
+    if let Some(quota) = cpu_max {
         let fields: Vec<_> = quota.split_whitespace().collect();
         if fields.first() == Some(&"max") {
             return available;
@@ -24,7 +37,7 @@ fn cpu_budget() -> u64 {
             }
         }
     }
-    available.clamp(1, 4)
+    available.max(1)
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -68,8 +81,28 @@ pub fn budget(environment: &Environment) -> Result<Budget> {
         nix_cores: jobs / nix_jobs,
         memory_mb: memory,
         timeout: positive(
-            &value(environment, "CI_TIMEOUT").unwrap_or_else(|| "2700".into()),
+            &value(environment, "CI_TIMEOUT").unwrap_or_else(|| NO_LIMIT.to_string()),
             "CI_TIMEOUT",
         )?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cpus_allowed;
+
+    #[test]
+    fn a_quota_limits_the_jobs_and_nothing_else_does() {
+        for (available, cpu_max, jobs) in [
+            (32, Some("300000 100000"), 3),
+            (2, Some("300000 100000"), 2),
+            (32, Some("50000 100000"), 1),
+            (32, Some("max 100000"), 32),
+            (32, Some("nonsense"), 32),
+            (32, None, 32),
+            (2, None, 2),
+        ] {
+            assert_eq!(cpus_allowed(available, cpu_max), jobs, "{cpu_max:?}");
+        }
+    }
 }

@@ -103,6 +103,8 @@ pub struct Runner {
     pub cleanup: Option<Duration>,
     /// What the commands write to standard output goes to standard error.
     stdout_to_stderr: bool,
+    /// How long nothing may move before a command is ended as stuck (`stuck`).
+    pub quiet: Duration,
 }
 
 /// Signals this soon after the first one belong to the same stop: a runner that kills a process group reaches a
@@ -283,12 +285,14 @@ type Watcher = thread::JoinHandle<(Vec<u8>, crate::tee::Tail)>;
 #[derive(Default)]
 struct LastLine {
     line: Vec<u8>,
+    bytes: u64,
     said: Option<(String, Instant)>,
 }
 
 #[cfg(unix)]
 impl LastLine {
     fn hear(&mut self, bytes: &[u8]) {
+        self.bytes += bytes.len() as u64;
         for byte in bytes {
             if *byte == b'\n' || *byte == b'\r' {
                 let text = String::from_utf8_lossy(&self.line).trim().to_owned();
@@ -411,6 +415,7 @@ impl Runner {
             notices: None,
             cleanup: None,
             stdout_to_stderr: false,
+            quiet: crate::stuck::QUIET,
         })
     }
     /// Time spent waiting does not count against this runner's deadline.
@@ -449,6 +454,7 @@ impl Runner {
             notices: self.notices.clone(),
             cleanup: self.cleanup,
             stdout_to_stderr: self.stdout_to_stderr,
+            quiet: self.quiet,
         }
     }
     /// Keep standard output to the caller: what the commands print there goes to standard error, as the events do.
@@ -631,10 +637,37 @@ impl Runner {
             .cleanup
             .map(|grace| Cleanup::start(self.deadline, grace));
         let mut deadline = self.deadline;
+        let mut watch = crate::stuck::Watch::new(self.quiet);
+        let mut heard = 0;
         let status = loop {
             // A gate that let the command start: the time before does not count.
             if let Some(waited) = crate::wait::poll() {
                 deadline = crate::wait::credit(deadline, waited, self.ceiling);
+                watch.moved();
+            }
+            let now_heard = last
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .bytes;
+            if now_heard != heard {
+                heard = now_heard;
+                watch.moved();
+            }
+            if cleanup.is_none() {
+                if let Some(stuck) = watch.look(child.0.id()) {
+                    end_group(&mut child, false, || false)?;
+                    drain(&watchers);
+                    let said = last
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .told();
+                    return Err(failure(format!(
+                        "Check ended as stuck: nothing moved for {} s (no output, no processor time, no file traffic) in {}; {}",
+                        stuck.quiet.as_secs(),
+                        stuck.processes,
+                        if listen { said } else { "its output was not watched".to_owned() }
+                    )));
+                }
             }
             let (over, at_once) = match &mut cleanup {
                 Some(cleanup) => {
@@ -757,6 +790,58 @@ mod tests {
         ];
         runner.run(&crate::strings(&command), false).unwrap();
         drop(gate);
+    }
+
+    /// What hung in December and printed nothing more: an install that stopped after its first line, a fetch that could
+    /// not resolve a host. No time limit ends them; standing still does.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_command_that_stands_still_is_ended_and_named_and_a_working_one_is_not() {
+        let directory = tempfile::tempdir().unwrap();
+        let run = |script: &str| {
+            let mut runner = Runner::new(
+                directory.path().into(),
+                Environment::from([("PATH".into(), std::env::var_os("PATH").unwrap())]),
+                Duration::from_secs(600),
+            )
+            .unwrap();
+            runner.quiet = Duration::from_secs(3);
+            runner.run(&crate::strings(&["sh", "-c", script]), false)
+        };
+        let started = Instant::now();
+        let error = run("echo Resolving dependencies; sleep 600; true")
+            .unwrap_err()
+            .to_string();
+        assert!(started.elapsed() < Duration::from_secs(60), "{error}");
+        for part in [
+            "Check ended as stuck: nothing moved for",
+            "sh (",
+            "sleep (",
+            "Resolving dependencies",
+        ] {
+            assert!(error.contains(part), "{part}: {error}");
+        }
+        // Output moves; processor time moves; a lock another process holds is waited for.
+        run("for i in 1 2 3 4 5 6; do echo $i; sleep 1; done").unwrap();
+        run("end=$(($(date +%s) + 7)); while [ $(date +%s) -lt $end ]; do :; done").unwrap();
+        run("flock lock sleep 7 & sleep 0.5; flock lock true; wait").unwrap();
+    }
+
+    /// A wait of ccid's own is no standing still.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_command_is_not_stuck_while_its_runner_waits() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut runner = Runner::new(
+            directory.path().into(),
+            Environment::from([("PATH".into(), std::env::var_os("PATH").unwrap())]),
+            Duration::from_secs(600),
+        )
+        .unwrap();
+        runner.quiet = Duration::from_secs(2);
+        let waiting = crate::wait::begin("admission", "a test", None);
+        runner.run(&crate::strings(&["sleep", "5"]), false).unwrap();
+        drop(waiting);
     }
 
     #[test]

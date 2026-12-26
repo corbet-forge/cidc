@@ -68,7 +68,7 @@ impl Default for Pace {
                 std::env::var("CI_TIMEOUT")
                     .ok()
                     .and_then(|value| value.parse().ok())
-                    .unwrap_or(2700),
+                    .unwrap_or(ccidz::NO_LIMIT),
             ),
             fetch_wait: Duration::from_secs(5),
         }
@@ -1164,10 +1164,6 @@ fn refuse_credential_programs(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Seconds the dependency fetch before a job may take, unless `CCID_FETCH_TIMEOUT` names another number. Its own, short
-/// limit: a fetch that hangs must not spend the time of the checks.
-const FETCH_TIMEOUT: u64 = 600;
-
 /// How a dependency fetch ended.
 enum Fetched {
     Done,
@@ -1177,23 +1173,30 @@ enum Fetched {
         seconds: u64,
         locked: bool,
     },
+    /// Ended because nothing moved (`ccidl::stuck`).
+    Stuck {
+        seconds: u64,
+        processes: String,
+    },
 }
 
-/// Run `command` (`cargo fetch --locked`) to its end or to the fetch time limit, its error output passed on as it comes.
+/// Run `command` (`cargo fetch --locked`) to its end, or until it stands still or passes a limit that
+/// `CCID_FETCH_TIMEOUT` names, its error output passed on as it comes.
 fn bounded_fetch(command: &mut Command) -> Result<Fetched> {
     use std::io::{BufRead, Write};
-    let seconds = std::env::var("CCID_FETCH_TIMEOUT")
+    let limit: Option<u64> = std::env::var("CCID_FETCH_TIMEOUT")
         .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(FETCH_TIMEOUT);
-    let deadline = Instant::now() + Duration::from_secs(seconds);
+        .and_then(|value| value.parse().ok());
+    let started = Instant::now();
     let mut child = command
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|error| failure(format!("cannot start the dependency fetch: {error}")))?;
     let locked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let said = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let reader = child.stderr.take().map(|output| {
         let locked = locked.clone();
+        let said = said.clone();
         std::thread::spawn(move || {
             let mut lines = std::io::BufReader::new(output);
             let mut line = Vec::new();
@@ -1202,6 +1205,7 @@ fn bounded_fetch(command: &mut Command) -> Result<Fetched> {
                     String::from_utf8_lossy(&line).contains("waiting for file lock"),
                     std::sync::atomic::Ordering::SeqCst,
                 );
+                said.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let _ = io::stderr().write_all(&line);
                 line.clear();
             }
@@ -1209,6 +1213,8 @@ fn bounded_fetch(command: &mut Command) -> Result<Fetched> {
     });
     // Cargo says when it waits for a lock; its next line says that it has it.
     let mut waiting = None;
+    let mut watch = ccidl::stuck::Watch::new(ccidl::stuck::QUIET);
+    let mut heard = 0;
     let status = loop {
         if locked.load(std::sync::atomic::Ordering::SeqCst) {
             waiting.get_or_insert_with(|| {
@@ -1220,7 +1226,20 @@ fn bounded_fetch(command: &mut Command) -> Result<Fetched> {
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        if Instant::now() >= deadline {
+        let lines = said.load(std::sync::atomic::Ordering::SeqCst);
+        if lines != heard {
+            heard = lines;
+            watch.moved();
+        }
+        if let Some(stuck) = watch.look(child.id()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(Fetched::Stuck {
+                seconds: stuck.quiet.as_secs(),
+                processes: stuck.processes,
+            });
+        }
+        if let Some(seconds) = limit.filter(|&limit| started.elapsed().as_secs() >= limit) {
             let _ = child.kill();
             let _ = child.wait();
             // Not joined: a program cargo started may still hold the pipe.
@@ -1241,6 +1260,11 @@ fn bounded_fetch(command: &mut Command) -> Result<Fetched> {
     } else {
         Fetched::Failed(status)
     })
+}
+
+/// What to say of a fetch that stood still.
+fn fetch_stuck(seconds: u64, processes: &str) -> String {
+    format!("the dependency fetch is stuck: nothing moved for {seconds} s in {processes}; no check was run")
 }
 
 /// What to say of a fetch that its time limit ended: no check ran, so it is no failed check.
@@ -1287,6 +1311,7 @@ fn run_token_fetch(
             "the dependency fetch with the declared registry token failed ({status}); the job does not run"
         ))),
         Fetched::TimedOut { seconds, locked } => Err(failure(fetch_time_limit(seconds, locked))),
+        Fetched::Stuck { seconds, processes } => Err(failure(fetch_stuck(seconds, &processes))),
     }
 }
 
@@ -1325,6 +1350,7 @@ fn fetch_before_checks(extra: &BTreeMap<String, String>) -> Result<()> {
         Ok(Fetched::TimedOut { seconds, locked }) => {
             Err(failure(fetch_time_limit(seconds, locked)))
         }
+        Ok(Fetched::Stuck { seconds, processes }) => Err(failure(fetch_stuck(seconds, &processes))),
         Ok(Fetched::Failed(status)) => {
             eprintln!("ccid job-run: the dependency fetch before the checks failed ({status}); the checks fetch for themselves");
             Ok(())

@@ -9,7 +9,7 @@ fn quick(root: &Path, arguments: &[&str], environment: &[(&str, &str)]) -> Outpu
         .args(["check", "--quick", "--repo", ".", "--manifest", "ccid.toml"])
         .args(arguments)
         .current_dir(root)
-        .env("CI_TIMEOUT", "60")
+        .env_remove("CI_TIMEOUT")
         .env("CI_JOBS", "1")
         .env("CI_NIX_JOBS", "1")
         .env_remove("CARGO_TARGET_DIR")

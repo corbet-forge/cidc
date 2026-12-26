@@ -4466,7 +4466,9 @@ fn a_miss_names_the_parts_of_the_key_that_differ_from_the_last_pass() {
     assert_eq!(last_pass::miss(&first)["reason"], "first run");
     let directory = first.store.clone().unwrap();
     ensure_store(&directory).unwrap();
+    assert_eq!(last_pass::usual(&first), None);
     last_pass::remember(&directory, &record_for(&first), &first).unwrap();
+    assert_eq!(last_pass::usual(&first), Some(10));
 
     env.insert("FIXTURE_MODE".into(), "two-secret".into());
     let other = last_pass::miss(&prepared_for(root, &env, &declared));

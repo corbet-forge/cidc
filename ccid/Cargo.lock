@@ -148,6 +148,7 @@ version = "0.1.6"
 dependencies = [
  "ccidl",
  "ccidv",
+ "ccidz",
  "clap",
  "regex",
  "rustix",
@@ -299,6 +300,7 @@ version = "0.1.6"
 dependencies = [
  "ccidl",
  "ccidv",
+ "ccidz",
  "clap",
  "rustix",
  "serde",
