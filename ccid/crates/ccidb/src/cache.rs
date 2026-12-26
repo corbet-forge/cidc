@@ -2,6 +2,7 @@
 use super::*;
 use serde::Serialize;
 use std::{
+    ffi::OsStr,
     fs::{File, OpenOptions, TryLockError},
     io::{Read, Write},
     path::PathBuf,
@@ -48,17 +49,32 @@ pub fn repository_identity(root: &Path, env: &Environment, archive: bool) -> Res
             "Archive checks require canonical CI_REPOSITORY_URL",
         ));
     }
-    let origin = Command::new("git")
-        .args(["remote", "get-url", "origin"])
-        .current_dir(root)
-        .output();
-    if let Ok(output) = origin {
-        if output.status.success() {
-            return canonical_repository(std::str::from_utf8(&output.stdout)?.trim());
-        }
+    if let Some(origin) = origin_address(root, OsStr::new("git")) {
+        return canonical_repository(&origin);
     }
     // A local directory without an origin never shares a manifest-slug cache.
     Ok(format!("local:{}", root.display()))
+}
+
+/// The address of the checkout's `origin` as the repository states it. A runner may route git's fetches of the forge to a
+/// local copy (`url.<copy>.insteadOf`), and `git remote get-url` answers with the routed address: the copy's path, which
+/// is where the bytes come from and not which repository this is. So the stated address counts; only where it is no forge
+/// address by itself (a shorthand such as `work:owner/repo`) git's expansion is asked. `None` without an origin.
+pub fn origin_address(root: &Path, git: &OsStr) -> Option<String> {
+    let ask = |args: &[&str]| {
+        let output = Command::new(git)
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        let text = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+        (output.status.success() && !text.is_empty()).then_some(text)
+    };
+    ask(&["config", "--get", "remote.origin.url"])
+        .filter(|stated| canonical_repository(stated).is_ok())
+        .or_else(|| ask(&["remote", "get-url", "origin"]))
 }
 
 pub fn canonical_repository(url: &str) -> Result<String> {
@@ -2458,6 +2474,47 @@ mod tests {
             assert_eq!(fs::read(&marker).unwrap(), b"ccid-scratch-v1\n");
         }
         assert!(aside(&target, "scratch-v1").is_dir());
+    }
+    /// A runner's git takes the forge's repositories from a local copy; the identity stays the forge's address.
+    #[test]
+    fn the_origin_is_the_stated_address_not_the_routed_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .status();
+            assert!(status.unwrap().success(), "git {args:?}");
+        };
+        git(&["init", "--quiet", "."]);
+        assert_eq!(origin_address(dir.path(), OsStr::new("git")), None);
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://forge.example/team/repo.git",
+        ]);
+        git(&[
+            "config",
+            "url.file:///srv/copies/.insteadOf",
+            "https://forge.example/",
+        ]);
+        assert_eq!(
+            origin_address(dir.path(), OsStr::new("git")).as_deref(),
+            Some("https://forge.example/team/repo.git")
+        );
+        assert_eq!(
+            repository_identity(dir.path(), &Environment::new(), false).unwrap(),
+            "forge.example/team/repo"
+        );
+        // a shorthand is no address by itself: git's expansion is
+        git(&["config", "url.https://forge.example/.insteadOf", "work:"]);
+        git(&["remote", "set-url", "origin", "work:team/repo.git"]);
+        assert_eq!(
+            origin_address(dir.path(), OsStr::new("git")).as_deref(),
+            Some("https://forge.example/team/repo.git")
+        );
     }
     #[test]
     fn identity_preserves_forge_and_owner_not_just_project_slug() {

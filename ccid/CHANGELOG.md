@@ -2,6 +2,7 @@
 
 ## 0.1.6 — 2026-12-27
 
+- The repository's address is the one its `origin` states, also where git routes fetches of the forge to a local copy (`insteadOf`). A release build ended with `Repository identity requires an HTTP(S) or SSH forge URL` there.
 - `[coverage] doctests = true` runs the documentation examples in the build of `ccid coverage run`, without measuring them. `ccid render` then names a separate doctests check as a duplicate. See `docs/coverage.md`.
 - What a proving run built is removed before the target directory is used again, also after a proof that held: its programs could keep the path of the copy (`env!("CARGO_MANIFEST_DIR")`) and a later run failed on files that are there.
 - A line that says it skips stays a skip notice when it ends like deno's report of a passed test (`skipping x ... ok (0s)`).

@@ -1697,24 +1697,13 @@ fn provision_runtime(
     Ok(ExitCode::SUCCESS)
 }
 
-/// The URL of the checkout's `origin` remote, verbatim: the text
+/// The URL of the checkout's `origin` remote as the repository states it ([`crate::cache::origin_address`]), verbatim: the text
 /// [`crate::runtime::prepare`] keys the repository's state by, as `job-run` keys it by the URL it
 /// names in `CI_REPOSITORY_URL`. Without an origin there is no URL and nothing is invented.
 fn origin_url(repo: &Path, git: &std::ffi::OsStr) -> Result<String> {
-    let output = Command::new(git)
-        .arg("-C")
-        .arg(repo)
-        .args(["remote", "get-url", "origin"])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|error| failure(format!("cannot run git: {error}")))?;
-    let url = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if !output.status.success() || url.is_empty() {
-        return Err(failure(
-            "[runtime] needs the repository's URL: the checkout has no origin remote and CI_REPOSITORY_URL is not set",
-        ));
-    }
-    Ok(url)
+    crate::cache::origin_address(repo, git).ok_or_else(|| {
+        failure("[runtime] needs the repository's URL: the checkout has no origin remote and CI_REPOSITORY_URL is not set")
+    })
 }
 
 /// Prepare the job's declared fetch keys once: refuse a pre-set `GIT_SSH_COMMAND`
