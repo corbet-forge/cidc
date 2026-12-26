@@ -136,6 +136,7 @@ with tempfile.TemporaryDirectory() as t:
     check(drv_section("--drv", "/nix/store/a.drv", "--drv-perturbed", "") is True, "the perturbed evaluation failed: sensitive")
     check(drv_section("--drv", "", "--drv-perturbed", "") is True, "the traced evaluation failed: sensitive")
     check(got["shape"] == cr.lock_shape(json.load(open(lk))), "shape is the fingerprint of the lock")
+    check(sorted(got["roles"]) == got["inputs"] and set(got["roles"]) <= set(got["known"]), f"roles of the touched inputs and the known node ids: {got}")
     plain = json.loads(subprocess.run([sys.executable, "-I", tool, "parse", trace, root], check=True, capture_output=True, text=True).stdout)
     check("lock" not in plain, "without --lock the trace has no lock section")
     with open(trace, "a") as fh:
@@ -223,6 +224,106 @@ with tempfile.TemporaryDirectory() as t:
     write(ln, renamed)
     out = subprocess.run([sys.executable, "-I", tool, "lock-delta", lo, ln], check=True, capture_output=True, text=True).stdout
     check(json.loads(out) is None, f"lock-delta prints null for a structural change: {out}")
+
+    # ---- the structure has moved since the trace (the batch itself only bumps): a trace with roles still selects per input
+    traced = lock(nixpkgs=(NIXPKGS, "r1"), utils=(UTILS, "r2"), deploy=(DEPLOY, "r3"))
+
+    def moved(edit, bumped):
+        """A lock whose structure is `traced` after `edit`, and the same with the nodes `bumped` moved on."""
+        a = json.loads(json.dumps(traced))
+        edit(a)
+        b = json.loads(json.dumps(a))
+        for n in bumped:
+            b["nodes"][n]["locked"]["rev"] = "r9"
+        return a, b
+
+    def add_names(doc):
+        doc["nodes"]["root"]["inputs"]["names"] = "names"
+        doc["nodes"]["names"] = {"original": {"url": "names"}, "locked": {"rev": "n1", "narHash": "sha256-" + "B" * 43 + "="}}
+
+    roles, ids = cr.lock_roles(traced), cr.lock_ids(traced)
+
+    def with_roles(inputs):
+        return trace_of(inputs, shape=cr.lock_shape(traced), roles={ids[n]: roles[ids[n]] for n in inputs}, known=sorted(ids.values()))
+
+    rd2 = os.path.join(t, "reads3")
+    os.makedirs(rd2)
+    write(os.path.join(rd2, "uses-deploy.json"), with_roles(["nixpkgs", "deploy"]))
+    write(os.path.join(rd2, "uses-utils.json"), with_roles(["nixpkgs", "utils"]))
+    write(os.path.join(rd2, "no-roles.json"), trace_of(["nixpkgs"], shape=cr.lock_shape(traced)))
+    three = ["uses-deploy", "uses-utils", "no-roles"]
+
+    def mselect(edit, bumped):
+        a, b = moved(edit, bumped)
+        write(lo, a)
+        write(ln, b)
+        p = subprocess.run([sys.executable, "-I", tool, "select", rd2, *three, "--lock-old", lo, "--lock-new", ln], input="flake.lock\n", check=True, capture_output=True, text=True)
+        return p.stdout.split()
+
+    sel = mselect(add_names, ["deploy"])
+    check(sel == ["uses-deploy", "no-roles"], f"an input added elsewhere: per input as before, a trace without roles cannot tell: {sel}")
+    sel = mselect(add_names, ["names"])
+    check(sel == three, f"the changed input is newer than the traces: every check: {sel}")
+
+    def rewire_root(doc):
+        add_names(doc)
+        doc["nodes"]["root"]["inputs"]["utils"] = "names"
+
+    sel = mselect(rewire_root, ["deploy"])
+    check(sel == three, f"an input the root no longer leads to: its readers are selected whatever moved: {sel}")
+
+    def rewire_out(doc):
+        add_names(doc)
+        doc["nodes"]["deploy"]["inputs"] = {"nixpkgs": "names"}
+
+    sel = mselect(rewire_out, ["utils"])
+    check(sel == three, f"a touched input that leads somewhere else now is selected: {sel}")
+
+    def follows_utils(doc):
+        doc["nodes"]["deploy"]["inputs"] = {"x": ["utils"]}
+
+    sel = mselect(follows_utils, ["utils"])
+    check(sel == three, f"a new follows edge changes what deploy leads to: {sel}")
+
+    def other_original(doc):
+        add_names(doc)
+        doc["nodes"]["utils"]["original"] = {"url": "elsewhere"}
+
+    sel = mselect(other_original, ["deploy"])
+    check(sel == three, f"an input asked for differently is selected: {sel}")
+
+    def gone(doc):
+        del doc["nodes"]["utils"]
+        del doc["nodes"]["root"]["inputs"]["utils"]
+
+    sel = mselect(gone, ["deploy"])
+    check(sel == three, f"a removed input selects its readers: {sel}")
+
+    two = json.loads(json.dumps(traced))
+    two["nodes"]["root"]["inputs"]["also"] = "utils"
+    split = json.loads(json.dumps(two))
+    add_names(split)
+    split["nodes"]["root"]["inputs"]["utils"] = "names"
+    check(cr.lock_ids(two)["utils"] == "also", "a node two root inputs share has one id")
+    shared = {"files": [], "dirs": [], "absent": [], "lock": {"inputs": ["utils"], "shape": "x", "roles": {"also": cr.lock_roles(two)["also"]}, "known": sorted(cr.lock_ids(two).values())}}
+    check("wired differently" in (cr.lock_moved(shared["lock"], set(), split) or ""), "one of the two root inputs leads elsewhere now: its readers are selected")
+
+    # Nix renumbers the nodes of one name: the id of an input is its path from the root, so a renamed node is the same input
+    def renumber(doc):
+        doc["nodes"]["utils_2"] = doc["nodes"].pop("utils")
+        doc["nodes"]["root"]["inputs"]["utils"] = "utils_2"
+
+    sel = mselect(renumber, ["deploy"])
+    check(sel == ["uses-deploy", "no-roles"], f"a renamed node is the same input: {sel}")
+    sel = mselect(renumber, ["utils_2"])
+    check(sel == ["uses-utils", "no-roles"], f"and its bump is still seen under the new name: {sel}")
+    chain = {"root": "root", "nodes": {"root": {"inputs": {"a": "a", "z": "z"}}, "a": {"inputs": {"p": ["z", "p"]}}, "z": {"inputs": {"p": "p1"}}, "p1": {}, "p2": {}}}
+    check(cr.lock_edges(chain)[("a", "p")] == "p1", "a follows path is walked from the root")
+    other = {**chain, "nodes": {**chain["nodes"], "z": {"inputs": {"p": "p2"}}}}
+    check(cr.lock_ids(chain)["p1"] == cr.lock_ids(other)["p2"] == "a/p", "what a path leads to keeps the path as its id, so a bump there is seen by the reads of that path")
+    check(cr.lock_ids(chain) == {"root": "", "a": "a", "z": "z", "p1": "a/p", "p2": "?p2"}, f"the id is the shortest path, the first by name: {cr.lock_ids(chain)}")
+    loop = {"root": "root", "nodes": {"root": {"inputs": {"a": "a"}}, "a": {"inputs": {"p": ["a", "p"]}}}}
+    check(cr.lock_edges(loop)[("a", "p")] is None, "a follows path that leads to itself resolves to nothing")
 
 # a degenerate map (every trace empty) selects every check, loudly; a sound map still selects by reads
 with tempfile.TemporaryDirectory() as t:

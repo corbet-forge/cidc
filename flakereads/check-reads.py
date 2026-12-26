@@ -19,6 +19,8 @@ evaluation reads). Evaluating a check in a process of its own under strace recor
                                            traced evaluation) and --drv-perturbed (the same check evaluated on a lock with other
                                            metadata, perturb-lock) differ or the latter is empty (the evaluation failed); absent when not measured
                                    shape   the structure of the lock (node names, input edges, original references)
+                                   roles   for each of "inputs", by its id (lock_ids): what it asks for, where it leads, which root inputs lead to it
+                                   known   the ids of all nodes of the lock; roles and known decide when the structure has changed since
   select READS_DIR NAME... [--lock-old FILE --lock-new FILE]
                                  of the named checks, those a change touches, one per line; the change is the list of changed
                                  paths on stdin (git diff --name-only --no-renames). A check without READS_DIR/NAME.json (never
@@ -27,6 +29,8 @@ evaluation reads). Evaluating a check in a process of its own under strace recor
                                  files given, it selects (by lock_touches) the checks that touched a changed input, and every check whose
                                  trace cannot tell (no "lock" section, a changed structure, an expression that reads the lock or the
                                  metadata of an input, no input identified). A change of the structure itself selects every check.
+                                 A trace older than the lock's present structure still selects per input, by the inputs' paths
+                                 from the root (lock_moved): node names are numbered anew when an input comes or goes.
   perturb-lock FILE              FILE with other rev, lastModified and revCount in every locked node (the narHash stays, so the sources
                                  are the same store paths): the lock the metadata measurement evaluates on
   lock-delta OLD NEW             the lock nodes whose locked source differs, as JSON, or null when the structure differs (debugging)
@@ -67,6 +71,52 @@ def nix32(raw):
         c = (raw[j] >> k) | ((raw[j + 1] << (8 - k)) if j + 1 < len(raw) else 0)
         out.append(NIX32[c & 0x1F])
     return "".join(out)
+
+
+def lock_edges(lock):
+    """{(node, input name): the node it resolves to}: a "follows" path is walked from the root; an edge that cannot be resolved maps to None."""
+    nodes = lock.get("nodes", {})
+
+    def resolve(value, seen):
+        if isinstance(value, str):
+            return value if value in nodes else None
+        node = lock.get("root")
+        for i, step in enumerate(value):
+            key = (node, step, i)
+            if key in seen:
+                return None
+            node = resolve(nodes.get(node, {}).get("inputs", {}).get(step, []), seen | {key}) if node in nodes else None
+        return node if value else None
+
+    return {(n, k): resolve(v, frozenset()) for n, node in nodes.items() for k, v in node.get("inputs", {}).items()}
+
+
+def lock_ids(lock):
+    """{node name: the shortest input path from the root that leads to it, the first by name among equals}. Nix numbers nodes of one
+    name (nixpkgs_11) anew when another input comes or goes, so a name does not say which input a node is across two structures; this does."""
+    edges = lock_edges(lock)
+    ids = {lock.get("root"): ""}
+    level = [lock.get("root")]
+    while level:
+        found = {}
+        for (p, k), t in edges.items():
+            if p in level and t is not None and t not in ids:
+                path = f"{ids[p]}/{k}".lstrip("/")
+                found[t] = min(path, found.get(t, path))
+        ids.update(found)
+        level = list(found)
+    return {n: ids.get(n, f"?{n}") for n in lock.get("nodes", {})}
+
+
+def lock_roles(lock):
+    """{node id (lock_ids): {"is": fingerprint of what it asks for and where its inputs lead, "root": the root's input names that lead to it}}."""
+    edges, ids = lock_edges(lock), lock_ids(lock)
+    roles = {}
+    for n, node in lock.get("nodes", {}).items():
+        own = {"original": node.get("original"), "flake": node.get("flake", True), "out": sorted((k, ids.get(t)) for (p, k), t in edges.items() if p == n)}
+        roles[ids[n]] = {"is": hashlib.sha256(json.dumps(own, sort_keys=True).encode()).hexdigest()[:16],
+                         "root": sorted(k for (p, k), t in edges.items() if t == n and p == lock.get("root"))}
+    return roles
 
 
 def source_path(nar_hash, name="source", store=STORE):
@@ -134,6 +184,10 @@ def lock_reads(store_roots, lock_opens, lock, drv=None, drv_perturbed=None):
         if path:
             by_path.setdefault(path, []).append(name)
     section = {"inputs": sorted({n for r in store_roots for n in by_path.get(r, [])}), "opens": lock_opens, "shape": lock_shape(lock)}
+    # what select needs when the structure of the lock has moved on since this trace (lock_moved)
+    roles, ids = lock_roles(lock), lock_ids(lock)
+    section["roles"] = {ids[n]: roles[ids[n]] for n in section["inputs"]}
+    section["known"] = sorted(ids.values())
     if drv is not None and drv_perturbed is not None:
         section["sensitive"] = not drv or not drv_perturbed or drv != drv_perturbed
     return section
@@ -212,20 +266,42 @@ def touches(reads, path, files=True):
     return None
 
 
-def lock_touches(reads, delta, shape):
+def lock_moved(lock, delta, new):
+    """For a lock whose structure differs from the one of the trace `lock`, where node names mean nothing: why the change of the nodes
+    `delta` of the lock `new` may touch these reads, or None. It cannot when every input the trace touched is still there (by its id),
+    asks for the same, leads to the same nodes and is still reached by every input of the root that led to it (such an input now leads
+    somewhere the trace never saw; any other parent the check went through is itself a touched input), when none of them is among the
+    changed nodes and no changed node is one the trace did not know."""
+    then, known = lock.get("roles"), lock.get("known")
+    if new is None or then is None or known is None:
+        return "the structure of flake.lock differs from the one it was traced with"
+    ids, roles = lock_ids(new), lock_roles(new)
+    changed = {ids[n] for n in delta}
+    for n, was in then.items():
+        now = roles.get(n)
+        if now is None or now["is"] != was["is"] or not set(was["root"]) <= set(now["root"]):
+            return f"the input {n} it touched is wired differently than when it was traced"
+    hit = sorted(set(then) & changed)
+    if hit:
+        return f"touches the changed input {hit[0]}"
+    unknown = sorted(changed - set(known))
+    return f"the changed input {unknown[0]} is newer than its trace" if unknown else None
+
+
+def lock_touches(reads, delta, shape, new=None):
     """The reason a change of flake.lock (the nodes in `delta`, the structure `shape` of the new lock) touches these reads, or None.
     Every doubt answers with a reason: a check is left out only when its trace says it touched no changed input."""
     lock = reads.get("lock")
     if not lock:
         return "its trace has no lock section (traced before the per-input selection)"
-    if lock.get("shape") != shape:
-        return "the structure of flake.lock differs from the one it was traced with"
     if lock.get("opens") != 1:
         return f"a Nix expression reads flake.lock itself ({lock.get('opens')} opens)"
     if lock.get("sensitive") is not False:
         return "its derivation moves with the metadata of the inputs (or that was not measured)"
     if not lock.get("inputs"):
         return "no input it touched could be identified"
+    if lock.get("shape") != shape:
+        return lock_moved(lock, delta, new)
     hit = sorted(set(lock["inputs"]) & delta)
     return f"touches the changed input {hit[0]}" if hit else None
 
@@ -255,12 +331,13 @@ def degenerate_map(reads_dir, names):
 def select(reads_dir, names, changed, lock_old=None, lock_new=None):
     # The per-input rule for flake.lock needs both versions of it; with either one missing or unreadable, or when the structure
     # differs, flake.lock is a read of every check (touches), as it was.
-    delta = shape = None
+    delta = shape = new_lock = None
     if "flake.lock" in changed and lock_old and lock_new:
         old, new = read_lock(lock_old), read_lock(lock_new)
         if old is not None and new is not None:
             delta = lock_delta(old, new)
             shape = lock_shape(new)
+            new_lock = new
     degenerate = degenerate_map(reads_dir, names)
     if degenerate:
         # A map whose traces are empty selects nothing for a path change, which would silently skip checks
@@ -280,7 +357,7 @@ def select(reads_dir, names, changed, lock_old=None, lock_new=None):
         for p in changed:
             if p == "flake.lock" and delta is not None:
                 # opening the file is judged per input; listing the directory that holds it (a check over the whole repository) still counts
-                why = touches(reads, p, files=False) or lock_touches(reads, delta, shape)
+                why = touches(reads, p, files=False) or lock_touches(reads, delta, shape, new_lock)
             else:
                 why = touches(reads, p)
             if why:

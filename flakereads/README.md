@@ -13,6 +13,8 @@ Given the `strace` log of a Nix flake check evaluation, it records which reposit
 | `perturb-lock` | `check-reads.py perturb-lock FILE` | Print a `flake.lock` with perturbed `rev`, `lastModified`, and `revCount` in every locked node while keeping `narHash` and lock structure identical, so metadata sensitivity can be measured. |
 | `lock-delta` | `check-reads.py lock-delta OLD NEW` | Print a JSON list of lock node names whose locked source differs between `OLD` and `NEW`, or `null` when the lock structure itself changed. |
 
+A trace older than the lock's present structure still selects per input, by each input's path from the root: a check is left out only when all its inputs are wired as traced, none of them changed and no changed node is newer than the trace.
+
 ## Tests
 
 Run the unit test suite with isolated Python mode:
