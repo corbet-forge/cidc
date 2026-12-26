@@ -31,6 +31,11 @@ fn system_path() -> String {
 /// loaded machine that is slow to start a check changes nothing.
 const LIMIT: u64 = 40;
 
+/// A wait that only counts while it ends within the limit is held this long, and the work beside it is `WORK` long:
+/// together longer than the limit, each with room for a loaded machine that is slow to start a check.
+const HELD: u64 = 25;
+const WORK: u32 = 20;
+
 /// Runs `command` while another process holds `lock`. The wait is counted from the moment ccid says `heard`, not from
 /// a time after the start: `held` seconds later the holder dies. Returns whether ccid passed and what it said.
 fn run_while_held(
@@ -173,7 +178,7 @@ fn a_wait_for_the_admission_ledger_is_waiting_and_not_the_checks_time() {
     fs::create_dir_all(repo.path().join(".ci")).unwrap();
     fs::write(
         repo.path().join(".ci/ccid.toml"),
-        "schema = 1\nproject = 'waiting'\n[checks.work]\nkind = 'commands'\ncommands = [['sleep', '5']]\n",
+        "schema = 1\nproject = 'waiting'\n[checks.work]\nkind = 'commands'\ncommands = [['sleep', '20']]\n",
     )
     .unwrap();
     let ledger = outside.path().join("admission");
@@ -187,12 +192,12 @@ fn a_wait_for_the_admission_ledger_is_waiting_and_not_the_checks_time() {
         &ledger.join(".gate"),
         outside.path(),
         "waiting for the admission ledger",
-        LIMIT - 3,
+        HELD,
     );
     assert!(passed, "{said}");
     let time = check_time(&receipt);
     assert!(
-        time["waiting"]["admission"].as_f64().unwrap() >= (LIMIT - 4) as f64,
+        time["waiting"]["admission"].as_f64().unwrap() >= (HELD - 1) as f64,
         "{time}"
     );
 }
@@ -249,7 +254,7 @@ fn a_wait_for_the_typescript_cache_is_waiting_and_not_the_checks_time() {
         "types",
         &[("TSC_CACHE_DIR", &cache)],
     );
-    fs::write(&work, "5").unwrap();
+    fs::write(&work, WORK.to_string()).unwrap();
     let receipt = outside.path().join("receipt.jsonl");
     let _ = fs::remove_file(&receipt);
     let (passed, said) = run_while_held(
@@ -259,12 +264,12 @@ fn a_wait_for_the_typescript_cache_is_waiting_and_not_the_checks_time() {
         &typescript_lock(&cache),
         outside.path(),
         "waiting for the TypeScript cache lock",
-        LIMIT - 3,
+        HELD,
     );
     assert!(passed, "{said}");
     let time = check_time(&receipt);
     assert!(
-        time["waiting"]["typescript-lock"].as_f64().unwrap() >= (LIMIT - 4) as f64,
+        time["waiting"]["typescript-lock"].as_f64().unwrap() >= (HELD - 1) as f64,
         "{time}"
     );
 }
@@ -420,7 +425,7 @@ fn a_long_wait_for_the_ledger_is_not_work(usable: bool) {
     }
     let ledger = outside.path().join("admission");
     fs::create_dir_all(&ledger).unwrap();
-    let (_repo, mut command) = cached(&working("work", 5, ""), outside.path(), &store);
+    let (_repo, mut command) = cached(&working("work", WORK, ""), outside.path(), &store);
     let (passed, said) = run_while_held(
         command
             .args(["--check", "work"])
@@ -429,7 +434,7 @@ fn a_long_wait_for_the_ledger_is_not_work(usable: bool) {
         &ledger.join(".gate"),
         outside.path(),
         "waiting for the admission ledger",
-        LIMIT - 3,
+        HELD,
     );
     assert!(passed, "{said}");
     assert!(said.contains("waiting for the admission ledger"), "{said}");
