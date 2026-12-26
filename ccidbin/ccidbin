@@ -14,7 +14,7 @@ if command -v ccid > /dev/null; then command -v ccid; exit 0; fi
 [ "$(uname -s)" = Linux ] || { say "only Linux releases are provisioned here"; exit 1; }
 triple=$(uname -m)-unknown-linux-gnu
 forge=${CCIDBIN_FORGE:-}
-chan_url=${CCID_CHANNEL_URL:-${forge:+$forge/corbet-forge/ccid/raw/branch/main/channel.json}}
+chan_url=${CCID_CHANNEL_URL:-${forge:+$forge/corbet-forge/cidc/raw/branch/main/ccid/channel.json}}
 tool_url=${CCID_TOOL_URL:-${forge:+$forge/api/packages/corbet-forge/generic/ccid}}
 [ -n "$chan_url" ] && [ -n "$tool_url" ] || { say "set CCIDBIN_FORGE to the forge's base URL (or CCID_CHANNEL_URL and CCID_TOOL_URL)"; exit 1; }
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/ccid-channel

@@ -46,7 +46,7 @@ PYPI_OIDC_AUDIENCE = "pypi"
 OIDC_RESPONSE_LIMIT = 64 * 1024
 LABELS = {"cargo": "Cargo", "npm": "npm", "jsr": "JSR", "pypi": "PyPI"}
 RECOVERY_COOLDOWN = 3600  # Client policy, not a claimed PyPI rate-limit window.
-USER_AGENT = "ccid-registry-publisher/1; https://github.com/corbet-labs/ccid"
+USER_AGENT = "ccid-registry-publisher/1; https://git.corbet.ch/corbet-forge/cidc"
 
 
 class Failure(Exception):

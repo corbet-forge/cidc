@@ -61,7 +61,7 @@ not a different forge. ccid forwards the variable to cached work as plumbing (cm
 ## Where the data comes from
 
 `CCID_FLEET_FILE` names a local copy of the **whole** release channel document: ccid's
-`channel.json` from the main branch, exactly the document `CCID_CHANNEL_URL` names on runners (a
+`channel.json` from the main branch (`ccid/channel.json` of the repository cidc), exactly the document `CCID_CHANNEL_URL` names on runners (a
 JSON object; ccid reads its `fleet` member). It must be a regular file (a symbolic link is
 refused). Its location is never part of a key; its content is, through the digest.
 

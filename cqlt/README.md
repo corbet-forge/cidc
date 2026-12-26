@@ -1,7 +1,7 @@
 # cqlt
 
 Deterministic organization and repository quality checks over saved evidence.
-A reusable Rust library, consumed by [ccid](https://git.corbet.ch/corbet-cid/ccid).
+A reusable Rust library, consumed by [ccid](../ccid/README.md).
 
 cqlt also owns a subordinate [Vale prose backend](docs/prose.md), including its
 writing rules, invocation protocol and stable evidence report. ccid provides

@@ -280,6 +280,42 @@ fn recording_guard(data: &[u8], revision: &str, digest: &str) -> Result<(), Stri
 /// channel moves past it); a new row is never added to it.
 const GRANDFATHERED: [&str; 1] = ["d489e3b58030aedfb78defec256f2de48740b5f4"];
 
+/// The releases made while ccid was a repository of its own: commit, and the sha256 of the linux-x86_64 asset as the
+/// release record of that release named it. Those records are not on the forge any more. Closed: a release made here
+/// writes its record into its own release.
+const RELEASED_BEFORE_THE_MOVE: [(&str, &str); 6] = [
+    // 0.1.0
+    (
+        "f9911bb85275f0c3611f8c7a74c2b9901519fec7",
+        "aad45f2eee17d061dbc02ae300dbabf69f6c8a218847ba74b9d26c13e3bee9ab",
+    ),
+    // 0.1.1
+    (
+        "497efb72a37c02feb03a4be49acd34d6e34cfa11",
+        "c0722c7dee573dde3c35e1ca722e722656419e5fb21ace513fedf765c23a63de",
+    ),
+    // 0.1.2
+    (
+        "addca3a530dd5b3e12a405bc54e8846a2a51db48",
+        "2ffe65ca422cca54320136a2ff51ea23d3e78eab163ac00b0c9ce4193a5db933",
+    ),
+    // 0.1.3
+    (
+        "924553d74ad8d1e19ca5eace7e564b5708fee17e",
+        "4a8ed20d74860c7e795d9454e7cb44e4a177277c1561fa30ca00ea5b9626ce31",
+    ),
+    // 0.1.4
+    (
+        "0bffd4c791ccaa20235b06fd36e8d8289ff9edda",
+        "031a0823709cccb20df79a4cc1c70f5ec902f358b4ff0553a13d49245d1639a5",
+    ),
+    // 0.1.5
+    (
+        "f33c6be523257d7a02b8a73755c082b4cdc07606",
+        "9a5697624ed1fbd2a6607bf90b9402afd44599304c2bfd14862948429443c3ba",
+    ),
+];
+
 /// The scheme://host of `url` (its origin), for deriving the forge API from the package base.
 fn forge_base(url: &str) -> Option<String> {
     let after_scheme = url.split_once("://")?.1;
@@ -287,9 +323,10 @@ fn forge_base(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| format!("{}://{host}", url.split_once("://").unwrap().0))
 }
 
-/// Picks, per release in one page of the forge's release-list API, the `browser_download_url` of its asset
-/// named `release-record.json`; a release without that asset contributes nothing. A pure function over the
-/// API JSON, so the paging and fetching around it stay testable (see the tests below).
+/// Picks, per ccid release in one page of the forge's release-list API, the `browser_download_url` of its asset
+/// named `release-record.json`; a release of another program of this repository (its tag does not start with
+/// `ccid-v`) and one without that asset contribute nothing. A pure function over the API JSON, so the paging and
+/// fetching around it stay testable (see the tests below).
 fn record_urls(page: &[u8]) -> Result<Vec<String>, String> {
     let releases: Value = serde_json::from_slice(page)
         .map_err(|error| format!("the forge release list is not JSON: {error}"))?;
@@ -298,6 +335,11 @@ fn record_urls(page: &[u8]) -> Result<Vec<String>, String> {
         .ok_or_else(|| "the forge release list is not a JSON array".to_owned())?;
     Ok(releases
         .iter()
+        .filter(|release| {
+            release["tag_name"]
+                .as_str()
+                .is_some_and(|tag| tag.starts_with("ccid-v"))
+        })
         .filter_map(|release| {
             release["assets"].as_array().and_then(|assets| {
                 assets
@@ -311,7 +353,7 @@ fn record_urls(page: &[u8]) -> Result<Vec<String>, String> {
 
 /// Every `release-record.json` the forge's published ccid releases carry, fetched and mapped by the record's
 /// own commit. The release itself writes the record (cidr writes it into every release it promotes, covered
-/// by `SHA256SUMS`), nobody stages it; ccid is a public repository, so the anonymous API suffices. Paging is
+/// by `SHA256SUMS`), nobody stages it; cidc is a public repository, so the anonymous API suffices. Paging is
 /// bounded and stops at the first empty page; a forge outage reads as `forge unreachable: ...` via
 /// `fetch_release`, like the published-digest check.
 fn fetch_release_records(
@@ -322,7 +364,7 @@ fn fetch_release_records(
     let mut records = std::collections::BTreeMap::new();
     for page in 1..=MAX_PAGES {
         let url = format!(
-            "{forge}/api/v1/repos/corbet-forge/ccid/releases?limit={PAGE_SIZE}&page={page}"
+            "{forge}/api/v1/repos/corbet-forge/cidc/releases?limit={PAGE_SIZE}&page={page}"
         );
         let listed = fetch_release(&url, FORGE_FETCH_ATTEMPTS, &FORGE_RETRY_DELAYS)?;
         let urls = record_urls(&listed.bytes)?;
@@ -348,13 +390,25 @@ fn fetch_release_records(
 }
 
 /// Checks one channel row against the records the forge's releases carry: a grandfathered row is skipped
-/// with a line on stderr, a row with no record fails naming its revision, any other row must pass
-/// `recording_guard` on its record.
+/// with a line on stderr, a row released before the move is held to `RELEASED_BEFORE_THE_MOVE`, a row with no
+/// record fails naming its revision, any other row must pass `recording_guard` on its record.
 fn check_row(
     records: &std::collections::BTreeMap<String, Vec<u8>>,
     revision: &str,
     digest: &str,
 ) -> Result<(), String> {
+    let earlier = RELEASED_BEFORE_THE_MOVE
+        .iter()
+        .find(|(commit, _)| *commit == revision);
+    if let (None, Some((_, named))) = (records.get(revision), earlier) {
+        return if *named == digest {
+            Ok(())
+        } else {
+            Err(format!(
+                "channel sha256 for {revision} differs from its release record ({digest} != {named})"
+            ))
+        };
+    }
     match records.get(revision) {
         Some(data) => recording_guard(data, revision, digest),
         None if GRANDFATHERED.contains(&revision) => {
@@ -414,18 +468,18 @@ fn sample_record(commit: &str, sha256: &str) -> Vec<u8> {
         "schema": 1,
         "program": "ccid",
         "product": null,
-        "repository": "corbet-forge/ccid",
+        "repository": "corbet-forge/cidc",
         "version": "0.1.0",
         "class": "minor",
         "commit": commit,
-        "tag": "v0.1.0",
-        "release_url": "https://forge.corbet.ch/corbet-forge/ccid/releases/tag/v0.1.0",
+        "tag": "ccid-v0.1.0",
+        "release_url": "https://forge.corbet.ch/corbet-forge/cidc/releases/tag/ccid-v0.1.0",
         "assets": [{
             "name": "ccid-v0.1.0-x86_64-unknown-linux-gnu",
             "platform": "linux-x86_64",
             "size": 42,
             "sha256": sha256,
-            "url": "https://forge.corbet.ch/corbet-forge/ccid/releases/download/v0.1.0/ccid-v0.1.0-x86_64-unknown-linux-gnu"
+            "url": "https://forge.corbet.ch/corbet-forge/cidc/releases/download/ccid-v0.1.0/ccid-v0.1.0-x86_64-unknown-linux-gnu"
         }],
         "packages": []
     })
@@ -455,14 +509,17 @@ fn the_record_guard_refuses_a_missing_or_mismatched_record() {
 #[test]
 fn record_urls_picks_each_releases_record_url_and_ignores_releases_without_one() {
     let page = serde_json::json!([
-        {"tag_name": "v0.1.0", "assets": [
+        {"tag_name": "ccid-v0.1.0", "assets": [
             {"name": "ccid-v0.1.0-x86_64-unknown-linux-gnu", "browser_download_url": "https://forge.example/ccid-v0.1.0-x86_64-unknown-linux-gnu"},
             {"name": "release-record.json", "browser_download_url": "https://forge.example/release-record-v0.1.0.json"}
         ]},
-        {"tag_name": "ccid-old", "assets": [
+        {"tag_name": "buildinputs-v0.1.0", "assets": [
+            {"name": "release-record.json", "browser_download_url": "https://forge.example/release-record-buildinputs.json"}
+        ]},
+        {"tag_name": "ccid-v0.1.1", "assets": [
             {"name": "ccid-linux.zip", "browser_download_url": "https://forge.example/ccid-linux.zip"}
         ]},
-        {"tag_name": "v0.2.0", "assets": [
+        {"tag_name": "ccid-v0.2.0", "assets": [
             {"name": "release-record.json", "browser_download_url": "https://forge.example/release-record-v0.2.0.json"}
         ]},
         {"tag_name": "no-assets", "assets": []}
@@ -491,9 +548,9 @@ fn a_stubbed_forge_record_makes_a_matching_row_pass_and_a_wrong_digest_fail() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a local port");
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let record_url =
-            format!("{base}/corbet-forge/ccid/releases/download/v0.1.0/release-record.json");
+            format!("{base}/corbet-forge/cidc/releases/download/ccid-v0.1.0/release-record.json");
         let page1 = serde_json::json!([{
-            "tag_name": "v0.1.0",
+            "tag_name": "ccid-v0.1.0",
             "assets": [{
                 "name": "release-record.json",
                 "browser_download_url": record_url
@@ -552,6 +609,16 @@ fn a_stubbed_forge_record_makes_a_matching_row_pass_and_a_wrong_digest_fail() {
     let error = check_row(&records, &missing, &digest).err().unwrap();
     assert!(error.contains(&missing), "{error}");
     assert!(error.contains("no release record"), "{error}");
+}
+
+#[test]
+fn a_release_made_before_the_move_is_held_to_the_digest_of_its_record() {
+    let none = std::collections::BTreeMap::new();
+    for (commit, digest) in RELEASED_BEFORE_THE_MOVE {
+        check_row(&none, commit, digest).unwrap();
+        let error = check_row(&none, commit, &"d".repeat(64)).err().unwrap();
+        assert!(error.contains("differs from its release record"), "{error}");
+    }
 }
 
 /// Evidence for operators: a passing test prints nothing in the CI log, so the outcome (checked or skipped) is also written below the target directory.
@@ -783,6 +850,18 @@ fn has_commit(repo: &std::path::Path, revision: &str) -> bool {
     git(repo, &["cat-file", "-e", &format!("{revision}^{{commit}}")]).is_some()
 }
 
+/// `moved-commits.tsv`: the commits of the former repository ccid and what they became here.
+fn moved_commits(text: &str) -> std::collections::BTreeMap<String, String> {
+    text.lines()
+        .filter(|line| !line.starts_with('#') && !line.is_empty())
+        .map(|line| {
+            let (old, new) = line.split_once('\t').expect("old id, tab, new id");
+            assert!(is_hex(old, 40) && is_hex(new, 40), "moved commit {line:?}");
+            (old.to_owned(), new.to_owned())
+        })
+        .collect()
+}
+
 /// `VERDICT_EPOCH` as the tree at `revision` declares it.
 fn verdict_epoch(repo: &std::path::Path, revision: &str) -> Option<String> {
     let found = git(
@@ -804,7 +883,7 @@ fn verdict_epoch(repo: &std::path::Path, revision: &str) -> Option<String> {
 
 /// The cmnp revision the root manifest pins at `revision`.
 fn cmnp_pin(repo: &std::path::Path, revision: &str) -> Option<String> {
-    let manifest = git(repo, &["show", &format!("{revision}:Cargo.toml")])?;
+    let manifest = git(repo, &["show", &format!("{revision}:./Cargo.toml")])?;
     let line = manifest
         .lines()
         .find(|line| line.trim_start().starts_with("cmnp "))?;
@@ -830,6 +909,8 @@ fn changed(
         "log".to_owned(),
         "--format=commit %H".to_owned(),
         "--name-only".to_owned(),
+        // ccid is a directory of its repository: paths as verdict_sources.toml writes them
+        "--relative".to_owned(),
         format!("{from}..{to}"),
         "--".to_owned(),
     ];
@@ -858,6 +939,7 @@ fn derived_trust(
     repo: &std::path::Path,
     channel: &Value,
     sources: &VerdictSources,
+    moved: &std::collections::BTreeMap<String, String>,
     cmnp: Option<&std::path::Path>,
 ) -> Result<Vec<(String, String)>, Undecidable> {
     let current = channel["default"]["revision"].as_str().unwrap().to_owned();
@@ -877,9 +959,13 @@ fn derived_trust(
             }
         }
     }
-    for revision in std::iter::once(&current).chain(candidates.iter().map(|(revision, _)| revision))
+    // A release made before the move embeds and is published under its old id; its source is the commit that id became.
+    let source = |revision: &String| moved.get(revision).unwrap_or(revision).clone();
+    let current = source(&current);
+    for revision in std::iter::once(current.clone())
+        .chain(candidates.iter().map(|(revision, _)| source(revision)))
     {
-        if !has_commit(repo, revision) {
+        if !has_commit(repo, &revision) {
             return Err(Undecidable(format!(
                 "{revision} is not in this checkout (shallow?)"
             )));
@@ -888,7 +974,8 @@ fn derived_trust(
     let epoch = verdict_epoch(repo, &current);
     let pin = cmnp_pin(repo, &current);
     let mut trusted = Vec::new();
-    for (revision, sha256) in candidates {
+    for (released, sha256) in candidates {
+        let revision = source(&released);
         if epoch.is_none() || verdict_epoch(repo, &revision) != epoch {
             continue;
         }
@@ -918,7 +1005,7 @@ fn derived_trust(
                 continue;
             }
         }
-        trusted.push((revision, sha256));
+        trusted.push((released, sha256));
     }
     Ok(trusted)
 }
@@ -1020,8 +1107,9 @@ fn channel_json_trusted_is_derived_from_the_verdict_sources() {
             "channel.json `trusted` was derived for another default: rerun with CCID_BLESS_CHANNEL_TRUST=1"
         );
     }
+    let moved = moved_commits(&std::fs::read_to_string(repo.join("moved-commits.tsv")).unwrap());
     let cmnp = std::env::var_os("CCID_CMNP_REPO").map(std::path::PathBuf::from);
-    let trusted = match derived_trust(repo, &channel, &sources, cmnp.as_deref()) {
+    let trusted = match derived_trust(repo, &channel, &sources, &moved, cmnp.as_deref()) {
         Ok(trusted) => trusted,
         Err(Undecidable(why)) => {
             assert!(
@@ -1086,7 +1174,10 @@ fn the_trusted_member_is_replaced_in_place_or_put_before_previous() {
 #[test]
 fn trust_follows_the_history_of_the_verdict_sources() {
     let dir = tempfile::tempdir().unwrap();
-    let repo = dir.path();
+    // Like ccid itself: a directory of a repository, not its root.
+    let repo = &dir.path().join("ccid");
+    std::fs::create_dir(repo).unwrap();
+    let here = std::collections::BTreeMap::new();
     let run = |args: &[&str]| {
         let status = crate::Command::new("git")
             .arg("-C")
@@ -1114,7 +1205,7 @@ fn trust_follows_the_history_of_the_verdict_sources() {
         run(&["commit", "-q", "-m", message]);
         git(repo, &["rev-parse", "HEAD"]).unwrap().trim().to_owned()
     };
-    run(&["init", "-q", "-b", "main"]);
+    run(&["init", "-q", "-b", "main", ".."]);
     let pin = "1".repeat(40);
     write(
         "Cargo.toml",
@@ -1151,8 +1242,14 @@ fn trust_follows_the_history_of_the_verdict_sources() {
     };
     let derive = |current: &str, earlier: &[&str], unchanged: Vec<Unchanged>| {
         revisions(
-            derived_trust(repo, &channel(current, earlier), &sources(unchanged), None)
-                .unwrap_or_else(|_| panic!("decidable")),
+            derived_trust(
+                repo,
+                &channel(current, earlier),
+                &sources(unchanged),
+                &here,
+                None,
+            )
+            .unwrap_or_else(|_| panic!("decidable")),
         )
     };
     // Only an unrelated file changed: trusted.
@@ -1160,6 +1257,18 @@ fn trust_follows_the_history_of_the_verdict_sources() {
         derive(&second, &[&first], vec![]),
         std::slice::from_ref(&first)
     );
+    // A release made before the move is judged by the commit it became, and listed under the id it was published with.
+    let old = "f".repeat(40);
+    let moved = std::collections::BTreeMap::from([(old.clone(), first.clone())]);
+    let derived = derived_trust(
+        repo,
+        &channel(&second, &[&old]),
+        &sources(vec![]),
+        &moved,
+        None,
+    )
+    .unwrap_or_else(|_| panic!("decidable"));
+    assert_eq!(revisions(derived), std::slice::from_ref(&old));
     // The source changed between them: not trusted, also for the release just before the change.
     assert_eq!(
         derive(&fourth, &[&second, &first], vec![]),
@@ -1191,11 +1300,23 @@ fn trust_follows_the_history_of_the_verdict_sources() {
         cmnp: vec![],
         unchanged: vec![],
     };
-    let derived = derived_trust(repo, &channel(&added, &[&fourth]), &in_directory, None)
-        .unwrap_or_else(|_| panic!("decidable"));
+    let derived = derived_trust(
+        repo,
+        &channel(&added, &[&fourth]),
+        &in_directory,
+        &here,
+        None,
+    )
+    .unwrap_or_else(|_| panic!("decidable"));
     assert!(derived.is_empty(), "{derived:?}");
-    let derived = derived_trust(repo, &channel(&added, &[&fourth]), &sources(vec![]), None)
-        .unwrap_or_else(|_| panic!("decidable"));
+    let derived = derived_trust(
+        repo,
+        &channel(&added, &[&fourth]),
+        &sources(vec![]),
+        &here,
+        None,
+    )
+    .unwrap_or_else(|_| panic!("decidable"));
     assert_eq!(revisions(derived), std::slice::from_ref(&fourth));
     // A moved epoch drops every earlier release, whatever is stated.
     write("src/key.rs", "pub const VERDICT_EPOCH: u32 = 3;\n");
@@ -1218,13 +1339,20 @@ fn trust_follows_the_history_of_the_verdict_sources() {
         ),
     );
     let sixth = commit("pin");
-    let fifth_trusted = derived_trust(repo, &channel(&sixth, &[&fifth]), &sources(vec![]), None);
+    let fifth_trusted = derived_trust(
+        repo,
+        &channel(&sixth, &[&fifth]),
+        &sources(vec![]),
+        &here,
+        None,
+    );
     assert!(matches!(fifth_trusted, Err(Undecidable(why)) if why.contains("CCID_CMNP_REPO")));
     // A revision this checkout lacks cannot be decided either.
     assert!(derived_trust(
         repo,
         &channel(&sixth, &[&"9".repeat(40)]),
         &sources(vec![]),
+        &here,
         None
     )
     .is_err());

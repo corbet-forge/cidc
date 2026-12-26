@@ -5,7 +5,7 @@ version = "0.1.5"
 edition = "2021"
 license-file = "LICENSE.md"
 description = "Shared check commands and repository jobs"
-repository = "https://git.corbet.ch/corbet-forge/ccid"
+repository = "https://git.corbet.ch/corbet-forge/cidc"
 
 [workspace]
 members = ["crates/*"]

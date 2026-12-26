@@ -4,6 +4,7 @@
 # channel.json `trusted` is derived from this file and never typed: an earlier release stays trusted by the `default`
 # release when VERDICT_EPOCH is the same and none of these files changed between the two revisions. The channel test
 # recomputes the list (`CCID_BLESS_CHANNEL_TRUST=1` writes it; `CCID_CMNP_REPO` names a cmnp clone when the pin moved).
+# A release made while ccid was a repository of its own is judged by the commit moved-commits.tsv names for it.
 
 # A directory counts with every file under it, so a new submodule is a source without anyone adding it.
 ccid = [

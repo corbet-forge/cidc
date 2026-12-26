@@ -51,7 +51,7 @@ grep -q CCIDBIN_FORGE <<< "$out" || fail "the refusal does not say what to set: 
 env -u CCID_CHANNEL_URL -u CCID_TOOL_URL CCIDBIN_FORGE="file://$work/nowhere" XDG_CACHE_HOME="$work/c2" bash "$here/ccidbin" > "$work/o" 2>&1 && fail "found a release where there is none"
 grep -q 'cannot fetch the ccid channel' "$work/o" || fail "CCIDBIN_FORGE alone was not used: $(cat "$work/o")"
 # 8: the defaults name the corbet-forge organisation, not the retired one
-grep -q 'corbet-forge/ccid/raw/branch/main/channel.json' "$here/ccidbin" || fail "default channel URL does not use corbet-forge"
+grep -q 'corbet-forge/cidc/raw/branch/main/ccid/channel.json' "$here/ccidbin" || fail "default channel URL does not use corbet-forge"
 grep -q 'corbet-forge/generic/ccid' "$here/ccidbin" || fail "default tool URL does not use corbet-forge"
 if grep -q 'corbet-cid' "$here/ccidbin"; then fail "retired corbet-cid slug still in ccidbin"; fi
 # 9: the token never is an argument
