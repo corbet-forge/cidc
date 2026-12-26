@@ -641,22 +641,17 @@ fn run_hands_the_wasm_command_ccids_browser_runner() {
     );
 }
 
+/// The native gates pass line 2 by an exception of their own; no execution reaches it.
+const NATIVE_EXCEPTION: &str = "[[coverage.exclusions]]\nfile = \"src/lib.rs\"\nline = 2\n\
+    source = \"second source line\"\nreason = \"r\"\ntargets = [\"native\"]\n";
+
 #[test]
 fn run_refuses_when_the_wasm_reports_leave_a_line_uncovered() {
-    let fixture = Fixture::new(&wasm_manifest(
-        "cp \"$STATE\"/wasm-bad/coverage.* \"$CCID_COVERAGE_OUT\"/",
+    let fixture = Fixture::new(&format!(
+        "{}{NATIVE_EXCEPTION}",
+        wasm_manifest("cp \"$STATE\"/coverage.* \"$CCID_COVERAGE_OUT\"/")
     ));
     fixture.reports(0);
-    fs::create_dir_all(fixture.state_dir().join("wasm-bad")).unwrap();
-    for name in ["coverage.json", "coverage.lcov", "coverage.txt"] {
-        fs::copy(
-            fixture.state_dir().join(name),
-            fixture.state_dir().join("wasm-bad").join(name),
-        )
-        .unwrap();
-    }
-    // The native execution is complete; only the wasm reports are short.
-    fixture.reports(1);
     let output = fixture
         .command(&["coverage", "run"])
         .env("STATE", fixture.state_dir())
@@ -857,19 +852,8 @@ fn run_gates_the_report_over_all_wasm_runs() {
     if std::env::consts::ARCH != "x86_64" {
         return;
     }
-    // The native reports are complete, the wasm ones leave line 2 open.
-    let short = r#"cp "$STATE"/short/coverage.* "$STATE"/"#;
-    let fixture = runs_fixture(&[(&format!("{short}; {PROFILE}"), "one")], "");
+    let fixture = runs_fixture(&[(PROFILE, "one")], NATIVE_EXCEPTION);
     fixture.reports(0);
-    fs::create_dir_all(fixture.state_dir().join("short")).unwrap();
-    for name in ["coverage.json", "coverage.lcov", "coverage.txt"] {
-        fs::copy(
-            fixture.state_dir().join(name),
-            fixture.state_dir().join("short").join(name),
-        )
-        .unwrap();
-    }
-    fixture.reports(1);
     let output = runs_output(&fixture, &[]);
     assert_eq!(output.status.code(), Some(1), "{}", text(&output));
     assert!(

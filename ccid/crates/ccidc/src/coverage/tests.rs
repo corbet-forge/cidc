@@ -1399,7 +1399,16 @@ fn a_run_with_totals_alone_judges_the_sources_as_released() {
         let gates = config.gate_order().expect("gates");
         assert_eq!(strict(&gates), gates != [Gate::Totals]);
         let root = &case.root;
-        run_gates(root, root, &config, &gates, Target::Native, &env_map()).0
+        run_gates(
+            root,
+            root,
+            &config,
+            &gates,
+            Target::Native,
+            &env_map(),
+            None,
+        )
+        .0
     };
     let source = case.root.join("src");
     assert_eq!(run("src", "\"totals\""), 0);
@@ -1439,6 +1448,7 @@ fn excluded_totals(
         root: &case.root,
         exclusions,
         target: Target::Native,
+        elsewhere: None,
     };
     totals_with(raw, Some(&declared))
 }
@@ -1541,6 +1551,7 @@ fn totals_exclusions_cannot_hide_a_file_or_another_line() {
         root: &case.root,
         exclusions: &let_else_exclusions(),
         target: Target::Native,
+        elsewhere: None,
     };
     assert_eq!(
         totals(&grouped, None, Some(&declared)).expect("the emitted inventory balances"),
@@ -1554,6 +1565,7 @@ fn totals_exclusions_cannot_hide_a_file_or_another_line() {
         root: &case.root,
         exclusions: &let_else_exclusions(),
         target: Target::Native,
+        elsewhere: None,
     };
     let file = "src/lib.rs";
     assert_eq!(
@@ -3319,6 +3331,7 @@ fn ctx() -> GateContext {
         full: Vec::new(),
         environment: Environment::new(),
         defer_unmeasured: false,
+        elsewhere: None,
     }
 }
 
@@ -4413,6 +4426,7 @@ fn run_gates_hands_the_floor_plan_back_and_writes_nothing() {
         &[Gate::Floor, Gate::Diff],
         Target::Native,
         &env_map(),
+        None,
     );
     assert!(plan.is_none());
     assert_eq!(code, 1);
@@ -4426,6 +4440,7 @@ fn run_gates_hands_the_floor_plan_back_and_writes_nothing() {
         &[Gate::Floor],
         Target::Native,
         &env_map(),
+        None,
     );
     let plan = plan.expect("floor plan is handed back, not written");
     let code = if code == 0 {
@@ -4749,9 +4764,16 @@ fn a_failed_wasm_stage_hands_back_no_floor_plan() {
         ..Default::default()
     };
     let parent = case.root.parent().expect("parent").to_path_buf();
-    let (code, plan, _measured) =
-        wasm_stage(&case.root, &wasm, &config, &[Gate::Floor], &child, &parent)
-            .expect("wasm stage runs");
+    let (code, plan, _measured) = wasm_stage(
+        &case.root,
+        &wasm,
+        &config,
+        &[Gate::Floor],
+        &child,
+        &parent,
+        None,
+    )
+    .expect("wasm stage runs");
     assert_eq!(code, 1);
     assert!(plan.is_none());
     assert_eq!(floor_text(&case.root, Target::Native), before);
@@ -5506,7 +5528,10 @@ impl RunCase {
             }
             let raw = serde_json::json!({
                 "type": "llvm.coverage.json.export",
-                "data": [{"files": listed}],
+                "data": [{"files": listed, "totals": {
+                    "lines": {"count": 2 * files.len(), "covered": 2 * files.len()},
+                    "branches": {"count": 0, "covered": 0},
+                }}],
             });
             fs::write(reports.join("coverage.json"), raw.to_string()).expect("json");
             fs::write(reports.join("coverage.lcov"), lcov).expect("lcov");
@@ -5755,6 +5780,7 @@ fn a_totals_only_report_without_file_names_passes_and_gate_refuses_it_as_before(
         &[Gate::Totals],
         Target::Native,
         &env_map(),
+        None,
     );
     assert_eq!(code, 0);
     let judged = Judged::read(
@@ -5853,4 +5879,128 @@ fn an_attribute_macro_on_an_extern_block_is_code() {
     assert!(judged(
         "#[link(name = \"c\")]\nextern \"C\" {\n    #[link_name = \"x\"]\n    fn f();\n}\n"
     ));
+}
+
+/// Set the hit counts of the two lines of every file one execution reports.
+#[cfg(unix)]
+fn hits(case: &RunCase, target: &str, file: &str, first: u8, second: u8) {
+    let reports = case.directory.path().join(target);
+    let name = case.root.join(file).display().to_string();
+    let edit = |report: &str, change: &dyn Fn(String) -> String| {
+        let path = reports.join(report);
+        let text = fs::read_to_string(&path).expect("report");
+        fs::write(path, change(text)).expect("report");
+    };
+    let covered = u8::from(first > 0) + u8::from(second > 0);
+    edit("coverage.lcov", &|text| {
+        text.replace(
+            &format!("SF:{name}\nDA:1,1\nDA:2,1\nLF:2\nLH:2\n"),
+            &format!("SF:{name}\nDA:1,{first}\nDA:2,{second}\nLF:2\nLH:{covered}\n"),
+        )
+    });
+    edit("coverage.txt", &|text| {
+        let mut rows = Vec::new();
+        let mut inside = false;
+        for row in text.split('\n') {
+            inside = (inside && !row.is_empty()) || row == format!("{name}:");
+            rows.push(match row.get(..4) {
+                Some(" 1| ") if inside => format!(" 1| {first}|{}", &row[6..]),
+                Some(" 2| ") if inside => format!(" 2| {second}|{}", &row[6..]),
+                _ => row.to_owned(),
+            });
+        }
+        rows.join("\n")
+    });
+    edit("coverage.json", &|text| {
+        let mut raw: serde_json::Value = serde_json::from_str(&text).expect("json");
+        for item in raw["data"][0]["files"].as_array_mut().expect("files") {
+            if item["filename"] == name.as_str() {
+                item["summary"]["lines"]["covered"] = covered.into();
+            }
+        }
+        raw.to_string()
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn the_wasm_gates_count_what_the_native_execution_of_the_run_covered() {
+    let both = ["src/lib.rs", "src/web.rs"];
+    for gates in [
+        "gates = [\"diff\"]",
+        "gates = [\"source\"]",
+        "gates = [\"totals\"]",
+        "gates = [\"paths\"]\nfull = [\"src\"]",
+    ] {
+        // The wasm tests miss a line the native ones reach: nothing is uncovered.
+        let case = RunCase::new(&["src/web.rs"], &both, &both);
+        hits(&case, "wasm", "src/web.rs", 1, 0);
+        assert_eq!(case.run(gates), 0, "{gates}");
+        // Neither reaches it: refused. The native gates see it first, so the line is one the
+        // native execution does not measure at all.
+        let case = RunCase::new(&["src/web.rs"], &["src/lib.rs"], &both);
+        hits(&case, "wasm", "src/web.rs", 1, 0);
+        assert_eq!(case.run(gates), 1, "{gates}");
+    }
+}
+
+#[test]
+fn what_the_native_execution_covered_counts_line_by_line_and_arm_by_arm() {
+    let key = |line: u64| ("src/lib.rs".to_owned(), line);
+    let arm = |line: u64, id: u64| ("src/lib.rs".to_owned(), line, 0, id);
+    let covered = Covered {
+        lines: BTreeSet::from([key(1), key(2)]),
+        arms: BTreeMap::from([
+            (key(1), BTreeMap::from([((0, 0), true), ((0, 1), false)])),
+            (key(2), BTreeMap::from([((0, 0), true), ((0, 1), true)])),
+        ]),
+    };
+    let mut lines = BTreeMap::from([(key(1), 0), (key(2), 5), (key(3), 0)]);
+    // Line 2 has one arm more here than natively: its arm numbers cannot be compared.
+    let mut branches = BTreeMap::from([
+        (arm(1, 0), 0),
+        (arm(1, 1), 0),
+        (arm(2, 0), 0),
+        (arm(2, 1), 0),
+        (arm(2, 2), 0),
+    ]);
+    let excluded = Excluded {
+        applied: 0,
+        lines: BTreeMap::new(),
+        branches: BTreeMap::new(),
+    };
+    let (added_lines, added_arms, spare) = covered.add(&mut lines, &mut branches, &excluded);
+    assert_eq!((added_lines, added_arms, spare.len()), (1, 1, 0));
+    assert_eq!(
+        lines,
+        BTreeMap::from([(key(1), 1), (key(2), 5), (key(3), 0)])
+    );
+    assert_eq!(
+        branches.values().copied().collect::<Vec<_>>(),
+        [1, 0, 0, 0, 0]
+    );
+    // An exclusion keeps its line as it is and is named as not needed any more.
+    let entry = Exclusion {
+        file: "src/lib.rs".to_owned(),
+        line: 1,
+        source: None,
+        context: None,
+        reason: "r".to_owned(),
+        evidence: None,
+        targets: vec!["wasm".to_owned()],
+        branch: None,
+        evidence_locked: None,
+        evidence_packages: None,
+        evidence_sources: None,
+    };
+    let excluded = Excluded {
+        applied: 1,
+        lines: BTreeMap::from([(key(1), &entry)]),
+        branches: BTreeMap::new(),
+    };
+    let mut lines = BTreeMap::from([(key(1), 0)]);
+    let (added_lines, _, spare) = covered.add(&mut lines, &mut BTreeMap::new(), &excluded);
+    assert_eq!(added_lines, 0);
+    assert_eq!(lines, BTreeMap::from([(key(1), 0)]));
+    assert_eq!(spare, BTreeSet::from(["src/lib.rs:1".to_owned()]));
 }

@@ -11,8 +11,8 @@
 //! changed".
 
 use super::{
-    holds_no_code, is_production_source, resolve_root, source_gaps, unmeasured_source_message,
-    Exclusion, GateContext, Target,
+    holds_no_code, is_production_source, resolve_root, source_gaps_beside,
+    unmeasured_source_message, Exclusion, GateContext, Target,
 };
 use std::ffi::OsStr;
 use std::{
@@ -560,7 +560,15 @@ pub fn diff(
     let environment = &context.environment;
     let base = context.base.as_deref();
     let root = resolve_root(root);
-    let gaps = source_gaps(lcov, raw_json, annotated, &root, exclusions, target)?;
+    let gaps = source_gaps_beside(
+        lcov,
+        raw_json,
+        annotated,
+        &root,
+        exclusions,
+        target,
+        context.elsewhere.as_deref(),
+    )?;
     let env_value = environment
         .get(OsStr::new("CCID_PUSH_BEFORE"))
         .map(|v| v.to_string_lossy().into_owned());

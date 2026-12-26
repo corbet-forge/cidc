@@ -31,7 +31,7 @@ use std::{
     path::{Component, Path, PathBuf},
     process::Command,
     str::FromStr,
-    sync::atomic::Ordering,
+    sync::{atomic::Ordering, Arc},
 };
 use syn::visit::Visit;
 
@@ -1447,6 +1447,114 @@ fn evidence(
     })
 }
 
+/// What the native execution of this run covered. The wasm gates judge line by line only what is not in here, as a merged
+/// LCOV would. A branch arm counts only where both executions have the same arms on its line: arm numbers of different
+/// compilations name the same arms only then.
+#[derive(Debug, Default)]
+pub(crate) struct Covered {
+    lines: BTreeSet<(String, u64)>,
+    arms: BTreeMap<(String, u64), BTreeMap<(u64, u64), bool>>,
+}
+
+impl Covered {
+    fn read(
+        lcov: &str,
+        raw_json: &serde_json::Value,
+        root: &Path,
+    ) -> std::result::Result<Covered, String> {
+        let evidence = evidence(lcov, raw_json, root)?;
+        let mut covered = Covered::default();
+        for (key, count) in evidence.lines {
+            if count > 0 {
+                covered.lines.insert(key);
+            }
+        }
+        for ((file, line, block, id), count) in evidence.branches {
+            covered
+                .arms
+                .entry((file, line))
+                .or_default()
+                .insert((block, id), count > 0);
+        }
+        Ok(covered)
+    }
+
+    /// Count in what the native execution covered, except what an exclusion already accounts for. Returns how many lines
+    /// and branch arms that was, and the exclusions the native execution makes unnecessary.
+    fn add(
+        &self,
+        lines: &mut BTreeMap<(String, u64), u64>,
+        branches: &mut BTreeMap<(String, u64, u64, u64), u64>,
+        excluded: &Excluded<'_>,
+    ) -> (usize, usize, BTreeSet<String>) {
+        let mut spare = BTreeSet::new();
+        let mut added = (0, 0);
+        for (key, count) in lines.iter_mut() {
+            if *count != 0 || !self.lines.contains(key) {
+                continue;
+            }
+            if excluded.lines.contains_key(key) {
+                spare.insert(format!("{}:{}", key.0, key.1));
+            } else {
+                *count = 1;
+                added.0 += 1;
+            }
+        }
+        let mut here: BTreeMap<(String, u64), BTreeSet<(u64, u64)>> = BTreeMap::new();
+        for (file, line, block, id) in branches.keys() {
+            here.entry((file.clone(), *line))
+                .or_default()
+                .insert((*block, *id));
+        }
+        for (key, count) in branches.iter_mut() {
+            let line = (key.0.clone(), key.1);
+            let same = self.arms.get(&line).filter(|arms| {
+                arms.len() == here[&line].len() && arms.keys().all(|arm| here[&line].contains(arm))
+            });
+            if *count != 0 || !same.is_some_and(|arms| arms[&(key.2, key.3)]) {
+                continue;
+            }
+            if excluded.branches.contains_key(key) {
+                spare.insert(format!("{}:{}:{}:{}", key.0, key.1, key.2, key.3));
+            } else {
+                *count = 1;
+                added.1 += 1;
+            }
+        }
+        (added.0, added.1, spare)
+    }
+}
+
+/// Say in one line what the wasm gates take over from the native execution, and name the exceptions that are not needed
+/// any more. Reports that do not hold together say nothing here: the gates refuse them.
+fn say_covered(
+    lcov: &str,
+    raw_json: &serde_json::Value,
+    root: &Path,
+    exclusions: &[Exclusion],
+    covered: &Covered,
+) {
+    let Ok(Evidence {
+        root,
+        mut lines,
+        mut branches,
+        ..
+    }) = evidence(lcov, raw_json, root)
+    else {
+        return;
+    };
+    let Ok(excluded) = excluded(exclusions, Target::Wasm, &root, &lines, &branches) else {
+        return;
+    };
+    let (added_lines, added_arms, spare) = covered.add(&mut lines, &mut branches, &excluded);
+    println!(
+        "wasm: {added_lines} lines and {added_arms} branches the wasm tests do not reach are covered by the native run of this commit"
+    );
+    for place in spare {
+        println!("wasm: exception not needed, the native run covers it: {place}");
+    }
+}
+
 /// The exclusions of one target, each validated and held to the evidence.
 struct Excluded<'a> {
     /// How many exclusions name the target.
@@ -1558,6 +1666,7 @@ pub(crate) struct SourceGaps {
 /// Cross-check the three reports and apply the exclusions of `target`,
 /// returning the uncovered lines and branch arms of each file. An
 /// unreadable, empty or inconsistent report refuses exactly as in [`gate`].
+#[cfg(test)]
 pub(crate) fn source_gaps(
     lcov: &str,
     raw_json: &serde_json::Value,
@@ -1565,6 +1674,19 @@ pub(crate) fn source_gaps(
     root: &Path,
     exclusions: &[Exclusion],
     target: Target,
+) -> std::result::Result<SourceGaps, String> {
+    source_gaps_beside(lcov, raw_json, annotated, root, exclusions, target, None)
+}
+
+/// [`source_gaps`] of an execution beside which `elsewhere` was already covered.
+pub(crate) fn source_gaps_beside(
+    lcov: &str,
+    raw_json: &serde_json::Value,
+    annotated: &str,
+    root: &Path,
+    exclusions: &[Exclusion],
+    target: Target,
+    elsewhere: Option<&Covered>,
 ) -> std::result::Result<SourceGaps, String> {
     let Evidence {
         root,
@@ -1625,6 +1747,9 @@ pub(crate) fn source_gaps(
     }
 
     let excluded = excluded(exclusions, target, &root, &lines, &branches)?;
+    if let Some(covered) = elsewhere {
+        covered.add(&mut lines, &mut branches, &excluded);
+    }
     let mut report = Report::default();
     for ((file, line), entry) in &excluded.lines {
         report
@@ -1720,7 +1845,21 @@ pub fn gate(
     exclusions: &[Exclusion],
     target: Target,
 ) -> std::result::Result<Report, String> {
-    let gaps = source_gaps(lcov, raw_json, annotated, root, exclusions, target)?;
+    gate_beside(lcov, raw_json, annotated, root, exclusions, target, None)
+}
+
+fn gate_beside(
+    lcov: &str,
+    raw_json: &serde_json::Value,
+    annotated: &str,
+    root: &Path,
+    exclusions: &[Exclusion],
+    target: Target,
+    elsewhere: Option<&Covered>,
+) -> std::result::Result<Report, String> {
+    let gaps = source_gaps_beside(
+        lcov, raw_json, annotated, root, exclusions, target, elsewhere,
+    )?;
     if !gaps.missing_lines.is_empty() || !gaps.missing_branches.is_empty() {
         return Err(format!(
             "Uncovered source lines: [{}]; branches: [{}]",
@@ -1756,6 +1895,8 @@ pub struct GateContext {
     pub environment: Environment,
     /// A run of two executions judges unmeasured files once, after both.
     pub defer_unmeasured: bool,
+    /// What the native execution covered, for the wasm gates.
+    pub(crate) elsewhere: Option<Arc<Covered>>,
 }
 
 impl GateContext {
@@ -1768,6 +1909,7 @@ impl GateContext {
             full: config.full.clone().unwrap_or_default(),
             environment,
             defer_unmeasured: false,
+            elsewhere: None,
         }
     }
 }
@@ -1787,6 +1929,8 @@ pub struct TotalsExclusions<'a> {
     pub root: &'a Path,
     pub exclusions: &'a [Exclusion],
     pub target: Target,
+    /// What the native execution covered, when this is the wasm one of a run.
+    pub(crate) elsewhere: Option<&'a Covered>,
 }
 
 /// Emitted lines or branch arms of one file or unit: `[executed, emitted, excluded]`.
@@ -1809,7 +1953,7 @@ fn accounted(
     raw_json: &serde_json::Value,
     declared: &TotalsExclusions<'_>,
 ) -> std::result::Result<Vec<[Tally; 2]>, String> {
-    let evidence = evidence(declared.lcov, raw_json, declared.root)?;
+    let mut evidence = evidence(declared.lcov, raw_json, declared.root)?;
     let excluded = excluded(
         declared.exclusions,
         declared.target,
@@ -1817,6 +1961,9 @@ fn accounted(
         &evidence.lines,
         &evidence.branches,
     )?;
+    if let Some(covered) = declared.elsewhere {
+        covered.add(&mut evidence.lines, &mut evidence.branches, &excluded);
+    }
     let mut per_file: BTreeMap<&str, [Tally; 2]> = BTreeMap::new();
     for ((file, _), count) in &evidence.lines {
         let tally = &mut per_file.entry(file.as_str()).or_default()[0];
@@ -1958,12 +2105,13 @@ fn totals_with(
     exclusions: Option<&TotalsExclusions<'_>>,
 ) -> std::result::Result<Vec<String>, String> {
     let declared = exclusions.filter(|declared| {
-        declared.exclusions.iter().any(|entry| {
-            entry
-                .targets
-                .iter()
-                .any(|name| name == declared.target.as_str())
-        })
+        declared.elsewhere.is_some()
+            || declared.exclusions.iter().any(|entry| {
+                entry
+                    .targets
+                    .iter()
+                    .any(|name| name == declared.target.as_str())
+            })
     });
     let accounted = match declared {
         Some(declared) => Some(accounted(raw_json, declared)?),
@@ -3005,6 +3153,7 @@ fn run_gates(
     gates: &[Gate],
     target: Target,
     environment: &Environment,
+    elsewhere: Option<&Arc<Covered>>,
 ) -> (u8, Option<FloorPlan>, BTreeSet<String>) {
     let mut texts = Vec::new();
     for name in REPORTS {
@@ -3026,60 +3175,85 @@ fn run_gates(
     };
     let mut context = GateContext::from_config(config, environment.clone(), None);
     context.defer_unmeasured = config.wasm.is_some();
+    context.elsewhere = elsewhere.cloned();
+    let elsewhere = elsewhere.map(Arc::as_ref);
+    if let Some(covered) = elsewhere {
+        say_covered(&texts[1], &raw, root, &config.exclusions, covered);
+    }
     let mut plan: Option<FloorPlan> = None;
     let mut measured: BTreeSet<String> = BTreeSet::new();
     for selected in gates {
-        let outcome =
-            match selected {
-                Gate::Totals => {
-                    let declared_exclusions = TotalsExclusions {
-                        lcov: &texts[1],
-                        root,
-                        exclusions: &config.exclusions,
-                        target,
-                    };
-                    // Beside a new gate `produce` judges the sources, over both stages.
-                    let required = config.require_sources.as_ref().filter(|_| !strict(gates));
-                    totals(
-                        &raw,
-                        required.map(|directory| root.join(directory)).as_deref(),
-                        Some(&declared_exclusions),
-                    )
-                }
-                Gate::Diff => diff_gate(
-                    &texts[1],
-                    &raw,
-                    &texts[2],
+        let outcome = match selected {
+            Gate::Totals => {
+                let declared_exclusions = TotalsExclusions {
+                    lcov: &texts[1],
                     root,
-                    &config.exclusions,
+                    exclusions: &config.exclusions,
                     target,
-                    &context,
-                ),
-                Gate::Source => gate(&texts[1], &raw, &texts[2], root, &config.exclusions, target)
-                    .map(|r| r.output),
-                Gate::Floor => {
-                    source_gaps(&texts[1], &raw, &texts[2], root, &config.exclusions, target)
-                        .and_then(|gaps| {
-                            measured = gaps.files.clone();
-                            plan = Some(floor_lower_plan(&gaps.gaps, root, target, &context)?);
-                            Ok(vec![])
-                        })
-                }
-                Gate::Paths => paths_gate(
-                    &texts[1],
+                    elsewhere,
+                };
+                // Beside a new gate `produce` judges the sources, over both stages.
+                let required = config.require_sources.as_ref().filter(|_| !strict(gates));
+                totals(
                     &raw,
-                    &texts[2],
-                    root,
-                    &config.exclusions,
-                    target,
-                    &context,
-                ),
-            };
+                    required.map(|directory| root.join(directory)).as_deref(),
+                    Some(&declared_exclusions),
+                )
+            }
+            Gate::Diff => diff_gate(
+                &texts[1],
+                &raw,
+                &texts[2],
+                root,
+                &config.exclusions,
+                target,
+                &context,
+            ),
+            Gate::Source => gate_beside(
+                &texts[1],
+                &raw,
+                &texts[2],
+                root,
+                &config.exclusions,
+                target,
+                elsewhere,
+            )
+            .map(|r| r.output),
+            Gate::Floor => source_gaps_beside(
+                &texts[1],
+                &raw,
+                &texts[2],
+                root,
+                &config.exclusions,
+                target,
+                elsewhere,
+            )
+            .and_then(|gaps| {
+                measured = gaps.files.clone();
+                plan = Some(floor_lower_plan(&gaps.gaps, root, target, &context)?);
+                Ok(vec![])
+            }),
+            Gate::Paths => paths_gate(
+                &texts[1],
+                &raw,
+                &texts[2],
+                root,
+                &config.exclusions,
+                target,
+                &context,
+            ),
+        };
         // What the new gates and their required sources look at.
         if strict(gates) && selected != &Gate::Floor {
-            if let Ok(gaps) =
-                source_gaps(&texts[1], &raw, &texts[2], root, &config.exclusions, target)
-            {
+            if let Ok(gaps) = source_gaps_beside(
+                &texts[1],
+                &raw,
+                &texts[2],
+                root,
+                &config.exclusions,
+                target,
+                elsewhere,
+            ) {
                 measured = gaps.files;
             }
         }
@@ -3215,7 +3389,7 @@ fn produce(
     let mut plans: Vec<FloorPlan> = Vec::new();
     let mut measured: BTreeSet<String> = BTreeSet::new();
     if matches!(outcome, Ok(0)) {
-        let (code, plan, files) = run_gates(root, root, config, gates, target, environment);
+        let (code, plan, files) = run_gates(root, root, config, gates, target, environment, None);
         outcome = Ok(code);
         plans.extend(plan);
         measured = files;
@@ -3227,7 +3401,10 @@ fn produce(
                     "[coverage.wasm] runs with --target native: the wasm execution is gated as wasm itself",
                 ));
             }
-            let (code, plan, files) = wasm_stage(root, wasm, config, gates, &child, &parent)?;
+            // Read before the wasm command runs: nothing it writes can change what counts.
+            let native = native_covered(root);
+            let (code, plan, files) =
+                wasm_stage(root, wasm, config, gates, &child, &parent, native.as_ref())?;
             outcome = Ok(code);
             plans.extend(plan);
             measured.extend(files);
@@ -3269,6 +3446,22 @@ fn produce(
     outcome
 }
 
+/// What the native reports of this run cover; without them the wasm execution is judged by its own alone, and it says so.
+fn native_covered(root: &Path) -> Option<Arc<Covered>> {
+    let read = |name: &str| fs::read_to_string(root.join(name)).map_err(|error| error.to_string());
+    let covered = read(REPORTS[0]).and_then(|json| {
+        let raw = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+        Covered::read(&read(REPORTS[1])?, &raw, root)
+    });
+    match covered {
+        Ok(covered) => Some(Arc::new(covered)),
+        Err(error) => {
+            println!("wasm: judged by its own reports alone, no native report: {error}");
+            None
+        }
+    }
+}
+
 /// The unmeasured files of the `diff` and `paths` gates, judged against what
 /// the native and the wasm execution measured together.
 fn unmeasured_in_both(
@@ -3308,6 +3501,7 @@ fn wasm_stage(
     gates: &[Gate],
     child: &Environment,
     parent: &Path,
+    native: Option<&Arc<Covered>>,
 ) -> Result<(u8, Option<FloorPlan>, BTreeSet<String>)> {
     let out = tempfile::Builder::new()
         .prefix("ccid-coverage-wasm-")
@@ -3357,6 +3551,7 @@ fn wasm_stage(
             gates,
             Target::Wasm,
             child,
+            native,
         )),
         Ok(false) => Ok((1, None, BTreeSet::new())),
         Err(error) => Err(error),

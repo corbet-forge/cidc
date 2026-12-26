@@ -10,7 +10,7 @@
 
 use super::diff::floor_moves;
 use super::{
-    holds_no_code, production_path, production_sources_below, resolve_root, source_gaps,
+    holds_no_code, production_path, production_sources_below, resolve_root, source_gaps_beside,
     unmeasured_source_message, Exclusion, GateContext, Target,
 };
 use std::{
@@ -252,7 +252,15 @@ pub fn floor(
     context: &GateContext,
 ) -> Result<Vec<String>, String> {
     let root = resolve_root(root);
-    let gaps = source_gaps(lcov, raw_json, annotated, &root, exclusions, target)?;
+    let gaps = source_gaps_beside(
+        lcov,
+        raw_json,
+        annotated,
+        &root,
+        exclusions,
+        target,
+        context.elsewhere.as_deref(),
+    )?;
     let rows = read_floor(&root, target)?;
     let (moves, no_base) = known_moves(&root, context);
     judge_floor(&rows, &gaps.gaps, &root, &moves, no_base.as_deref())?;
@@ -350,7 +358,15 @@ pub fn floor_write(
     context: &GateContext,
 ) -> Result<FloorWrite, String> {
     let root = resolve_root(root);
-    let gaps = source_gaps(lcov, raw_json, annotated, &root, exclusions, target)?;
+    let gaps = source_gaps_beside(
+        lcov,
+        raw_json,
+        annotated,
+        &root,
+        exclusions,
+        target,
+        context.elsewhere.as_deref(),
+    )?;
     let path = floor_file(&root, target);
     let rows = match fs::read_to_string(&path) {
         Ok(text) => parse_floor(&text, &root)?,
@@ -465,7 +481,15 @@ pub fn paths(
     if full.is_empty() {
         return Err("full must name at least one file or folder".to_owned());
     }
-    let gaps = source_gaps(lcov, raw_json, annotated, &root, exclusions, target)?;
+    let gaps = source_gaps_beside(
+        lcov,
+        raw_json,
+        annotated,
+        &root,
+        exclusions,
+        target,
+        context.elsewhere.as_deref(),
+    )?;
     let mut refusals: Vec<String> = Vec::new();
     let mut checked: BTreeSet<String> = BTreeSet::new();
     for entry in full {

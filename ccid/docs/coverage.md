@@ -111,8 +111,14 @@ directory ccid removes afterwards. The command runs the wasm tests instrumented 
 browser runner and its fixtures, see [fixtures.md](fixtures.md)) and writes `coverage.json`,
 `coverage.lcov` and `coverage.txt` there. The same `gates` read them with target `wasm`: an exclusion with
 `targets = ["wasm"]` applies to this execution, one with `["native"]` does not, and each execution is
-judged by its own reports. A line that only the wasm tests reach therefore no longer has to be excluded
-from the native run, and the repository needs no separate wasm gate. The native execution must pass first;
+judged by its own reports and by what the native execution covered, as in a merged LCOV: a line that the
+native reports of the same run count as reached is not uncovered for the wasm gates, and neither is a branch
+arm where both executions have the same arms on its line. A line that only exists under `cfg(wasm32)` is in
+no native report and is judged by the wasm tests alone. A line that only the wasm tests reach therefore no
+longer has to be excluded from the native run, one that only the native tests reach no longer from the wasm
+one, and the repository needs no separate wasm gate. The run says in one line how much it took over and names
+each exception for `wasm` that is not needed any more (it is not refused). `ccid coverage gate`, `floor` and
+`diff` on finished reports know only their own reports. The native execution must pass first;
 a failing command or gate is exit 1. `[coverage.wasm]` needs `--target native` (the default).
 
 ### Several runs: `runs`

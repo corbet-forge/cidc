@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `coverage run`: the wasm gates count what the native execution of the same run covered, line by line and arm by arm, so only what neither reaches is uncovered. Exceptions for `wasm` that this makes unnecessary are named, not refused.
 - `job-run` takes `CCID_FETCH_TOKEN_*` and `CCID_FETCH_KEY_*` out of its environment before it starts anything, and on Linux closes itself to other processes of its account while it holds them: a `[runtime]` setup step inherited them, and a job could read them from `/proc/<pid>/environ` while `job-run` stayed alive (`portable-paths` folded into the job).
 - A `[[tools]]` entry may name a `fetch_token`, a registry read token as in a job's `fetch_tokens`, to fetch a file from the job's own forge that is not readable anonymously. `ccid render` refuses it where a job does not run on `linux` or `[release]` is declared. An older ccid refuses the key. See `docs/job-runtime.md`.
 - `ccid render` takes the floor file of each coverage target the manifest measures (`.ci/coverage-floor.native.tsv`, and `.wasm.tsv` with `[coverage.wasm]`) as its own when `[coverage] gates` holds `floor`; a repository need not list it in `[surface] keep`.
