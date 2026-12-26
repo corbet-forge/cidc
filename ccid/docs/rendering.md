@@ -113,6 +113,10 @@ for one repository; who owns it is the forge's declaration of Actions secrets, n
 to the other processes of its account: they can read neither the environment it was started with (`/proc/<pid>/environ`)
 nor its memory.
 
+What stays true: the workflow step before `job-run` (its shell, `curl`, `jq` and `ccid source-revision`) holds these
+secrets readably, and so does `job-run` itself in the first instant, before it closes itself. macOS has no such closing.
+The fetch process holds its token while it runs. `CCID_FORGE_TOKEN`, the job token, stays in `job-run`'s environment.
+
 #### The job token, and a private git dependency
 
 What the forge lets the job token do was tested on 2026-12-18 in throwaway repositories (Forgejo 17.0.2; all deleted):

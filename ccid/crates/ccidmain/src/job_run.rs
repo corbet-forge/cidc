@@ -1967,12 +1967,13 @@ fn supervise(command: &mut Command) -> std::io::Result<CommandEnd> {
 }
 
 pub fn run(options: &Options, pace: &Pace) -> Result<ExitCode> {
+    // First of all: the checks below already start git.
+    let secrets = Secrets::take()?;
     // R10/R11: the CI of a contributed project never runs on our compute, from a forge event or from a source export.
     crate::contributed::refuse_repository("job-run", &options.server_url, &options.repository)?;
     if let Some(source) = &options.local {
         crate::contributed::refuse_working_copy("job-run", source)?;
     }
-    let secrets = Secrets::take()?;
     let token = std::env::var("CCID_FORGE_TOKEN").ok();
     if token.is_none() && options.local.is_none() {
         return Err(failure("CCID_FORGE_TOKEN (the job token) is required"));

@@ -401,6 +401,16 @@ fn job_run_leaves_no_trace_of_a_fetch_token_to_other_processes() {
          { cat /proc/$PPID/environ 2>/dev/null | tr '\\0' '\\n' | grep -a 'canary-value-' || true; } >> \"$OUT.seen\"\n\
          echo fetch >> \"$OUT.order\"\n",
     );
+    // With a placement copy `--local` asks git for the remotes before anything else: the first program job-run starts.
+    let placement = root.join("placement.json");
+    fs::write(
+        &placement,
+        r#"{"version":1,"default":"https://forge.example","primaries":{},"native":{"schema":1,
+"source":{"origin":"https://forge.example","token_env":"T"},"repositories":[],
+"contributed":[{"name":"their-project","upstream":"https://github.com/someone/their-project",
+"forks":["https://forge.example/me/their-project"]}]}}"#,
+    )
+    .unwrap();
     let out = root.join("out");
     let path = format!(
         "{}:{}",
@@ -427,7 +437,7 @@ fn job_run_leaves_no_trace_of_a_fetch_token_to_other_processes() {
         .env("CCID_FETCH_TOKEN_EXAMPLE_CRATES", "canary-value-7f3a")
         .env("PATH", &path)
         .env("OUT", &out)
-        .env_remove("CCID_PLACEMENT_FILE")
+        .env("CCID_PLACEMENT_FILE", &placement)
         .env_remove("CARGO_NET_OFFLINE")
         .output()
         .unwrap();
