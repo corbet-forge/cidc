@@ -997,6 +997,29 @@ mod tests {
         assert_eq!(event["event"], "memory-pressure");
     }
 
+    /// Both waits of `admit` are waiting: for the pressure to fall, and while admission is refused.
+    #[test]
+    fn a_wait_for_pressure_or_for_admission_is_waiting() {
+        let before = ccidl::wait::ledger();
+        let gate = gate_file("memory-waiting");
+        let until = Instant::now() + Duration::from_millis(100);
+        memory_gate(10.0, until, Some(&gate), &quick(), &mut readings(&[50.0])).unwrap();
+        assert!(ccidl::wait::since(&before)["memory-pressure"] >= Duration::from_millis(100));
+
+        // More memory than any machine has: refused until the wait is over.
+        let folder = tempfile::tempdir().unwrap();
+        let mut environment: Environment = [
+            ("CI_MIN_AVAILABLE_MB", "999999999"),
+            ("CI_ADMISSION_WAIT_SECONDS", "1"),
+            ("CI_ADMISSION_DIR", folder.path().to_str().unwrap()),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.into(), value.into()))
+        .collect();
+        assert!(admit(&mut environment).is_err());
+        assert!(ccidl::wait::since(&before)["admission"] >= Duration::from_millis(500));
+    }
+
     #[test]
     fn a_wait_that_runs_out_starts_the_check_anyway() {
         let mut read = readings(&[50.0]);

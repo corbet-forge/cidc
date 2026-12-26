@@ -729,6 +729,13 @@ fn two_jobs_sharing_a_cargo_home_both_run_once_its_lock_is_free() {
         let output = job.wait_with_output().unwrap();
         assert!(output.status.success(), "{output:?}");
         assert_eq!(fs::read_to_string(out).unwrap(), "ran\n");
+        // The wait for cargo's lock is told as waiting in the job's line.
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            said.contains("waiting for the lock cargo's fetch waits for")
+                && said.contains("(largest cause cargo-lock; "),
+            "{said}"
+        );
     }
 }
 

@@ -1315,6 +1315,8 @@ where
     // live probes plus ancestry at most once per receipt generation.
     // Unknown proof always means "build", never "attach".
     let mut examined = AttachCache::default();
+    let before = ccidl::wait::ledger();
+    let mut waiting = None;
     // Fast path: a completed receipt may already cover this trigger
     // (idempotent re-delivery or a build that finished during settle).
     if let Some(outcome) =
@@ -1330,6 +1332,9 @@ where
         }
         match try_lock_file(&dir.join("exec.lock"), 0, overall)? {
             Some(_held) => {
+                drop(waiting.take());
+                // What was waited is not taken from the time to build and to record the build.
+                let overall = credited(overall, &before);
                 // Freeze the admitted set under the notification lock before
                 // any resolution: events arriving during `build` stay pending.
                 // The lock wait is capped by the caller's overall deadline.
@@ -1370,6 +1375,9 @@ where
                 // the cached examination skips repeated live git probes,
                 // runtime probes, and ancestry fetches until a new receipt
                 // generation lands. The poll interval itself is unchanged.
+                waiting.get_or_insert_with(|| {
+                    ccidl::wait::begin("push-lock", "the build another push holds", None)
+                });
                 std::thread::sleep(Duration::from_millis(ATTACH_POLL_MILLIS));
                 if let Some(outcome) =
                     try_attach_cached(&dir, spec, &spec.trigger, policy, overall, &mut examined)?
@@ -1380,6 +1388,13 @@ where
             }
         }
     }
+}
+
+/// `deadline`, later by what was waited since `before`: a push's time limit is for its work.
+fn credited(deadline: Instant, before: &ccidl::wait::Ledger) -> Instant {
+    let waited = ccidl::wait::total(&ccidl::wait::since(before));
+    let limit = deadline.checked_add(waited).unwrap_or(deadline);
+    ccidl::wait::credit(deadline, waited, limit)
 }
 
 fn record_receipt(
@@ -1515,11 +1530,12 @@ pub fn push_run(
         .checked_add(Duration::from_secs(timeout_secs))
         .ok_or_else(|| failure("Push run deadline is out of range"))?;
     let policy = ProductionPolicy;
+    let before = ccidl::wait::ledger();
     run_push_with(
         &spec,
         // Production glue: the graph build returns the gate-merged runtime
         // plus per-source branches directly in `BuildOutput`.
-        |_| production_build(&spec, overall),
+        |_| production_build(&spec, credited(overall, &before)),
         &policy,
         QUIET_SECS,
         MAX_SECS,
@@ -1545,7 +1561,9 @@ fn production_build(spec: &PushSpec, overall: Instant) -> Result<BuildOutput> {
     // Admission gates resource pressure before anything expensive, exactly
     // like execute-job. Attach-only callers never reach here.
     let mut environment: crate::Environment = std::env::vars_os().collect();
+    let before = ccidl::wait::ledger();
     crate::admission::admit(&mut environment)?;
+    let overall = credited(overall, &before);
     let budget = crate::budget(&environment)?;
     let deadline = Instant::now()
         .checked_add(Duration::from_secs(budget.timeout))
@@ -2966,6 +2984,45 @@ mod tests {
         ] {
             assert!(crate::jobs::validate_refresh(&bad).is_err());
         }
+    }
+
+    /// A push that waits for another build keeps its time limit for its own work: here the wait and the build are
+    /// each below the limit and together above it, and the build is still recorded.
+    #[test]
+    fn a_wait_for_another_build_is_waiting_and_not_the_pushs_time() {
+        let sha = "a".repeat(40);
+        let (_guard, spec) = setup(consumer_trigger(&sha));
+        let spec = PushSpec {
+            timeout_secs: 3,
+            ..spec
+        };
+        let dir = namespace_dir(
+            &spec.cache_root,
+            &spec.consumer_url,
+            &spec.consumer_branch,
+            &spec.job,
+        )
+        .unwrap();
+        let held = try_lock_file(
+            &dir.join("exec.lock"),
+            0,
+            Instant::now() + Duration::from_secs(1),
+        )
+        .unwrap()
+        .unwrap();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            drop(held);
+        });
+        let body = body(spec.trigger.clone(), "pass", &[]);
+        let build = move |_: u64| {
+            std::thread::sleep(Duration::from_secs(2));
+            Ok(output_for(body.clone()))
+        };
+        let before = ccidl::wait::ledger();
+        run_push_with(&spec, build, &fake_policy_live(&sha), 0, 1).unwrap();
+        holder.join().unwrap();
+        assert!(ccidl::wait::since(&before)["push-lock"] >= Duration::from_secs(1));
     }
 
     #[test]

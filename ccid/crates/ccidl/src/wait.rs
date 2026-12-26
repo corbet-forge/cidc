@@ -21,6 +21,7 @@ const GATE_QUIET: Duration = Duration::from_secs(1);
 thread_local! {
     static LEDGER: RefCell<Ledger> = RefCell::default();
     static GATE: RefCell<Option<Pending>> = const { RefCell::new(None) };
+    static TOLD: RefCell<Option<Told>> = const { RefCell::new(None) };
     static DEPTH: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -135,8 +136,85 @@ pub fn gate(cause: &'static str, what: impl Into<String>, mark: &Path) -> Gate {
     Gate(())
 }
 
-/// The wait that just ended, once. A wait that lasts is announced here.
+/// The waits of other processes below the running command, followed through the file they tell them in.
+struct Told {
+    file: PathBuf,
+    /// Up to where time is already counted: waits that overlap count once.
+    until: u128,
+}
+
+/// Follows a file of waits until it is dropped.
+pub struct Followed(());
+
+pub fn follow(file: &Path) -> Followed {
+    TOLD.with(|told| {
+        *told.borrow_mut() = Some(Told {
+            file: file.to_owned(),
+            until: 0,
+        });
+    });
+    Followed(())
+}
+
+impl Drop for Followed {
+    fn drop(&mut self) {
+        told_since_last();
+        TOLD.with(|told| told.borrow_mut().take());
+    }
+}
+
+fn millis(time: SystemTime) -> u128 {
+    time.duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |time| time.as_millis())
+}
+
+/// In a process below a check: tell the check that this process waited from `from` until now.
+pub fn tell(file: &Path, from: SystemTime) {
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+    {
+        let _ = writeln!(file, "{} {}", millis(from), millis(SystemTime::now()));
+    }
+}
+
+fn told_since_last() -> Option<Duration> {
+    TOLD.with(|told| {
+        let mut told = told.borrow_mut();
+        let told = told.as_mut()?;
+        let text = std::fs::read_to_string(&told.file).ok()?;
+        let mut waits: Vec<(u128, u128)> = text
+            .lines()
+            .filter_map(|line| {
+                let (from, to) = line.split_once(' ')?;
+                Some((from.parse().ok()?, to.parse().ok()?))
+            })
+            .collect();
+        waits.sort_unstable();
+        let mut new = 0;
+        for (from, to) in waits {
+            new += to.saturating_sub(from.max(told.until));
+            told.until = told.until.max(to);
+        }
+        let new = Duration::from_millis(u64::try_from(new).ok()?);
+        (!new.is_zero()).then(|| {
+            add("typescript-lock", new);
+            new
+        })
+    })
+}
+
+/// The wait that just ended, once: behind a gate, or told by a process below. A lasting gate is announced here.
 pub fn poll() -> Option<Duration> {
+    match (gate_ended(), told_since_last()) {
+        (Some(gate), Some(told)) => Some(gate + told),
+        (gate, told) => gate.or(told),
+    }
+}
+
+fn gate_ended() -> Option<Duration> {
     GATE.with(|gate| {
         let mut gate = gate.borrow_mut();
         let pending = gate.as_mut()?;

@@ -587,3 +587,19 @@ fn the_test_environment_is_never_on_a_runner() {
     let env = environment_from(process, Path::new("/nonexistent"));
     assert!(!crate::cached_verdict::on_runner(&env), "{env:?}");
 }
+
+/// A held store lock is a wait, under its own cause, and the store goes on once it is free.
+#[test]
+fn a_wait_for_the_output_store_lock_is_waiting() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("store.lock");
+    let held = lock_file(&path).unwrap();
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(held);
+    });
+    let before = ccidl::wait::ledger();
+    lock_file(&path).unwrap();
+    holder.join().unwrap();
+    assert!(ccidl::wait::since(&before)["store-lock"] >= Duration::from_millis(200));
+}

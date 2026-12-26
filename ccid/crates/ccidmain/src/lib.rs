@@ -988,7 +988,11 @@ fn run_checks_inner(
                         if index == usize::from(check.install.unwrap_or(true)) {
                             typescript = typescript_cache::TypeScriptCache::prepare(&mut runner);
                         }
+                        let before = ccidl::wait::ledger();
                         runner.run(&command, false)?;
+                        // What a wrapper below waited for is not taken from the commands after it.
+                        let _ = ccidl::wait::poll();
+                        runner.extend(ccidl::wait::total(&ccidl::wait::since(&before)));
                     }
                     drop(typescript);
                 }

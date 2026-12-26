@@ -1447,6 +1447,25 @@ fn executor_semantics(environment: &Environment) -> String {
 mod epoch_tests {
     use super::*;
 
+    /// The executor waits for another run of the same key inside itself and reports it: that is waiting, and the time
+    /// for it is in the room the executor gets (the test below).
+    #[test]
+    fn a_wait_for_an_identical_run_is_waiting() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir_all(folder.path().join(".ccid")).unwrap();
+        fs::write(
+            folder.path().join(".ccid/cache-metrics.json"),
+            r#"{"checks":[{"check":"a","wait_seconds":5.0},{"check":"b","wait_seconds":0.2}]}"#,
+        )
+        .unwrap();
+        let before = ccidl::wait::ledger();
+        enter_identical_run_waits(folder.path());
+        assert_eq!(
+            ccidl::wait::since(&before),
+            ccidl::wait::Ledger::from([("identical-run".to_owned(), Duration::from_secs(5))])
+        );
+    }
+
     /// The executor gets twice the time limit, the task's ccid the limit itself again.
     #[test]
     fn the_executor_has_room_for_waiting_and_the_work_keeps_its_limit() {

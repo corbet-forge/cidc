@@ -4437,3 +4437,17 @@ fn a_commit_with_another_tree_than_the_checkout_reads_and_stores_no_pass() {
     told(&"1".repeat(40)).unwrap();
     assert_eq!((run.runs(), store()), (4, 1));
 }
+
+#[test]
+fn a_wait_for_a_verdict_record_lock_is_waiting() {
+    let folder = tempfile::tempdir().unwrap();
+    let held = lock_key(folder.path(), "key").unwrap();
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(held);
+    });
+    let before = ccidl::wait::ledger();
+    lock_key(folder.path(), "key").unwrap();
+    holder.join().unwrap();
+    assert!(ccidl::wait::since(&before)["store-lock"] >= std::time::Duration::from_millis(200));
+}

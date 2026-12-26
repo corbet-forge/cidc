@@ -9,6 +9,7 @@ use std::{
     fs::{self, OpenOptions},
     path::{Path, PathBuf},
     process::{Command, ExitCode},
+    time::{Instant, SystemTime},
 };
 
 const CONFIG: &str = "CCID_TYPESCRIPT_CACHE_CONFIG";
@@ -19,9 +20,13 @@ struct Config {
     cache: PathBuf,
     compiler: PathBuf,
     node: PathBuf,
+    /// Where the wrapper tells the check what it waited.
+    waits: PathBuf,
 }
 
 pub struct TypeScriptCache {
+    /// Dropped before the folder of the file it follows.
+    waited: Option<ccidl::wait::Followed>,
     original: PathBuf,
     alias: PathBuf,
     _directory: tempfile::TempDir,
@@ -79,16 +84,19 @@ impl TypeScriptCache {
                 cache,
                 compiler,
                 node,
+                waits: directory.path().join("waits"),
             };
             fs::write(&file, serde_json::to_vec(&config)?)?;
             let binary = std::env::current_exe()?;
             fs::rename(&alias, &original)?;
-            let guard = Self {
+            let mut guard = Self {
+                waited: None,
                 original,
                 alias,
                 _directory: directory,
             };
             std::os::unix::fs::symlink(binary, &guard.alias)?;
+            guard.waited = Some(ccidl::wait::follow(&config.waits));
             environment.insert(CONFIG.into(), file.into_os_string());
             Ok(Some(guard))
         }
@@ -238,8 +246,15 @@ fn prepare_state(
         .truncate(false)
         .open(config.cache.join(format!("{key}.lock")))?;
     if lock.try_lock().is_err() {
-        let _waiting = ccidl::wait::begin("typescript-lock", "the TypeScript cache lock", None);
+        // This is the wrapper's own process: the check above hears of the wait through its file.
+        eprintln!("ccid: waiting for the TypeScript cache lock");
+        let (from, since) = (SystemTime::now(), Instant::now());
         lock.lock()?;
+        ccidl::wait::tell(&config.waits, from);
+        eprintln!(
+            "ccid: waited {:.1} s for the TypeScript cache lock",
+            since.elapsed().as_secs_f64()
+        );
     }
     let state = config
         .root

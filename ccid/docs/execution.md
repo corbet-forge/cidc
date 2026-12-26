@@ -180,14 +180,16 @@ in one when it ends:
 
 | cause | what is waited for | what bounds the wait |
 |---|---|---|
-| `heavy-eval` | the machine's heavy-eval lock | nothing in ccid; the forge's job timeout |
+| `heavy-eval` | the machine's heavy-eval lock | no bound in ccid: the forge's job timeout bounds it |
 | `admission` | `cida admit run`; the admission ledger and reservation | the check's time limit, cida's own wait, `CI_ADMISSION_WAIT_SECONDS` |
 | `memory-pressure` | the memory pressure gate | `CI_ADMISSION_WAIT_SECONDS` |
 | `target-lock` | a target directory the caller named | the check's time limit |
 | `toolchain-lock`, `runtime-state-lock` | the shared toolchain, the job state | `CI_TIMEOUT` |
 | `source-slot` | a free source slot | the slot timeout of `job-run` |
 | `cargo-lock` | a lock cargo reports while `job-run` fetches (not inside a check's own commands) | `CCID_FETCH_TIMEOUT` |
-| `push-lock`, `store-lock`, `typescript-lock` | coalescing, verdict and output stores, TypeScript state | their own limits, `typescript-lock` none |
+| `push-lock` | another push's build and state | the push's time limit |
+| `store-lock` | the verdict and output stores | the stores' own limits |
+| `typescript-lock` | the TypeScript state, inside a check's command | the check's time limit, which ends the command |
 | `identical-run` | another run of the same result-cache key | twice the check's time limit |
 
 A wait that ends before the deadline it began under is added back to the check's deadline, so `CI_TIMEOUT` bounds
