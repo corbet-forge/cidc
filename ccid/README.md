@@ -273,7 +273,18 @@ still requires coherent locked metadata and rejects direct compatibility breaks.
 Nix modes are `native`, `named`, `eval`, `list`, and `all-systems`. Every mode
 first verifies a nonempty native check inventory. `eval` evaluates all systems
 without building; it is not foreign runtime evidence. `all-systems` requires
-appropriate builders. Put VM, graphical, native-platform and publication
+appropriate builders.
+
+The inventory is listed once per checkout: a later step of a job (`list` after
+`native`, say) takes the names from a record in the git directory and does not
+evaluate the flake again; a step that only lists then takes no heavy-eval lock.
+The record counts only for the same tracked content, lock file, Nix version,
+system, evaluation arguments and `NIX_CONFIG`. Otherwise the flake is evaluated
+as before, and `nix-inventory-evaluated-again` says why. `nix flake check` and
+`nix build` still evaluate on their own: they check outputs that the names of the
+checks do not cover.
+
+Put VM, graphical, native-platform and publication
 checks in separately named explicit lanes; a generic native check must not
 accidentally build a distribution's entire image matrix.
 

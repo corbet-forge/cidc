@@ -1,4 +1,5 @@
 //! Check-specific command builders and validation.
+use crate::nix_inventory::Record;
 use crate::{event, failure, strings, validate_command, value, Check, Environment, Result, Runner};
 use serde_json::json;
 use std::{ffi::OsString, fs, path::Path};
@@ -187,10 +188,6 @@ pub(crate) fn nix_check(check: &Check, runner: &mut Runner) -> Result<()> {
         ));
     }
     let mode = nix_mode(check)?;
-    // The inventory evaluation and the flake check are the heavy whole-flake steps: serialised per machine (heavy_lock.rs), held until this function returns.
-    let before = ccidl::wait::ledger();
-    let lock = heavy_lock("nix flake check")?;
-    runner.credit(ccidl::wait::total(&ccidl::wait::since(&before)));
     let system = match &runner.nix_inventory {
         Some((system, _)) => system.clone(),
         None => runner.run(
@@ -206,14 +203,49 @@ pub(crate) fn nix_check(check: &Check, runner: &mut Runner) -> Result<()> {
         )?,
     };
     let command = nix_check_command(check, mode, &system)?;
-    if let Some((_, inventory)) = &runner.nix_inventory {
-        nix_inventory_matches(check, mode, inventory)?;
-        event(json!({"event":"nix-inventory", "system":system, "checks":inventory, "mode":mode}));
-        if let Some(command) = command {
-            heavy_step(runner, &lock, command)?;
+    let listing_arguments = strings(&[
+        "eval",
+        "--no-update-lock-file",
+        "--json",
+        &format!(".#checks.{system}"),
+        "--apply",
+        "builtins.attrNames",
+    ]);
+    // What an earlier step of this work listed, if this is still what it listed it from (nix_inventory.rs).
+    let mut record = Record::of(runner, &system, &listing_arguments);
+    let mut known = runner
+        .nix_inventory
+        .as_ref()
+        .map(|(_, names)| (names.clone(), false));
+    if known.is_none() {
+        known = record.as_mut().and_then(Record::read);
+    }
+    // The inventory evaluation and the flake check are the heavy whole-flake steps: serialised per machine (heavy_lock.rs), held until this function returns.
+    // A step that only lists what is already listed does neither, and waits for nobody.
+    let mut lock = None;
+    if known.is_none() || command.is_some() {
+        let before = ccidl::wait::ledger();
+        lock = Some(heavy_lock("nix flake check")?);
+        runner.credit(ccidl::wait::total(&ccidl::wait::since(&before)));
+        // Another step may have listed them while this one waited.
+        if known.is_none() {
+            known = record.as_mut().and_then(Record::read);
+        }
+    }
+    if let Some((inventory, reused)) = known {
+        nix_inventory_matches(check, mode, &inventory)?;
+        runner.nix_inventory = Some((system.clone(), inventory.clone()));
+        event(
+            json!({"event":"nix-inventory", "system":system, "checks":inventory, "mode":mode, "reused":reused}),
+        );
+        if let (Some(command), Some(lock)) = (command, &lock) {
+            heavy_step(runner, lock, command)?;
         }
         return Ok(());
     }
+    let Some(lock) = lock else {
+        return Err(failure("Missing Nix inventory"));
+    };
     // Both steps are one program under one admission, so the second never queues again behind callers
     // that arrived while the first ran.
     let listing = tempfile::NamedTempFile::new()?;
@@ -239,6 +271,9 @@ pub(crate) fn nix_check(check: &Check, runner: &mut Runner) -> Result<()> {
     let inventory: Vec<String> = serde_json::from_str(&listed)?;
     runner.nix_inventory = Some((system.clone(), inventory.clone()));
     nix_inventory_matches(check, mode, &inventory)?;
+    if let Some(record) = &record {
+        record.write(runner, &inventory);
+    }
     event(json!({"event":"nix-inventory", "system":system, "checks":inventory, "mode":mode}));
     ran
 }

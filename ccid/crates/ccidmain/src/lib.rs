@@ -39,6 +39,7 @@ pub mod fixture_run;
 pub mod job_run;
 pub mod jobs;
 mod narrowing;
+mod nix_inventory;
 mod pack;
 mod proof_watch;
 mod quick;
