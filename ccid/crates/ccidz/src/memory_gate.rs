@@ -26,7 +26,8 @@ use std::{
 pub(crate) const DECLARATION: &str = "/etc/cida/shared-dir";
 
 /// The longest a step that holds the lock waits for the gate: the time `cida` itself waits for a booked
-/// `nix` command (`DEFAULT_WAIT_TIMEOUT_S` in its `admit/nix.rs`).
+/// `nix` command (`DEFAULT_WAIT_TIMEOUT_S` in its `admit/nix.rs`). Kept because the holder of the lock keeps
+/// others waiting; nothing is ended by it.
 const LOCKED_WAIT_SECONDS: u64 = 2700;
 
 /// How long a step that holds the lock waits for the gate before it runs under the lock alone: half of

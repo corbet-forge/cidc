@@ -359,5 +359,5 @@ moved, which processes were there and the last line of output. Linux only: elsew
 
 Not ended: a loop that burns processor time, and a command that keeps printing. When the checks of `ccid cached` run
 three times as long as they usually work (and at least ten minutes longer), the log says so and a `check-overdue` event
-is written, again each time that has doubled; the usual time is that of each check's last stored pass. A job that runs its own script is
+is written, once a run; the usual time is that of each check's last stored pass. A job that runs its own script is
 watched only inside the `ccid` commands the script starts; around it stands the runner's own job timeout.

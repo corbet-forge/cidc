@@ -9,8 +9,8 @@
 //! Environment contract (all fail closed when absent or malformed):
 //! - `CI_COMMIT_SHA`: exact staged main commit (40 lowercase hex).
 //! - `CI_PIPELINE_NUMBER`: scheduler pipeline number (evidence namespacing).
-//! - `CI_TIMEOUT`: total seconds for the enclosing deadline (no default, as budget).
-//! - `CI_JOBS`: build/test parallelism (default 2, forwarded to drivers).
+//! - `CI_TIMEOUT`: total seconds for the enclosing deadline; without it none, as budget.
+//! - `CI_JOBS`: build/test parallelism, forwarded to drivers.
 //! - `CARGO_HOME`: absolute persistent cache root (evidence + tool caches).
 //! - `HOME`: cache-owned tool location (`$HOME/.cache/ctrn-tools`).
 //! - `PATH`: provisioned worker tools, including the pinned `ccid`, `google-chrome`
@@ -37,21 +37,6 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
-
-/// Stage timeouts in seconds. Dispatch must set `CI_TIMEOUT` at or above the
-/// largest stage of the selected job (7200 snowflake, 5400 private/records,
-/// 14400 v01-tor-live: the frozen driver caps its fixture at 3600 seconds and
-/// resolve/build/probe headroom follows the 291/12-class full-run shape).
-const TOOLCHAIN_PROBE_TIMEOUT: u64 = 120;
-const GIT_OPERATION_TIMEOUT: u64 = 600;
-const TOR_TOOLS_TIMEOUT: u64 = 1800;
-const NATIVE_COVERAGE_TIMEOUT: u64 = 5400;
-const BROWSER_BUILD_TIMEOUT: u64 = 3600;
-const OPENSSL_TIMEOUT: u64 = 300;
-const NODE_DRIVER_TIMEOUT: u64 = 1620;
-const RECORDS_TIMEOUT: u64 = 5400;
-const CARGO_BUILD_TIMEOUT: u64 = 1800;
-const V01_TOR_LIVE_TIMEOUT: u64 = 14400;
 
 /// Expected keys of the browser-build environment file. Any deviation fails
 /// closed, mirroring the verify job's exact gate on `$GITHUB_ENV`.
@@ -184,26 +169,18 @@ fn global_deadline(env: &Environment) -> Result<Instant> {
         .ok_or_else(|| failure("Tor job deadline is out of range"))
 }
 
-fn stage_deadline(global: Instant, timeout_secs: u64) -> Result<Instant> {
-    let stage = Instant::now()
-        .checked_add(Duration::from_secs(timeout_secs))
-        .ok_or_else(|| failure("Tor stage deadline is out of range"))?;
-    Ok(stage.min(global))
-}
-
 #[derive(Debug)]
 struct StageOutcome {
     seconds: f64,
 }
 
-/// One supervised stage: bounded deadline, owned process-group cleanup,
-/// no ignored failures. Nonzero exit or timeout returns a named error.
+/// One supervised stage: owned process-group cleanup, no ignored failures. It has no time limit of its own: the job's
+/// `CI_TIMEOUT` holds where one is set, and a stage that stands still is ended (docs/execution.md, "Stuck").
 struct Stage {
     name: &'static str,
     command: Vec<String>,
     workdir: PathBuf,
     extra_env: Vec<(String, String)>,
-    timeout_secs: u64,
     capture_stdout: bool,
     mute_stdout: bool,
     mute_stderr: bool,
@@ -214,9 +191,8 @@ fn run_stage(base: &Environment, global: Instant, stage: Stage) -> Result<(Stage
     for (key, value) in stage.extra_env {
         environment.insert(OsString::from(key.as_str()), OsString::from(value.as_str()));
     }
-    let deadline = stage_deadline(global, stage.timeout_secs)?;
     let started = Instant::now();
-    let runner = Runner::until(stage.workdir.to_owned(), environment, deadline)?;
+    let runner = Runner::until(stage.workdir.to_owned(), environment, global)?;
     let runner = if stage.mute_stderr {
         runner.without_child_stderr()
     } else {
@@ -255,7 +231,6 @@ fn probe(
             command: command.to_owned(),
             workdir: workdir.to_owned(),
             extra_env: Vec::new(),
-            timeout_secs: TOOLCHAIN_PROBE_TIMEOUT,
             capture_stdout: true,
             mute_stdout: false,
             mute_stderr: false,
@@ -862,7 +837,6 @@ fn private_network_inner(
             command: argv(&["bash", ".ci/tor-tools.sh"]),
             workdir: repo.to_owned(),
             extra_env: nightly.clone(),
-            timeout_secs: TOR_TOOLS_TIMEOUT,
             capture_stdout: false,
             mute_stdout: false,
             mute_stderr: false,
@@ -877,7 +851,6 @@ fn private_network_inner(
             command: argv(&["bash", ".ci/native-coverage.sh"]),
             workdir: repo.to_owned(),
             extra_env: nightly.clone(),
-            timeout_secs: NATIVE_COVERAGE_TIMEOUT,
             capture_stdout: false,
             mute_stdout: false,
             mute_stderr: false,
@@ -1063,7 +1036,6 @@ fn records_inner(
             command: argv(&["cargo", "metadata", "--locked", "--format-version", "1"]),
             workdir: repo.to_owned(),
             extra_env: Vec::new(),
-            timeout_secs: GIT_OPERATION_TIMEOUT,
             capture_stdout: true,
             mute_stdout: false,
             mute_stderr: false,
@@ -1105,7 +1077,6 @@ fn records_inner(
             command: tooling_command,
             workdir: repo.to_owned(),
             extra_env: tor_env.clone(),
-            timeout_secs: TOR_TOOLS_TIMEOUT,
             capture_stdout: false,
             mute_stdout: false,
             mute_stderr: false,
@@ -1134,7 +1105,6 @@ fn records_inner(
             ]),
             workdir: repo.to_owned(),
             extra_env: tor_env.clone(),
-            timeout_secs: CARGO_BUILD_TIMEOUT,
             capture_stdout: false,
             mute_stdout: false,
             mute_stderr: false,
@@ -1179,7 +1149,6 @@ fn records_inner(
                     tor_artifact.to_string_lossy().into_owned(),
                 ),
             ],
-            timeout_secs: RECORDS_TIMEOUT,
             capture_stdout: false,
             mute_stdout: false,
             mute_stderr: false,
@@ -1696,7 +1665,6 @@ fn v01_tor_live_inner(
             },
             workdir: scratch.path().to_owned(),
             extra_env: driver_env,
-            timeout_secs: V01_TOR_LIVE_TIMEOUT,
             capture_stdout: false,
             mute_stdout: false,
             mute_stderr: false,
@@ -1944,7 +1912,6 @@ fn snowflake_browser_inner(
             command: bundle_verify,
             workdir: repo.to_owned(),
             extra_env: Vec::new(),
-            timeout_secs: GIT_OPERATION_TIMEOUT,
             capture_stdout: false,
             mute_stdout: false,
             mute_stderr: false,
@@ -1960,7 +1927,6 @@ fn snowflake_browser_inner(
             command: bundle_heads,
             workdir: repo.to_owned(),
             extra_env: Vec::new(),
-            timeout_secs: GIT_OPERATION_TIMEOUT,
             capture_stdout: true,
             mute_stdout: false,
             mute_stderr: false,
@@ -1982,7 +1948,6 @@ fn snowflake_browser_inner(
             command: mirror_command,
             workdir: repo.to_owned(),
             extra_env: Vec::new(),
-            timeout_secs: GIT_OPERATION_TIMEOUT,
             capture_stdout: false,
             mute_stdout: false,
             mute_stderr: false,
@@ -2001,7 +1966,6 @@ fn snowflake_browser_inner(
             command: mirror_head,
             workdir: repo.to_owned(),
             extra_env: Vec::new(),
-            timeout_secs: GIT_OPERATION_TIMEOUT,
             capture_stdout: false,
             mute_stdout: false,
             mute_stderr: false,
@@ -2053,7 +2017,6 @@ fn snowflake_browser_inner(
                 ),
                 ("FERRY_TARGET_DIR".to_owned(), target_subdir(base, "ferry")?),
             ],
-            timeout_secs: BROWSER_BUILD_TIMEOUT,
             capture_stdout: false,
             mute_stdout: false,
             mute_stderr: false,
@@ -2093,7 +2056,6 @@ fn snowflake_browser_inner(
             command: openssl_command,
             workdir: product.clone(),
             extra_env: Vec::new(),
-            timeout_secs: OPENSSL_TIMEOUT,
             capture_stdout: false,
             mute_stdout: false,
             mute_stderr: false,
@@ -2135,7 +2097,6 @@ fn snowflake_browser_inner(
                 ("HTTPS_KEY".to_owned(), key.to_string_lossy().into_owned()),
                 ("HTTPS_CERT".to_owned(), cert.to_string_lossy().into_owned()),
             ],
-            timeout_secs: NODE_DRIVER_TIMEOUT,
             capture_stdout: false,
             mute_stdout: true,
             mute_stderr: true,
@@ -2312,7 +2273,6 @@ workflows = ["tor-jobs"]
                 command: argv(&["false"]),
                 workdir: std::env::temp_dir(),
                 extra_env: Vec::new(),
-                timeout_secs: 5,
                 capture_stdout: false,
                 mute_stdout: false,
                 mute_stderr: false,
@@ -2326,7 +2286,7 @@ workflows = ["tor-jobs"]
     }
 
     #[test]
-    fn stage_timeout_kills_a_lingering_subprocess() {
+    fn a_passed_deadline_kills_a_lingering_subprocess() {
         let (_directory, runner) = tor_runner(200);
         let error = runner.run(&argv(&["sleep", "30"]), false).unwrap_err();
         assert!(!error.to_string().is_empty());

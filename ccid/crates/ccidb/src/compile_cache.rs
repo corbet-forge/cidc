@@ -102,6 +102,7 @@ impl CompilerCache {
         let cache = value(environment, "CCACHE_DIR")
             .filter(|root| Path::new(root).is_absolute() && Path::new(root).is_dir())
             .and_then(|_| executable(environment, "ccache"));
+        // A version question to a local program, and the cache is only an extra: one that does not answer is left out.
         let probe = Runner::new(root.to_owned(), environment.clone(), Duration::from_secs(5))?;
         let mut identities = BTreeMap::new();
         let compilers: BTreeMap<_, _> = COMPILERS

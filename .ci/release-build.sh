@@ -68,6 +68,7 @@ for program in "${programs[@]}"; do
   # (not executable) or a signal (129 and up). A daemon given no secret file stops at once; nothing here may stay running or
   # reach a network.
   set +e
+  # The bound is what makes this a probe: a program that stays running is the finding.
   timeout 20 env -i PATH="$PATH" SECRET_FILE=/nonexistent "$out" --help </dev/null >/dev/null 2>&1; rc=$?
   set -e
   if [ "$rc" -eq 124 ] || [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ] || [ "$rc" -ge 129 ]; then echo "$out does not start as expected (status $rc)" >&2; exit 1; fi

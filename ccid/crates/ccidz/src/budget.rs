@@ -64,6 +64,8 @@ pub fn budget(environment: &Environment) -> Result<Budget> {
         }
         jobs = jobs.min(allocation / per_job);
     }
+    // One derivation at a time unless a number is named: each gets all the cores of the job, and several at once would
+    // each take them all.
     let nix_jobs = positive(
         &value(environment, "CI_NIX_JOBS").unwrap_or_else(|| "1".into()),
         "CI_NIX_JOBS",

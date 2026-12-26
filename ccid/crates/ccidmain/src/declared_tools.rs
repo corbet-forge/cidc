@@ -171,6 +171,7 @@ fn kept(tool: &Tool, store: &Path, access: &Access<'_>) -> Result<PathBuf> {
             "=https",
             "--proto-redir",
             "=https",
+            // A network call for one file may keep a limit: this process waits for it, and no watch of standing still does.
             "--max-time",
             "300",
         ],

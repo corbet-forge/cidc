@@ -707,14 +707,12 @@ fn overdue_after(usual: u64) -> Duration {
     Duration::from_secs(usual.saturating_mul(3).max(usual.saturating_add(600)))
 }
 
-/// Say, while the returned guard lives, when `checks` run far past their `usual` seconds, and again each time that has
-/// doubled. Nothing is ended.
+/// Say once, when `checks` run far past their `usual` seconds while the returned guard lives. Nothing is ended.
 fn overdue_notice(checks: String, usual: u64) -> std::sync::mpsc::Sender<()> {
     let (guard, over) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
         let started = Instant::now();
-        let mut next = overdue_after(usual);
-        while over.recv_timeout(next.saturating_sub(started.elapsed()))
+        if over.recv_timeout(overdue_after(usual))
             == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
         {
             let running = started.elapsed().as_secs();
@@ -725,7 +723,6 @@ fn overdue_notice(checks: String, usual: u64) -> std::sync::mpsc::Sender<()> {
                 "running_seconds": running,
                 "usual_seconds": usual,
             }));
-            next = next.saturating_mul(2);
         }
     });
     guard
