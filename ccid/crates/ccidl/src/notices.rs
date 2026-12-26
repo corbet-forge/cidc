@@ -80,8 +80,8 @@ fn stands_alone(written: &str, text: &str, at: usize, length: usize) -> bool {
 /// `# skipped 0`. Anything that only resembles one
 /// (`SKIP: 0 GPUs found`, `skipped: 0 free devices`, `tool 2.0 skipped`, `12:34:00 SKIP`) counts as a skip.
 fn reports_none(text: &str, at: usize, word: &str) -> bool {
-    // bun's total.
-    if text.trim() == "0 skip" {
+    // bun's total, and a whole line that counts the skipped tests.
+    if matches!(text.trim(), "0 skip" | "skipped tests: 0") {
         return true;
     }
     if word == "skip" || word == "skipping" {
@@ -356,6 +356,8 @@ mod tests {
             "test live_api ... SKIPPED: no key",
             "test live_api ... skipped, no key ... ok",
             "SKIP: (pass) is not reached",
+            "SKIPPED TESTS: 1",
+            "SKIPPED TESTS: 0, 1 not run for lack of a tool: skipped",
         ] {
             assert!(is_skip_notice(line), "{line}");
         }
@@ -368,6 +370,7 @@ mod tests {
             "test parser::skips_comments ... ignored",
             "skipper loaded",
             "12 passed, 0 skipped",
+            "SKIPPED TESTS: 0",
             "OK (skipped=0)",
             "test result: ok. 5 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out",
             "     Summary [   0.512s] 10 tests run: 10 passed, 2 skipped",

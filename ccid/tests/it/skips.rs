@@ -62,6 +62,21 @@ fn a_skip_said_in_the_output_or_in_the_skips_file_is_in_the_receipt() {
     }
 }
 
+/// Planted beside a passed test whose name holds the word, a skipped one is still told.
+#[test]
+fn a_skipped_test_beside_a_passed_one_named_after_skipping_is_in_the_receipt() {
+    assert_eq!(
+        skips_of("printf '\\342\\234\\224 a skipped page is not counted (1.2ms)\\n'"),
+        serde_json::json!({"known": true, "skipped": []})
+    );
+    assert_eq!(
+        skips_of(
+            "printf '\\342\\234\\224 a skipped page is not counted (1.2ms)\\nok 2 - live # SKIP no key\\n'"
+        ),
+        serde_json::json!({"known": true, "skipped": ["ok 2 - live # SKIP no key"]})
+    );
+}
+
 /// A caller with a record of its own names a file and no receipt: it hears what the check printed and what its tests
 /// wrote to their file, which is not the caller's.
 #[test]

@@ -472,7 +472,7 @@ learns of a skip in two ways:
 * the lines of the check's output that say so are collected: a line that holds `skip`, `skipped` or
   `skipping` as a word of its own, wherever in the line (`SKIP: no key`, `CRATE_URL unset: skipping the live test`,
   `no grim: skipped`, `OK (skipped=2)`). Not a notice: the exact reports of zero (`0 skipped`, `0 tests skipped`,
-  `skipped=0`, `skipped: 0`, `skipped="0"`, node's `# skipped 0`, bun's `0 skip`), a name, path or flag that holds the word, ccid's own events,
+  `skipped=0`, `skipped: 0`, `skipped="0"`, a line `SKIPPED TESTS: 0`, node's `# skipped 0`, bun's `0 skip`), a name, path or flag that holds the word, ccid's own events,
   cargo-nextest's summary and the source lines a compiler quotes; of a libtest result line only what follows the test's
   name counts, and a line with which a runner reports a test as passed is all name: node's `✔ name (3.1ms)`, bun's
   `(pass) name`, deno's `name ... ok (5ms)`. A `✔` without node's duration stays a notice. The rule leans wide: a line taken for a notice costs a run, a missed one makes a pass out of nothing. In
