@@ -488,7 +488,7 @@ learns of a skip in two ways:
 
 **Passed, with skips.** In CI, such a run is kept apart from the verdicts, where the run says which tests it skipped and the
 check declares no outputs. It answers one thing only: `ccid cached` of the very same tree (the whole tree of the commit),
-the same key, on the same class of runner (the job's `runs_on` label, system and processor), for example on the default
+the same key, on the same machine under the same `runs_on` label (a digest of `/etc/machine-id`; without one nothing is kept), for example on the default
 branch for the tree the queue has just tested. The skipped tests are printed again (`verdict-hit-with-skips`) and reach a
 caller's `CCID_SKIPS` file as after the run. It is no verdict: a plan, `--require-hit` and a land gate do not see it; a
 release job and a tag neither keep nor read it (`job-run` does not tell them `CCID_RUNS_ON`); any other tree runs the

@@ -4542,6 +4542,9 @@ fn a_pass_with_skips_answers_only_the_same_tree_on_the_same_class_of_runner() {
     let store = tempfile::tempdir().unwrap();
     let (lane, mut runner) = lane_and_runner(store.path());
     runner.insert(RUNS_ON_ENV.into(), "linux".into());
+    let id = store.path().join("machine-id");
+    fs::write(&id, format!("{}\n", "1".repeat(32))).unwrap();
+    runner.insert("TEST_MACHINE_ID_FILE".into(), id.clone().into_os_string());
     let asked = prepared_for(root, &runner, &check());
     let directory = store.path().join(STORE_DIR);
     receipt(root, "verify", &["SKIPPED: no sandbox here"]);
@@ -4564,6 +4567,12 @@ fn a_pass_with_skips_answers_only_the_same_tree_on_the_same_class_of_runner() {
     let mut other = runner.clone();
     other.insert(RUNS_ON_ENV.into(), "macos".into());
     assert_eq!(lookup_with_skips(&asked, &other), None);
+    // another machine under the same label, and one that does not say which it is
+    for other_id in ["2".repeat(32), "uninitialized".to_owned()] {
+        fs::write(&id, other_id).unwrap();
+        assert_eq!(lookup_with_skips(&asked, &runner), None);
+    }
+    fs::write(&id, "1".repeat(32)).unwrap();
     // the same key over another whole tree
     let mut moved = asked.clone();
     moved.full_tree = "f".repeat(64);

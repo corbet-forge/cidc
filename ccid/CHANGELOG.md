@@ -6,7 +6,7 @@
 - Without `MemAvailable` in `/proc/meminfo`, admission counts `MemFree`+`Buffers`+`Cached` and says so.
 - A checkout whose `.moon/cache` links into another state directory runs cached again: the link is replaced (cidb).
 - The questions asked before a cached run (versions, paths, the moon probe) have no limit of their own; one that writes nothing and uses no processor for 15 minutes is ended (cidb).
-- A run with skipped tests is still no verdict, but the same tree on the same class of runner is no longer tested a second
+- A run with skipped tests is still no verdict, but the same tree on the same machine is no longer tested a second
   time: the pass is kept as "passed, with skips", printed with its skip list, and read by no release, tag, plan or gate.
 
 ## 0.1.7 — 2026-12-27

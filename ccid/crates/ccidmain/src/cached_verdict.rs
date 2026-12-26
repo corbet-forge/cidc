@@ -2573,14 +2573,36 @@ struct WithSkips {
     record: Record,
 }
 
+/// The label the job runs on and the machine it runs on: one label may name machines that hold different things.
 fn runner_class(environment: &Environment) -> Option<String> {
     value(environment, "CI")?;
     let label = value(environment, RUNS_ON_ENV).filter(|label| !label.is_empty())?;
     Some(format!(
-        "{label} {} {}",
+        "{label} {} {} {}",
         std::env::consts::OS,
-        std::env::consts::ARCH
+        std::env::consts::ARCH,
+        machine(environment)?
     ))
+}
+
+/// A digest of the machine id: it outlives a restart of the runner, and no log names the machine by it. Without one there
+/// is no answer and nothing is kept.
+fn machine(environment: &Environment) -> Option<String> {
+    #[cfg(not(test))]
+    let _ = environment;
+    #[cfg(not(test))]
+    let file = PathBuf::from("/etc/machine-id");
+    #[cfg(test)]
+    let file = PathBuf::from(value(environment, "TEST_MACHINE_ID_FILE")?);
+    let id = fs::read_to_string(file).ok()?;
+    let id = id.trim();
+    let real = id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit());
+    real.then(|| {
+        format!(
+            "{:x}",
+            Sha256::digest(format!("ccid-runner\0{id}").as_bytes())
+        )
+    })
 }
 
 fn with_skips_path(directory: &Path, key: &str, full_tree: &str, class: &str) -> PathBuf {
@@ -2590,10 +2612,23 @@ fn with_skips_path(directory: &Path, key: &str, full_tree: &str, class: &str) ->
         .join(format!("{name:x}.json"))
 }
 
-fn keep_with_skips(directory: &Path, kept: &WithSkips) -> Result<()> {
+/// `false` where this binary has kept this pass already: a run answered by it keeps it as it is.
+fn keep_with_skips(directory: &Path, kept: &WithSkips) -> Result<bool> {
     ensure_store(directory)?;
     let folder = directory.join(WITH_SKIPS_DIR);
     ensure_store(&folder)?;
+    let path = with_skips_path(
+        directory,
+        &kept.record.key,
+        &kept.full_tree,
+        &kept.runner_class,
+    );
+    let held = fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<WithSkips>(&bytes).ok());
+    if held.is_some_and(|held| held.record.tool == kept.record.tool) {
+        return Ok(false);
+    }
     let mut file = tempfile::NamedTempFile::new_in(&folder)?;
     #[cfg(unix)]
     {
@@ -2605,14 +2640,9 @@ fn keep_with_skips(directory: &Path, kept: &WithSkips) -> Result<()> {
     }
     serde_json::to_writer(&mut file, kept)?;
     file.flush()?;
-    file.persist(with_skips_path(
-        directory,
-        &kept.record.key,
-        &kept.full_tree,
-        &kept.runner_class,
-    ))
-    .map_err(|error| failure(format!("Cannot keep a pass with skips: {error}")))?;
-    Ok(())
+    file.persist(path)
+        .map_err(|error| failure(format!("Cannot keep a pass with skips: {error}")))?;
+    Ok(true)
 }
 
 /// The tests a kept pass of this very tree, key and runner class skipped; `None` when there is none to answer with.
@@ -2788,13 +2818,13 @@ pub fn record_success(
                     record,
                 };
                 match keep_with_skips(directory, &kept) {
-                    Ok(()) => event(json!({
+                    Ok(true) => event(json!({
                         "event": "verdict-kept-with-skips",
                         "check": entry.check,
                         "key": entry.key,
                         "tree": kept.full_tree,
-                        "runner_class": kept.runner_class,
                     })),
+                    Ok(false) => {}
                     Err(error) => event(
                         json!({"event":"verdict-store-error","check":entry.check,"reason":error.to_string()}),
                     ),
