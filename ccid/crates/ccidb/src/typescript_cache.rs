@@ -245,17 +245,22 @@ fn prepare_state(
         .create(true)
         .truncate(false)
         .open(config.cache.join(format!("{key}.lock")))?;
-    if lock.try_lock().is_err() {
+    let contended = lock.try_lock().is_err();
+    if contended {
         // This is the wrapper's own process: the check above hears of the wait through its file.
         eprintln!("ccid: waiting for the TypeScript cache lock");
         let (from, since) = (SystemTime::now(), Instant::now());
         lock.lock()?;
-        ccidl::wait::tell(&config.waits, from);
+        // Another compiler of this check had the lock: the time was its work, which is no wait of the check.
+        if !ccidl::wait::held_here(&config.waits, &key) {
+            ccidl::wait::tell(&config.waits, from);
+        }
         eprintln!(
             "ccid: waited {:.1} s for the TypeScript cache lock",
             since.elapsed().as_secs_f64()
         );
     }
+    ccidl::wait::tell_held(&config.waits, &key);
     let state = config
         .root
         .join(".ccid/typescript")

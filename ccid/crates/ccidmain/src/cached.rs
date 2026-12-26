@@ -26,7 +26,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 fn argv(args: &[&str]) -> Vec<String> {
@@ -618,6 +618,7 @@ fn run_selection(
     }
     let executor_ran = !remaining.is_empty();
     let remaining_names = remaining.join(", ");
+    let mut late = None;
     let outcome = if remaining.is_empty() {
         Ok(())
     } else {
@@ -627,7 +628,7 @@ fn run_selection(
             tool_revision = format!("{tool_revision} tracked {tracked}");
         }
         let mut bounded = environment.clone();
-        waiting_room(&root, &mut bounded)?;
+        let work = waiting_room(&mut bounded);
         let names = remaining.clone();
         let asked = unix_now();
         let request = cmnp::executor::Request {
@@ -642,13 +643,14 @@ fn run_selection(
             tool_revision,
             environment: bounded.into_iter().collect::<cmnp::Environment>(),
         };
+        let (started, before) = (Instant::now(), ccidl::wait::ledger());
         let outcome =
             cmnp::executor::execute(&request).and_then(|()| run_doubtful_replays(&request));
-        let _ = fs::remove_file(root.join(WORK_TIMEOUT));
         for name in &names {
             enter_waits(&root, name, asked);
         }
         enter_identical_run_waits(&root);
+        late = overrun(work, started, &before);
         outcome
     };
     // Only the executor's run decides what ran uncached: without one, the metrics file in the
@@ -659,7 +661,8 @@ fn run_selection(
         BTreeSet::new()
     };
     let outcome = outcome
-        .map_err(|error| failure(format!("moon failed for checks {remaining_names}: {error}")));
+        .map_err(|error| failure(format!("moon failed for checks {remaining_names}: {error}")))
+        .and_then(|()| late.map_or(Ok(()), |late| Err(failure(late))));
     if outcome.is_ok() {
         if let Some(producer) = &producer {
             let recorded = cached_verdict::record_success(
@@ -681,39 +684,56 @@ fn run_selection(
     outcome
 }
 
-/// The executor has one clock for a task, and it runs while the task waits. So the task's ccid bounds the work,
-/// by this file, and the executor, at twice that, the work and the waiting together.
-const WORK_TIMEOUT: &str = ".ccid/work-timeout";
+/// The executor has one clock for a task, and it runs while the task waits: it gets twice the time limit. The
+/// work keeps the limit itself, which the task's ccid reads from this variable, and [`overrun`] holds the whole
+/// selection to it. The variable is no check input: no `CCID_` name is keyed.
+const WORK_TIMEOUT: &str = "CCID_WORK_TIMEOUT";
 
-/// Give the executor room for waiting: the time limit of the work is written down for the task's ccid.
-fn waiting_room(root: &Path, environment: &mut Environment) -> Result<()> {
+/// Give the executor room for waiting, and return the time limit of the work.
+fn waiting_room(environment: &mut Environment) -> u64 {
     let work: u64 = value(environment, "CI_TIMEOUT")
         .and_then(|seconds| seconds.parse().ok())
         .unwrap_or(2700);
-    fs::create_dir_all(root.join(".ccid"))?;
-    fs::write(root.join(WORK_TIMEOUT), work.to_string())?;
+    set(environment, WORK_TIMEOUT, work.to_string());
     set(
         environment,
         "CI_TIMEOUT",
         work.saturating_mul(2).to_string(),
     );
-    Ok(())
+    work
 }
 
-/// In a task of the executor: the time limit is the work's, as its caller wrote it down.
-pub(crate) fn bound_work(root: &Path, environment: &mut Environment) {
-    let Some(work) = fs::read_to_string(root.join(WORK_TIMEOUT))
-        .ok()
-        .and_then(|text| text.trim().parse::<u64>().ok())
+/// In a run below the executor: hold `CI_TIMEOUT` to the work's limit. moon's task, and the run that stands in for
+/// it, get only the variables the key names and the runner's plumbing, so the limit does not reach them: half of
+/// what the executor hands on is never more than it.
+pub(crate) fn bound_work(environment: &mut Environment, cache_child: bool) {
+    let work = value(environment, WORK_TIMEOUT).and_then(|seconds| seconds.parse::<u64>().ok());
+    environment.remove(std::ffi::OsStr::new(WORK_TIMEOUT));
+    let Some(given) =
+        value(environment, "CI_TIMEOUT").and_then(|seconds| seconds.parse::<u64>().ok())
     else {
         return;
     };
-    let given = value(environment, "CI_TIMEOUT").and_then(|seconds| seconds.parse().ok());
-    set(
-        environment,
-        "CI_TIMEOUT",
-        given.map_or(work, |given: u64| given.min(work)).to_string(),
-    );
+    let bound = match work {
+        Some(work) => given.min(work),
+        None if cache_child => (given / 2).max(1),
+        None => return,
+    };
+    set(environment, "CI_TIMEOUT", bound.to_string());
+}
+
+/// Why a run of the executor that passed is red all the same: it worked longer than `work` seconds, the waits it
+/// entered since `before` left out. Its tasks each have at most that; together they have no more.
+fn overrun(work: u64, started: Instant, before: &ccidl::wait::Ledger) -> Option<String> {
+    let worked = started
+        .elapsed()
+        .saturating_sub(ccidl::wait::total(&ccidl::wait::since(before)));
+    (worked > Duration::from_secs(work)).then(|| {
+        format!(
+            "Check deadline exceeded: the selection worked {} s, CI_TIMEOUT is {work}",
+            worked.as_secs()
+        )
+    })
 }
 
 fn unix_now() -> u64 {
@@ -1139,10 +1159,9 @@ fn prove_narrowed(
         objects: &copy.objects,
     };
     let tool_revision = executor_semantics(&proving);
-    if let Err(error) = waiting_room(copy.path(), &mut proving) {
-        return unproven(format!("no proving copy: {error}"), Proof::Unavailable);
-    }
+    let work = waiting_room(&mut proving);
     let asked = unix_now();
+    let (started, before) = (Instant::now(), ccidl::wait::ledger());
     let (outcome, answer) = crate::proof_watch::watch(&watched, |folder| {
         proving.insert(
             crate::proof_watch::VARIABLE.into(),
@@ -1162,6 +1181,10 @@ fn prove_narrowed(
         })
     });
     enter_waits(copy.path(), &entry.check, asked);
+    let late = overrun(work, started, &before);
+    let outcome = outcome
+        .map_err(|error| error.to_string())
+        .and_then(|()| late.map_or(Ok(()), Err));
     let answer = match (&outcome, answer) {
         (_, crate::proof_watch::Answer::EmptyFolder) => {
             return unproven("the build folder is empty".to_owned(), Proof::Unavailable);
@@ -1282,6 +1305,9 @@ fn measure_whole_tree(
     for name in CACHES.iter().chain(&COMPILE_CACHES) {
         traced.remove(std::ffi::OsStr::new(name));
     }
+    // Not below the executor: the limit is the whole one.
+    let limit = value(&traced, "CI_TIMEOUT").unwrap_or_else(|| "2700".to_owned());
+    set(&mut traced, WORK_TIMEOUT, limit);
     let receipt = root
         .join(".ccid/results")
         .join(format!("{}.jsonl", entry.check));
@@ -1469,17 +1495,23 @@ mod epoch_tests {
     /// The executor gets twice the time limit, the task's ccid the limit itself again.
     #[test]
     fn the_executor_has_room_for_waiting_and_the_work_keeps_its_limit() {
-        let folder = tempfile::tempdir().unwrap();
+        let limit = |environment: &Environment| value(environment, "CI_TIMEOUT");
         let mut environment = Environment::from([("CI_TIMEOUT".into(), "600".into())]);
-        waiting_room(folder.path(), &mut environment).unwrap();
-        assert_eq!(value(&environment, "CI_TIMEOUT").as_deref(), Some("1200"));
+        assert_eq!(waiting_room(&mut environment), 600);
+        assert_eq!(limit(&environment).as_deref(), Some("1200"));
         // What the executor hands on, less what it has used of it.
         set(&mut environment, "CI_TIMEOUT", "1190");
-        bound_work(folder.path(), &mut environment);
-        assert_eq!(value(&environment, "CI_TIMEOUT").as_deref(), Some("600"));
-        set(&mut environment, "CI_TIMEOUT", "30");
-        bound_work(folder.path(), &mut environment);
-        assert_eq!(value(&environment, "CI_TIMEOUT").as_deref(), Some("30"));
+        let mut handed = environment.clone();
+        bound_work(&mut handed, false);
+        assert_eq!(limit(&handed).as_deref(), Some("600"));
+        assert_eq!(value(&handed, WORK_TIMEOUT), None);
+        // moon's task gets no such variable: half of what it is handed.
+        environment.remove(std::ffi::OsStr::new(WORK_TIMEOUT));
+        bound_work(&mut environment, true);
+        assert_eq!(limit(&environment).as_deref(), Some("595"));
+        // Nothing below the executor: the limit stands as it is.
+        bound_work(&mut environment, false);
+        assert_eq!(limit(&environment).as_deref(), Some("595"));
     }
 
     #[test]

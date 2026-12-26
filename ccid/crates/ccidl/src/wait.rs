@@ -170,13 +170,33 @@ fn millis(time: SystemTime) -> u128 {
 
 /// In a process below a check: tell the check that this process waited from `from` until now.
 pub fn tell(file: &Path, from: SystemTime) {
+    told_line(
+        file,
+        &format!("{} {}", millis(from), millis(SystemTime::now())),
+    );
+}
+
+/// In a process below a check: note that a process of this check holds `lock`. A line that is no wait.
+pub fn tell_held(file: &Path, lock: &str) {
+    told_line(file, &format!("held {lock}"));
+}
+
+/// Whether a process of this check has held `lock`.
+pub fn held_here(file: &Path, lock: &str) -> bool {
+    std::fs::read_to_string(file).is_ok_and(|text| {
+        text.lines()
+            .any(|line| line.strip_prefix("held ") == Some(lock))
+    })
+}
+
+fn told_line(file: &Path, line: &str) {
     use std::io::Write;
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(file)
     {
-        let _ = writeln!(file, "{} {}", millis(from), millis(SystemTime::now()));
+        let _ = writeln!(file, "{line}");
     }
 }
 

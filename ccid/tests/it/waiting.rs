@@ -221,3 +221,165 @@ fn a_wait_for_the_typescript_cache_is_waiting_and_not_the_checks_time() {
         "{time}"
     );
 }
+
+/// Runs checks of a fresh project through the result cache's executor with a time limit of six seconds. `store`
+/// is `CCID_RESULT_CACHE`: a file there cannot hold results, so the check runs uncached; a folder, with no moon
+/// on `PATH`, runs it as moon's task would.
+fn through_the_executor(
+    checks: &str,
+    store: &std::path::Path,
+    arguments: &[&str],
+    environment: &[(&str, &std::path::Path)],
+) -> (bool, String) {
+    let repo = tempfile::tempdir().unwrap();
+    fs::create_dir_all(repo.path().join(".ci")).unwrap();
+    fs::write(
+        repo.path().join(".ci/ccid.toml"),
+        format!("schema = 1\nproject = 'waiting'\n{checks}"),
+    )
+    .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ccid"));
+    command
+        .args(["cached", "--repo", "."])
+        .args(arguments)
+        .current_dir(repo.path())
+        .env("PATH", "/usr/bin:/bin")
+        .env("CI_TIMEOUT", "6")
+        .env("CCID_RESULT_CACHE", store)
+        .env_remove("CCID_TIMES");
+    for (key, value) in environment {
+        command.env(key, value);
+    }
+    let output = command.output().unwrap();
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+fn working(name: &str, seconds: u32, more: &str) -> String {
+    format!(
+        "[checks.{name}]\nkind = 'commands'\ncommands = [['sh', '-c', '{more}sleep {seconds}']]\n"
+    )
+}
+
+/// The executor has twice the time limit, for the waiting. The work has the limit once, on every way the executor
+/// runs a check.
+#[test]
+fn work_beyond_the_time_limit_is_red_however_the_executor_runs_the_check() {
+    let folder = tempfile::tempdir().unwrap();
+    let unusable = folder.path().join("unusable");
+    fs::write(&unusable, "").unwrap();
+    let store = folder.path().join("store");
+    fs::create_dir_all(&store).unwrap();
+    let work = working("work", 9, "");
+    let ways: [(&str, &std::path::Path, &[&str]); 3] = [
+        ("unusable store", &unusable, &["--check", "work"]),
+        ("forced", &store, &["--check", "work", "--force"]),
+        ("without moon", &store, &["--check", "work"]),
+    ];
+    for (way, store, arguments) in ways {
+        let (passed, said) = through_the_executor(&work, store, arguments, &[]);
+        assert!(!passed, "{way}: {said}");
+        assert!(said.contains("within CI_TIMEOUT"), "{way}: {said}");
+    }
+}
+
+/// A second run in the same checkout, as it cleaned up after itself, took the first one's limit with it.
+#[test]
+fn what_another_run_removes_does_not_lift_the_limit() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = folder.path().join("store");
+    fs::create_dir_all(&store).unwrap();
+    let checks = format!(
+        "{}{}",
+        working("first", 0, "rm -f .ccid/work-timeout; "),
+        working("work", 9, "")
+    );
+    let (passed, said) = through_the_executor(
+        &checks,
+        &store,
+        &["--check", "first", "--check", "work"],
+        &[],
+    );
+    assert!(!passed, "{said}");
+}
+
+/// The limit is that of the whole selection: checks that each keep it may not use it twice.
+#[test]
+fn the_checks_of_one_selection_share_the_limit() {
+    let folder = tempfile::tempdir().unwrap();
+    let unusable = folder.path().join("unusable");
+    fs::write(&unusable, "").unwrap();
+    let checks = format!("{}{}", working("first", 4, ""), working("second", 4, ""));
+    let (passed, said) = through_the_executor(
+        &checks,
+        &unusable,
+        &["--check", "first", "--check", "second"],
+        &[],
+    );
+    assert!(!passed, "{said}");
+    assert!(said.contains("Check deadline exceeded"), "{said}");
+}
+
+#[test]
+fn a_wait_through_the_executor_is_still_not_work() {
+    let folder = tempfile::tempdir().unwrap();
+    let unusable = folder.path().join("unusable");
+    fs::write(&unusable, "").unwrap();
+    let store = folder.path().join("store");
+    fs::create_dir_all(&store).unwrap();
+    for store in [&unusable, &store] {
+        let ledger = folder.path().join("admission");
+        fs::create_dir_all(&ledger).unwrap();
+        let mut holder = hold(&ledger.join(".gate"), 5, folder.path());
+        let (passed, said) = through_the_executor(
+            &working("work", 3, ""),
+            store,
+            &["--check", "work"],
+            &[
+                ("CI_MIN_AVAILABLE_MB", std::path::Path::new("1")),
+                ("CI_ADMISSION_DIR", &ledger),
+            ],
+        );
+        holder.wait().unwrap();
+        assert!(passed, "{said}");
+        assert!(said.contains("waiting for the admission ledger"), "{said}");
+    }
+}
+
+/// Two compilers of one check on one cache key: the second waits while the first works, which is the check's work.
+#[test]
+fn a_compiler_of_the_same_check_that_works_is_no_wait() {
+    let repo = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let cache = outside.path().join("tsc-cache");
+    fs::create_dir_all(&cache).unwrap();
+    fs::create_dir_all(repo.path().join(".ci")).unwrap();
+    fs::write(
+        repo.path().join(".ci/ccid.toml"),
+        "schema = 1\nproject = 'waiting'\n[checks.types]\nkind = 'javascript'\ninstall = false\n",
+    )
+    .unwrap();
+    script(
+        &outside.path().join("npm"),
+        "#!/bin/sh\nnode_modules/.bin/tsc --noEmit &\nnode_modules/.bin/tsc --noEmit\nwait\n",
+    );
+    script(&outside.path().join("node"), "#!/bin/sh\nsleep 2\n");
+    script(
+        &repo.path().join("node_modules/typescript/bin/tsc"),
+        "compiler\n",
+    );
+    script(&repo.path().join("node_modules/.bin/tsc"), "launcher\n");
+    let (said, time) = check_with_six_seconds(
+        repo.path(),
+        outside.path(),
+        "types",
+        &[("TSC_CACHE_DIR", &cache)],
+    );
+    assert!(
+        said.contains("waiting for the TypeScript cache lock"),
+        "{said}"
+    );
+    assert!(time["waiting"]["typescript-lock"].is_null(), "{time}");
+}

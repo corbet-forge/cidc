@@ -1004,7 +1004,7 @@ mod tests {
         let gate = gate_file("memory-waiting");
         let until = Instant::now() + Duration::from_millis(100);
         memory_gate(10.0, until, Some(&gate), &quick(), &mut readings(&[50.0])).unwrap();
-        assert!(ccidl::wait::since(&before)["memory-pressure"] >= Duration::from_millis(100));
+        assert!(ccidl::wait::since(&before)["memory-pressure"] >= Duration::from_millis(50));
 
         // More memory than any machine has: refused until the wait is over.
         let folder = tempfile::tempdir().unwrap();

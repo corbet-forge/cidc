@@ -601,9 +601,7 @@ fn run_checks_inner(
     ] {
         environment.remove(std::ffi::OsStr::new(key));
     }
-    if cache_child {
-        cached::bound_work(&root, &mut environment);
-    }
+    cached::bound_work(&mut environment, cache_child);
     // Never for the commands: what they start would announce itself in this run's place.
     let proving = proof_watch::take(&mut environment);
     provide_release_fleet(&mut environment);

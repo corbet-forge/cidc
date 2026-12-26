@@ -195,8 +195,11 @@ in one when it ends:
 A wait that ends before the deadline it began under is added back to the check's deadline, so `CI_TIMEOUT` bounds
 the work. It bounds the waiting as before: a wait that runs past the deadline gets nothing back. All that is added
 back is at most as much again as there was time for. The result cache's executor has one clock for a task, which
-runs while the task waits: it gets twice `CI_TIMEOUT`, and the task's ccid holds the work to the limit itself
-(`.ccid/work-timeout`). The executor's own preparation therefore no longer counts against the work either. The wait
+runs while the task waits: it gets twice `CI_TIMEOUT`, and the work keeps the limit itself. Each task has at most
+that (`CCID_WORK_TIMEOUT`; moon's task, which does not get the variable, has half of what the executor hands it),
+and a selection that passed but worked longer than `CI_TIMEOUT` in all, the executor's preparation included, is
+red. A compiler that waits for the TypeScript cache of another compiler of the same check waits for that check's
+own work, which is not counted as waiting. The wait
 for an identical run happens inside the executor: it is counted and said when it is over.
 
 Every check's receipt has a `check-time` event (`total_seconds`, `waiting_seconds`, `waiting` by cause,
