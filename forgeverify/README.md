@@ -20,7 +20,7 @@ Fetches each declared Git repository input at its exact 40-character commit SHA 
 | `--source-sha256` | yes | — | 64-char lowercase hex archive SHA-256 |
 | `--fetch-timeout` | no | `180` | Integer seconds in `1..600` |
 | `--interval` | no | `1.0` | Float seconds in `1..60` (sleep between inputs) |
-| `--forge-host` | no | `git.corbet.ch` | Canonical forge hostname matching `^[A-Za-z0-9.-]+$`; every manifest URL must equal `https://<forge-host>/<identity>.git` |
+| `--forge-host` | yes | — | Canonical forge hostname matching `^[A-Za-z0-9.-]+$`; every manifest URL must equal `https://<forge-host>/<identity>.git` |
 
 #### Receipt JSON (schema 1)
 
@@ -62,7 +62,7 @@ Verifies a tar corpus of SHA-bound `git archive` source tarballs: checks corpus 
 | `--verifier-source-sha256` | yes | — | 64-char lowercase hex SHA-256 |
 | `--timeout` | no | `300` | Integer seconds in `1..600` |
 | `--interval` | no | `1.0` | Float seconds in `1..60` (sleep between entries) |
-| `--forge-host` | no | `git.corbet.ch` | Canonical forge hostname matching `^[A-Za-z0-9.-]+$`; every corpus entry URL must equal `https://<forge-host>/<identity>.git` |
+| `--forge-host` | yes | — | Canonical forge hostname matching `^[A-Za-z0-9.-]+$`; every corpus entry URL must equal `https://<forge-host>/<identity>.git` |
 
 #### Receipt JSON (schema 1)
 

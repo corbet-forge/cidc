@@ -43,6 +43,13 @@ rm -f -- "$XDG_CACHE_HOME/ccid-channel/last-good.json"
 if CCID_CHANNEL_URL=file://$work/missing.json bash "$here/ccidbin" 2> /dev/null; then fail "succeeded without a channel"; fi
 # 7: CCID_BIN wins over everything
 [ "$(CCID_BIN=/bin/sh bash "$here/ccidbin")" = /bin/sh ] || fail "CCID_BIN ignored"
+# no forge and no URLs: said, not guessed (curl is shut, so a guess cannot leave the machine)
+mkdir "$work/shut"; printf '#!/bin/sh\nexit 7\n' > "$work/shut/curl"; chmod 755 "$work/shut/curl"
+out=$(env -u CCID_CHANNEL_URL -u CCID_TOOL_URL -u CCIDBIN_FORGE PATH="$work/shut:$PATH" XDG_CACHE_HOME="$work/c1" bash "$here/ccidbin" 2>&1) && fail "ran without being told a forge"
+grep -q CCIDBIN_FORGE <<< "$out" || fail "the refusal does not say what to set: $out"
+# the forge alone is enough
+env -u CCID_CHANNEL_URL -u CCID_TOOL_URL CCIDBIN_FORGE="file://$work/nowhere" XDG_CACHE_HOME="$work/c2" bash "$here/ccidbin" > "$work/o" 2>&1 && fail "found a release where there is none"
+grep -q 'cannot fetch the ccid channel' "$work/o" || fail "CCIDBIN_FORGE alone was not used: $(cat "$work/o")"
 # 8: the defaults name the corbet-forge organisation, not the retired one
 grep -q 'corbet-forge/ccid/raw/branch/main/channel.json' "$here/ccidbin" || fail "default channel URL does not use corbet-forge"
 grep -q 'corbet-forge/generic/ccid' "$here/ccidbin" || fail "default tool URL does not use corbet-forge"

@@ -4,7 +4,7 @@
 #   the runner's tool root (CCID_TOOL_ROOT/ccid/<revision>/<triple>/ccid, provisioned by the runner) when it holds that release,
 #   else a download by digest into ${XDG_CACHE_HOME:-~/.cache}/ccid-channel/<revision>/ccid (the cache check-changed always used).
 # A channel that cannot be fetched falls back to the last copy this user saw (last-good.json), as the CI shim does.
-# Env: CCIDBIN_FORGE (default https://forge.corbet.ch), CCID_CHANNEL_URL, CCID_TOOL_URL, CCID_TOOL_ROOT,
+# Env: CCIDBIN_FORGE (the forge base URL; needed unless both URLs are given), CCID_CHANNEL_URL, CCID_TOOL_URL, CCID_TOOL_ROOT,
 #      CCID_FORGE_TOKEN (read only; else the git credential helper; a fetch the token cannot read is retried anonymously: a job token reaches its own repository only).
 # Callers: local check runners and adapter renderers that invoke the channel-selected ccid.
 set -euo pipefail
@@ -13,11 +13,15 @@ if [ -n "${CCID_BIN:-}" ] && command -v "$CCID_BIN" > /dev/null; then command -v
 if command -v ccid > /dev/null; then command -v ccid; exit 0; fi
 [ "$(uname -s)" = Linux ] || { say "only Linux releases are provisioned here"; exit 1; }
 triple=$(uname -m)-unknown-linux-gnu
-forge=${CCIDBIN_FORGE:-https://forge.corbet.ch}
-chan_url=${CCID_CHANNEL_URL:-$forge/corbet-forge/ccid/raw/branch/main/channel.json}
-tool_url=${CCID_TOOL_URL:-$forge/api/packages/corbet-forge/generic/ccid}
+forge=${CCIDBIN_FORGE:-}
+chan_url=${CCID_CHANNEL_URL:-${forge:+$forge/corbet-forge/ccid/raw/branch/main/channel.json}}
+tool_url=${CCID_TOOL_URL:-${forge:+$forge/api/packages/corbet-forge/generic/ccid}}
+[ -n "$chan_url" ] && [ -n "$tool_url" ] || { say "set CCIDBIN_FORGE to the forge's base URL (or CCID_CHANNEL_URL and CCID_TOOL_URL)"; exit 1; }
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/ccid-channel
-token=${CCID_FORGE_TOKEN:-$(printf 'protocol=https\nhost=%s\n\n' "${forge#*://}" | GIT_TERMINAL_PROMPT=0 git credential fill 2> /dev/null | sed -n 's/^password=//p' || true)}
+token=${CCID_FORGE_TOKEN:-}
+if [ -z "$token" ] && [ -n "$forge" ]; then
+  token=$(printf 'protocol=https\nhost=%s\n\n' "${forge#*://}" | GIT_TERMINAL_PROMPT=0 git credential fill 2> /dev/null | sed -n 's/^password=//p' || true)
+fi
 # fetch URL [curl args...]: with the token when there is one, then anonymously. -q: no ~/.curlrc (a file every job of a runner can write).
 # The header goes in through a descriptor: an argument would be readable by every process of the machine.
 fetch() {

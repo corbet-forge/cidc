@@ -19,7 +19,7 @@ A channel that cannot be fetched falls back to the last copy this user saw
 ## Usage
 
 ```bash
-ccid_path=$(bash ccidbin/ccidbin)
+ccid_path=$(CCIDBIN_FORGE=https://forge.example.org bash ccidbin/ccidbin)
 "$ccid_path" render --repo .
 ```
 
@@ -28,7 +28,7 @@ ccid_path=$(bash ccidbin/ccidbin)
 | Variable | Meaning |
 |---|---|
 | `CCID_BIN` | Path to a `ccid` to use as-is; wins over everything when it resolves on `PATH`. |
-| `CCIDBIN_FORGE` | Forge base URL (default: `https://forge.corbet.ch`). |
+| `CCIDBIN_FORGE` | Forge base URL. No default: needed unless both URLs below are given. The git credential helper is asked for this host only. |
 | `CCID_CHANNEL_URL` | Channel JSON URL (default: `$CCIDBIN_FORGE/corbet-forge/ccid/raw/branch/main/channel.json`). |
 | `CCID_TOOL_URL` | Package base URL (default: `$CCIDBIN_FORGE/api/packages/corbet-forge/generic/ccid`). |
 | `CCID_TOOL_ROOT` | Runner tool root holding `ccid/<revision>/<triple>/ccid`. |

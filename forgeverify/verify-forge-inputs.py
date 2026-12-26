@@ -36,7 +36,7 @@ def atomic_receipt(path, receipt):
     os.replace(temporary, path)
 
 
-def load_inputs(path, forge_host="git.corbet.ch"):
+def load_inputs(path, forge_host):
     raw = path.read_bytes()
     manifest = json.loads(raw)
     if manifest.get("schema") != 1 or not isinstance(manifest.get("inputs"), list):
@@ -122,7 +122,7 @@ def main():
     parser.add_argument("--source-sha256", required=True)
     parser.add_argument("--fetch-timeout", type=int, default=180)
     parser.add_argument("--interval", type=float, default=1.0)
-    parser.add_argument("--forge-host", default="git.corbet.ch")
+    parser.add_argument("--forge-host", required=True)
     args = parser.parse_args()
     os.umask(0o077)
     if not re.fullmatch(r"[A-Za-z0-9.-]+", args.forge_host):

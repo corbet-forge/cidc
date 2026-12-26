@@ -38,7 +38,7 @@ def now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
-def corpus_entries(corpus, forge_host="git.corbet.ch"):
+def corpus_entries(corpus, forge_host):
     member = corpus.getmember("manifest.json")
     if not member.isfile() or member.size > 2_000_000:
         raise ValueError("invalid corpus manifest")
@@ -145,7 +145,7 @@ def main():
     parser.add_argument("--verifier-source-sha256", required=True)
     parser.add_argument("--timeout", type=int, default=300)
     parser.add_argument("--interval", type=float, default=1.0)
-    parser.add_argument("--forge-host", default="git.corbet.ch")
+    parser.add_argument("--forge-host", required=True)
     args = parser.parse_args()
     os.umask(0o077)
     if not re.fullmatch(r"[A-Za-z0-9.-]+", args.forge_host):
