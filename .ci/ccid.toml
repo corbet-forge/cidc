@@ -40,12 +40,11 @@ commands = [
 # ccid lives in ccid/ with its own manifest (ccid/.ci/ccid.toml) and its own Cargo workspace; .ci/ccid-check.sh runs
 # the checks named there. The run inside keeps its own results, keyed by the files of ccid/ alone, so a commit that
 # changes nothing below ccid/ reuses them. It needs the result store for that: CCID_RESULT_CACHE reaches a check only
-# when the check is cached itself, hence `cache_env`, and `cache_pure` because the script names CCID_BIN.
+# when the check is cached itself, hence `cache_env`.
 [checks.ccid]
 kind = "commands"
 commands = [["bash", ".ci/ccid-check.sh", "--check", "test", "--check", "compile", "--check", "registry-publisher", "--check", "channel-manifest-test"]]
-cache_env = ["CCID_BIN", "CCID_RESULT_CACHE"]
-cache_pure = true
+cache_env = ["CCID_RESULT_CACHE"]
 
 # A change of ccid/channel.json, of this file or of ccid's manifest must pass the ccid release the channel then names.
 # Not cached: it may fetch that release.
@@ -57,14 +56,12 @@ cache = false
 [checks.ccid-shell-probe]
 kind = "commands"
 commands = [["bash", ".ci/ccid-check.sh", "--check", "check-shell-probe"]]
-cache_env = ["CCID_BIN", "CCID_RESULT_CACHE"]
-cache_pure = true
+cache_env = ["CCID_RESULT_CACHE"]
 
 [checks.ccid-windows-compile]
 kind = "commands"
 commands = [["bash", ".ci/ccid-check.sh", "--check", "windows-compile"]]
-cache_env = ["CCID_BIN", "CCID_RESULT_CACHE"]
-cache_pure = true
+cache_env = ["CCID_RESULT_CACHE"]
 
 [jobs.verify]
 scheduler = "forgejo"
