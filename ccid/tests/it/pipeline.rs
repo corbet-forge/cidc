@@ -574,6 +574,8 @@ fn the_tools_step_fetches_a_channel_member_by_digest_and_refuses_a_binary_that_d
     fs::create_dir_all(&temp).unwrap();
     let envs = |tool: &str| {
         vec![
+            // The fixtures are named for one machine, on whichever the test runs.
+            ("CCID_TOOL_TRIPLE".to_owned(), triple.to_owned()),
             (
                 "CCID_FORGE_TOKEN".to_owned(),
                 "not-used-by-file-urls".to_owned(),
