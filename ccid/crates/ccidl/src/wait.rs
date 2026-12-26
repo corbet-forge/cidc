@@ -1,0 +1,331 @@
+//! What a run waited for, told apart from what it worked (`docs/execution.md`, "Waiting").
+//!
+//! Every wait ccid knows is entered here with its cause. The ledger is per thread: ccid runs its checks on one
+//! thread, and unit tests do not see each other's waits.
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime},
+};
+
+/// Seconds waited by cause.
+pub type Ledger = BTreeMap<String, Duration>;
+
+/// A file the top process of a job names; every `ccid check` below it appends its waits there.
+pub const TIMES_ENV: &str = "CCID_TIMES";
+
+/// A gate is a subprocess that may or may not have to wait: nothing shorter than this is a wait.
+const GATE_QUIET: Duration = Duration::from_secs(1);
+
+thread_local! {
+    static LEDGER: RefCell<Ledger> = RefCell::default();
+    static GATE: RefCell<Option<Pending>> = const { RefCell::new(None) };
+    static DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+pub fn ledger() -> Ledger {
+    LEDGER.with(|ledger| ledger.borrow().clone())
+}
+
+/// What was waited since `before` was taken.
+pub fn since(before: &Ledger) -> Ledger {
+    let mut now = ledger();
+    for (cause, waited) in &mut now {
+        *waited = waited.saturating_sub(before.get(cause).copied().unwrap_or_default());
+    }
+    now.retain(|_, waited| !waited.is_zero());
+    now
+}
+
+pub fn total(ledger: &Ledger) -> Duration {
+    ledger.values().sum()
+}
+
+pub fn add(cause: &str, waited: Duration) {
+    LEDGER.with(|ledger| *ledger.borrow_mut().entry(cause.to_owned()).or_default() += waited);
+}
+
+/// A deadline after `waited`: the time does not count. A wait that ran past the deadline it began under gets
+/// nothing back, so what bounded the waiting still bounds it; all credit together ends at `ceiling`.
+pub fn credit(deadline: Instant, waited: Duration, ceiling: Instant) -> Instant {
+    if Instant::now() >= deadline {
+        return deadline;
+    }
+    deadline
+        .checked_add(waited)
+        .map_or(deadline, |later| later.min(ceiling.max(deadline)))
+}
+
+/// How far `deadline` can be credited: waiting may add as much again as there is time for the work.
+pub fn ceiling(deadline: Instant) -> Instant {
+    deadline
+        .checked_add(deadline.saturating_duration_since(Instant::now()))
+        .unwrap_or(deadline)
+}
+
+fn seconds(waited: Duration) -> f64 {
+    (waited.as_secs_f64() * 10.0).round() / 10.0
+}
+
+/// One wait that is happening. Dropping it ends it.
+pub struct Waiting {
+    cause: &'static str,
+    what: String,
+    since: Instant,
+}
+
+/// Say that a wait begins: what for, and who holds it where that is known.
+pub fn begin(cause: &'static str, what: impl Into<String>, holder: Option<&str>) -> Waiting {
+    let what = what.into();
+    match holder {
+        Some(holder) => eprintln!("ccid: waiting for {what} held by {holder}"),
+        None => eprintln!("ccid: waiting for {what}"),
+    }
+    Waiting {
+        cause,
+        what,
+        since: Instant::now(),
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let waited = self.since.elapsed();
+        add(self.cause, waited);
+        eprintln!("ccid: waited {} s for {}", seconds(waited), self.what);
+    }
+}
+
+struct Pending {
+    cause: &'static str,
+    what: String,
+    mark: PathBuf,
+    since: Instant,
+    asked: SystemTime,
+    told: bool,
+}
+
+impl Pending {
+    fn end(self, waited: Duration) -> Option<Duration> {
+        if !self.told && waited < GATE_QUIET {
+            return None;
+        }
+        add(self.cause, waited);
+        eprintln!("ccid: waited {} s for {}", seconds(waited), self.what);
+        Some(waited)
+    }
+}
+
+/// A wait inside a subprocess that leaves `mark` when it is over and the work begins. The command runner calls
+/// [`poll`] while the subprocess runs.
+pub struct Gate(());
+
+pub fn gate(cause: &'static str, what: impl Into<String>, mark: &Path) -> Gate {
+    GATE.with(|gate| {
+        *gate.borrow_mut() = Some(Pending {
+            cause,
+            what: what.into(),
+            mark: mark.to_owned(),
+            since: Instant::now(),
+            asked: SystemTime::now(),
+            told: false,
+        });
+    });
+    Gate(())
+}
+
+/// The wait that just ended, once. A wait that lasts is announced here.
+pub fn poll() -> Option<Duration> {
+    GATE.with(|gate| {
+        let mut gate = gate.borrow_mut();
+        let pending = gate.as_mut()?;
+        if pending.mark.exists() {
+            let pending = gate.take()?;
+            let waited = pending.since.elapsed();
+            return pending.end(waited);
+        }
+        if !pending.told && pending.since.elapsed() >= GATE_QUIET {
+            eprintln!("ccid: waiting for {}", pending.what);
+            pending.told = true;
+        }
+        None
+    })
+}
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        if let Some(pending) = GATE.with(|gate| gate.borrow_mut().take()) {
+            // Nobody polled: the mark's time says when the wait ended, and without a mark it never did.
+            let waited = std::fs::metadata(&pending.mark)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .map_or_else(
+                    || pending.since.elapsed(),
+                    |ended| ended.duration_since(pending.asked).unwrap_or_default(),
+                );
+            pending.end(waited);
+        }
+    }
+}
+
+/// CPU seconds of this process and of every child it has waited for (Linux; `/proc` counts in hundredths). Work a
+/// daemon does for a command, a Nix build for one, is not among them.
+pub fn cpu_seconds() -> Option<f64> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // The command name is parenthesised and may contain spaces; utime, stime, cutime, cstime are fields 14 to 17.
+    let fields = stat.rsplit_once(')')?.1.split_whitespace().skip(11).take(4);
+    let ticks: Vec<u64> = fields.filter_map(|field| field.parse().ok()).collect();
+    (ticks.len() == 4).then(|| ticks.iter().sum::<u64>() as f64 / 100.0)
+}
+
+/// `work X s, waiting Y s (largest cause Z: by cause), CPU C s`.
+pub fn line(elapsed: Duration, waits: &Ledger, cpu: Option<f64>) -> String {
+    let waiting = total(waits);
+    let mut line = format!(
+        "total {} s: work {} s, waiting {} s",
+        seconds(elapsed),
+        seconds(elapsed.saturating_sub(waiting)),
+        seconds(waiting)
+    );
+    if let Some((largest, _)) = waits.iter().max_by_key(|(_, waited)| **waited) {
+        let causes: Vec<String> = waits
+            .iter()
+            .map(|(cause, waited)| format!("{cause} {} s", seconds(*waited)))
+            .collect();
+        line.push_str(&format!(
+            " (largest cause {largest}; {})",
+            causes.join(", ")
+        ));
+    }
+    if let Some(cpu) = cpu {
+        line.push_str(&format!(", CPU {} s", (cpu * 10.0).round() / 10.0));
+    }
+    line
+}
+
+/// Held over a run of checks. The outermost one reports the run when it ends: into the file of [`TIMES_ENV`] for
+/// the job above, else as one line.
+pub struct Report {
+    since: Instant,
+    before: Ledger,
+    cpu: Option<f64>,
+}
+
+pub fn report() -> Report {
+    DEPTH.with(|depth| depth.set(depth.get() + 1));
+    Report {
+        since: Instant::now(),
+        before: ledger(),
+        cpu: cpu_seconds(),
+    }
+}
+
+impl Drop for Report {
+    fn drop(&mut self) {
+        let depth = DEPTH.with(|depth| {
+            depth.set(depth.get() - 1);
+            depth.get()
+        });
+        // The task of a result cache is told to its caller through the check's receipt.
+        if depth > 0 || std::env::var_os("CCID_CACHE_CHILD").is_some() {
+            return;
+        }
+        let waits = since(&self.before);
+        if let Some(file) = std::env::var_os(TIMES_ENV) {
+            append(Path::new(&file), &waits);
+        } else {
+            let cpu = self.cpu.zip(cpu_seconds()).map(|(from, to)| to - from);
+            eprintln!("ccid check: {}", line(self.since.elapsed(), &waits, cpu));
+        }
+    }
+}
+
+/// One line of the job's file; a file that cannot be written loses the line, never the run.
+fn append(file: &Path, waits: &Ledger) {
+    use std::io::Write;
+    let line: BTreeMap<&str, f64> = waits
+        .iter()
+        .map(|(cause, waited)| (cause.as_str(), waited.as_secs_f64()))
+        .collect();
+    if let (Ok(line), Ok(mut file)) = (
+        serde_json::to_string(&line),
+        std::fs::OpenOptions::new().append(true).open(file),
+    ) {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+/// Enter the waits another process reported.
+pub fn add_seconds(waits: &BTreeMap<String, f64>) {
+    for (cause, waited) in waits {
+        if let Ok(waited) = Duration::try_from_secs_f64(*waited) {
+            add(cause, waited);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wait_is_credited_to_the_deadline_only_if_it_ended_before_it_and_up_to_the_ceiling() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(100);
+        let ceiling = now + Duration::from_secs(150);
+        let wait = Duration::from_secs(30);
+        assert_eq!(credit(deadline, wait, ceiling), deadline + wait);
+        assert_eq!(credit(deadline, wait * 3, ceiling), ceiling);
+        // Past its deadline: nothing comes back.
+        assert_eq!(credit(now, wait, ceiling), now);
+    }
+
+    #[test]
+    fn waits_add_up_by_cause_and_the_line_names_the_largest() {
+        let before = ledger();
+        add("heavy-eval", Duration::from_secs(30));
+        add("toolchain-lock", Duration::from_secs(5));
+        add("heavy-eval", Duration::from_secs(10));
+        let waits = since(&before);
+        assert_eq!(total(&waits), Duration::from_secs(45));
+        assert_eq!(
+            line(Duration::from_secs(60), &waits, Some(12.34)),
+            "total 60 s: work 15 s, waiting 45 s (largest cause heavy-eval; heavy-eval 40 s, toolchain-lock 5 s), CPU 12.3 s"
+        );
+        assert_eq!(
+            line(Duration::from_secs(2), &Ledger::new(), None),
+            "total 2 s: work 2 s, waiting 0 s"
+        );
+    }
+
+    #[test]
+    fn a_gate_that_leaves_its_mark_at_once_is_no_wait_and_one_that_lasts_is() {
+        let folder = tempfile::tempdir().unwrap();
+        let mark = folder.path().join("started");
+        let before = ledger();
+        let quick = gate("admission", "admission", &mark);
+        std::fs::write(&mark, "").unwrap();
+        assert_eq!(poll(), None);
+        drop(quick);
+        assert!(since(&before).is_empty());
+
+        std::fs::remove_file(&mark).unwrap();
+        let slow = gate("admission", "admission", &mark);
+        std::thread::sleep(GATE_QUIET);
+        assert_eq!(poll(), None);
+        std::fs::write(&mark, "").unwrap();
+        assert!(poll().is_some_and(|waited| waited >= GATE_QUIET));
+        drop(slow);
+        assert!(total(&since(&before)) >= GATE_QUIET);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_cpu_of_this_process_and_its_children_can_be_read() {
+        assert!(cpu_seconds().is_some_and(|cpu| cpu >= 0.0));
+    }
+}

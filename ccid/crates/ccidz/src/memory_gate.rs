@@ -128,7 +128,13 @@ fn run_with(
     }
     gate.extend(command.iter().cloned());
     let asked = std::time::Instant::now();
+    let waiting = ccidl::wait::gate(
+        "admission",
+        format!("cida's admission of {}", step.class),
+        &started,
+    );
     let ran = run(&gate);
+    drop(waiting);
     // What cannot be looked at counts as started, so nothing runs twice; it is no success either.
     match started.try_exists() {
         Ok(true) => return ran,

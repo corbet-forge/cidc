@@ -328,6 +328,7 @@ enum Mode {
 /// `flock -w`: poll the non-blocking form every 100 ms until the deadline.
 fn acquire(file: &File, mode: Mode, timeout: Duration, what: &str) -> Result<()> {
     let deadline = Instant::now() + timeout;
+    let mut waiting = None;
     loop {
         let attempt = match mode {
             Mode::Shared => file.try_lock_shared(),
@@ -344,6 +345,9 @@ fn acquire(file: &File, mode: Mode, timeout: Duration, what: &str) -> Result<()>
                 "toolchain-lock: timed out waiting for the {what} lock"
             )));
         }
+        waiting.get_or_insert_with(|| {
+            ccidl::wait::begin("toolchain-lock", format!("the {what} lock"), None)
+        });
         thread::sleep(POLL.min(deadline - now));
     }
 }

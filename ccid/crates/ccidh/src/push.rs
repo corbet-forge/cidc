@@ -565,6 +565,7 @@ fn try_lock_file(path: &Path, wait_secs: u64, overall: Instant) -> Result<Option
         .checked_add(Duration::from_secs(wait_secs))
         .ok_or_else(|| failure("Coalescing lock deadline is out of range"))?
         .min(overall);
+    let mut waiting = None;
     loop {
         match lock.try_lock() {
             Ok(()) => return Ok(Some(lock)),
@@ -572,6 +573,13 @@ fn try_lock_file(path: &Path, wait_secs: u64, overall: Instant) -> Result<Option
                 if Instant::now() < bound
                     && !crate::INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst) =>
             {
+                waiting.get_or_insert_with(|| {
+                    ccidl::wait::begin(
+                        "push-lock",
+                        format!("the push lock {}", path.display()),
+                        None,
+                    )
+                });
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(std::fs::TryLockError::WouldBlock) => {

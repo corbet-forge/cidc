@@ -277,14 +277,16 @@ impl HeavyLock {
             Err(rustix::io::Errno::WOULDBLOCK) => {
                 let note =
                     fs::read_to_string(format!("{}.holder", path.display())).unwrap_or_default();
-                eprintln!(
-                    "ccid: waiting for the heavy-eval lock {} held by {}",
-                    path.display(),
-                    note.trim()
-                        .split('\n')
-                        .next()
-                        .filter(|n| !n.is_empty())
-                        .unwrap_or("unknown")
+                let _waiting = ccidl::wait::begin(
+                    "heavy-eval",
+                    format!("the heavy-eval lock {}", path.display()),
+                    Some(
+                        note.trim()
+                            .split('\n')
+                            .next()
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or("unknown"),
+                    ),
                 );
                 loop {
                     match rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive) {

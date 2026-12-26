@@ -237,7 +237,10 @@ fn prepare_state(
         .create(true)
         .truncate(false)
         .open(config.cache.join(format!("{key}.lock")))?;
-    lock.lock()?;
+    if lock.try_lock().is_err() {
+        let _waiting = ccidl::wait::begin("typescript-lock", "the TypeScript cache lock", None);
+        lock.lock()?;
+    }
     let state = config
         .root
         .join(".ccid/typescript")

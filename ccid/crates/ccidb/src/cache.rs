@@ -483,6 +483,7 @@ pub fn lock_target(target: &Path, overall_deadline: Instant) -> Result<(PathBuf,
     // The wait is bounded by the check's own deadline, not by a fixed minute: another run of the same repository (a queue batch beside a push) holds this lock for as long as its
     // check runs (a Nix evaluation takes minutes), and giving up after 60 s made the later run red for a collision, not for a fault (infra shadow run, 2026-11-14).
     let lock_deadline = overall_deadline;
+    let mut waiting = None;
     loop {
         match lock.try_lock() {
             Ok(()) => {
@@ -492,6 +493,13 @@ pub fn lock_target(target: &Path, overall_deadline: Instant) -> Result<(PathBuf,
             Err(TryLockError::WouldBlock)
                 if Instant::now() < lock_deadline && !INTERRUPTED.load(Ordering::SeqCst) =>
             {
+                waiting.get_or_insert_with(|| {
+                    ccidl::wait::begin(
+                        "target-lock",
+                        format!("the target directory {}", target.display()),
+                        None,
+                    )
+                });
                 thread::sleep(Duration::from_millis(100))
             }
             Err(TryLockError::WouldBlock) => {

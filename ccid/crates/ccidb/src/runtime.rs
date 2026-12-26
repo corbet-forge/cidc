@@ -502,7 +502,7 @@ mod setup {
                 ))
             })?;
         let deadline = Instant::now() + timeout;
-        let mut told = false;
+        let mut waiting = None;
         loop {
             match file.try_lock_shared() {
                 Ok(()) => return Ok(Some(file)),
@@ -513,13 +513,13 @@ mod setup {
             if now >= deadline {
                 return Ok(None);
             }
-            if !told {
-                eprintln!(
-                    "ccid runtime: a job of this repository that runs a job script holds {} exclusively; waiting",
-                    path.display()
-                );
-                told = true;
-            }
+            waiting.get_or_insert_with(|| {
+                ccidl::wait::begin(
+                    "runtime-state-lock",
+                    format!("the state lock {}", path.display()),
+                    Some("a job of this repository that runs a job script"),
+                )
+            });
             thread::sleep(POLL.min(deadline - now));
         }
     }

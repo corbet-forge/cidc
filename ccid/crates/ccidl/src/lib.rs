@@ -75,6 +75,7 @@ pub mod runner;
 pub mod tee;
 #[doc(hidden)]
 pub mod testkit;
+pub mod wait;
 #[cfg(all(windows, feature = "windows-experimental"))]
 pub mod windows;
 

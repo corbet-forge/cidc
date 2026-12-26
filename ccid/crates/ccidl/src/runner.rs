@@ -89,6 +89,8 @@ pub struct Runner {
     pub root: PathBuf,
     pub environment: Environment,
     pub deadline: Instant,
+    /// How far waiting can move `deadline` (`wait::credit`).
+    ceiling: Instant,
     pub nix_inventory: Option<(String, Vec<String>)>,
     events_to_stderr: bool,
     suppress_stderr: bool,
@@ -401,6 +403,7 @@ impl Runner {
             root,
             environment,
             deadline,
+            ceiling: crate::wait::ceiling(deadline),
             nix_inventory: None,
             events_to_stderr: false,
             suppress_stderr: false,
@@ -410,6 +413,19 @@ impl Runner {
             stdout_to_stderr: false,
         })
     }
+    /// Time spent waiting does not count against this runner's deadline.
+    pub fn credit(&mut self, waited: Duration) {
+        self.deadline = crate::wait::credit(self.deadline, waited, self.ceiling);
+    }
+
+    /// As `credit`, for a wait inside a command that has run since: it ended in time, or the command was ended.
+    pub fn extend(&mut self, waited: Duration) {
+        self.deadline = self
+            .deadline
+            .checked_add(waited)
+            .map_or(self.deadline, |later| later.min(self.ceiling));
+    }
+
     /// Keep machine-readable stdout separate from process timing diagnostics.
     /// A runner with the same root, environment and deadline: a fixture's own commands.
     pub fn clone_for_fixture(&self) -> Self {
@@ -417,6 +433,7 @@ impl Runner {
             root: self.root.clone(),
             environment: self.environment.clone(),
             deadline: self.deadline,
+            ceiling: self.ceiling,
             nix_inventory: None,
             events_to_stderr: self.events_to_stderr,
             suppress_stderr: self.suppress_stderr,
@@ -605,13 +622,18 @@ impl Runner {
         let mut cleanup = self
             .cleanup
             .map(|grace| Cleanup::start(self.deadline, grace));
+        let mut deadline = self.deadline;
         let status = loop {
+            // A gate that let the command start: the time before does not count.
+            if let Some(waited) = crate::wait::poll() {
+                deadline = crate::wait::credit(deadline, waited, self.ceiling);
+            }
             let (over, at_once) = match &mut cleanup {
                 Some(cleanup) => {
                     let at_once = cleanup.another_signal_ends_it();
                     (at_once || Instant::now() >= cleanup.0.deadline, at_once)
                 }
-                None => (self.interrupted() || Instant::now() >= self.deadline, false),
+                None => (self.interrupted() || Instant::now() >= deadline, false),
             };
             if over {
                 end_group(&mut child, at_once, || {
@@ -705,6 +727,29 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command behind a gate that waited: the time before the gate's mark does not count against the deadline.
+    #[cfg(unix)]
+    #[test]
+    fn the_time_a_gate_held_a_command_does_not_count_against_its_deadline() {
+        let folder = tempfile::tempdir().unwrap();
+        let mark = folder.path().join("started");
+        let runner = Runner::new(
+            folder.path().into(),
+            std::env::vars_os().collect(),
+            Duration::from_secs(3),
+        )
+        .unwrap();
+        let gate = crate::wait::gate("admission", "admission", &mark);
+        let command = [
+            "sh",
+            "-c",
+            r#"sleep 2; : >"$0"; sleep 2"#,
+            mark.to_str().unwrap(),
+        ];
+        runner.run(&crate::strings(&command), false).unwrap();
+        drop(gate);
+    }
 
     #[test]
     fn a_cleanup_has_its_grace_from_the_interrupt_or_the_passed_limit() {

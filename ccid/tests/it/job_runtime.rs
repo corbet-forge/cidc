@@ -527,7 +527,8 @@ fn a_job_script_holding_the_state_still_makes_a_job_wait_and_time_out() {
     assert_eq!(output.status.code(), Some(1), "{}", text(&output));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("runs a job script holds") && stderr.contains("exclusively; waiting"),
+        stderr.contains("waiting for the state lock")
+            && stderr.contains("held by a job of this repository that runs a job script"),
         "{}",
         text(&output)
     );

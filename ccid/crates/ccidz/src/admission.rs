@@ -173,7 +173,10 @@ fn reserve_in(
         apply(env, available, reserve, None)?;
         return Ok(None);
     };
-    gate.lock()?;
+    if gate.try_lock().is_err() {
+        let _waiting = ccidl::wait::begin("admission", "the admission ledger", None);
+        gate.lock()?;
+    }
     let Ok(outstanding) = outstanding_mb(dir) else {
         apply(env, available, reserve, None)?;
         return Ok(None);
@@ -240,6 +243,7 @@ pub fn admit(env: &mut Environment) -> Result<()> {
         })?;
         event(outcome.event(limit, gate.is_some()));
     }
+    let mut waiting = None;
     loop {
         match admit_once(env) {
             Err(error)
@@ -248,6 +252,9 @@ pub fn admit(env: &mut Environment) -> Result<()> {
                     && !INTERRUPTED.load(Ordering::SeqCst) =>
             {
                 event(json!({"event":"admission-wait","reason":error.to_string()}));
+                waiting.get_or_insert_with(|| {
+                    ccidl::wait::begin("admission", "admission of the job", None)
+                });
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 thread::sleep(ADMISSION_POLL.min(remaining));
             }
@@ -445,6 +452,7 @@ fn memory_gate(
         });
     }
     event(json!({"event":"memory-pressure-wait","limit":limit,"some_avg10":first}));
+    let _waiting = ccidl::wait::begin("memory-pressure", "memory pressure to fall", None);
     let mut last = first;
     loop {
         let now = Instant::now();
@@ -787,6 +795,7 @@ fn cida_gate<P: cida::admit::probe::Probe + ?Sized>(
         "avg10_limit":settings.pressure_avg10_gate,"avg60_limit":settings.pressure_avg60_gate,
         "some_avg10":first.psi_some_avg10,"some_avg60":first.psi_some_avg60,
         "reasons":first_decision.reasons}));
+    let _waiting = ccidl::wait::begin("memory-pressure", "memory pressure to fall", None);
     let mut last = first.clone();
     let mut reasons = first_decision.reasons.clone();
     loop {
