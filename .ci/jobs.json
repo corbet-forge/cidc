@@ -2,8 +2,36 @@
   "schema": 1,
   "generator": "ccid render v1",
   "tool_revision": "",
-  "manifest_sha256": "1cb613256c71c919c31977477189fa8d7e6d4f3672812779b2318429f079a7e1",
+  "manifest_sha256": "cd277dd181a1fcde3077f19327d61e78b366dadc8f53150a3c278a67e117755d",
   "jobs": {
+    "arm": {
+      "job": "arm",
+      "scheduler": "forgejo",
+      "checks": [
+        "ccid-arm-test"
+      ],
+      "workflow": "arm",
+      "command": [
+        "ccid:run-declared-checks"
+      ],
+      "runs_on": "linux-arm64",
+      "paths": [
+        "ccid/src/**",
+        "ccid/crates/**",
+        "ccid/tests/**",
+        "ccid/Cargo.*",
+        "ccid/build.rs",
+        "ccid/profiles/**",
+        "ccid/.ci/ccid.toml",
+        ".ci/ccid.toml",
+        ".ci/ccid-check.sh"
+      ],
+      "events": [
+        "push",
+        "manual"
+      ],
+      "archive_inputs": true
+    },
     "ccid-cache-acceptance": {
       "job": "ccid-cache-acceptance",
       "scheduler": "forgejo",

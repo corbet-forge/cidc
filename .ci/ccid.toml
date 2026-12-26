@@ -98,6 +98,22 @@ command = ["ccid:run-declared-checks"]
 events = ["push", "pull_request", "manual"]
 paths = ["ccid/src/**", "ccid/crates/**", "ccid/tests/**", "ccid/Cargo.*", "ccid/build.rs", "ccid/profiles/**", "ccid/.ci/ccid.toml", ".ci/ccid.toml", ".ci/ccid-check.sh"]
 
+# ccid's own test check on the aarch64 runner: its release ships a binary for that processor, and no other job runs a test on
+# one. The verdict answers aarch64 alone. Not in [verdict]: that machine being away never holds up a landing.
+[checks.ccid-arm-test]
+kind = "commands"
+commands = [["bash", ".ci/ccid-check.sh", "--check", "test"]]
+cache_env = ["CCID_RESULT_CACHE"]
+
+[jobs.arm]
+scheduler = "forgejo"
+runs_on = "linux-arm64"
+checks = ["ccid-arm-test"]
+workflow = "arm"
+command = ["ccid:run-declared-checks"]
+events = ["push", "manual"]
+paths = ["ccid/src/**", "ccid/crates/**", "ccid/tests/**", "ccid/Cargo.*", "ccid/build.rs", "ccid/profiles/**", "ccid/.ci/ccid.toml", ".ci/ccid.toml", ".ci/ccid-check.sh"]
+
 # ccid's release build and its two manual acceptance runs. Never cached: the release run hands over CIDR_RELEASE_*.
 [checks.ccid-release-build]
 kind = "commands"
@@ -142,4 +158,4 @@ cache = false
 
 # Written by hand: a rendered job on the label `macos` needs a ccid macOS binary of the rendering revision.
 [surface]
-keep = { ".forgejo/workflows/ccid-native-macos.yml" = "ccid's test suite on macOS, hand written, dispatched by hand", ".forgejo/workflows/ccid-release-darwin.yml" = "ccid's macOS binary, hand written, dispatched by hand", ".forgejo/workflows/arm-trial.yml" = "trial of the aarch64 Linux runner, hand written, dispatched by hand" }
+keep = { ".forgejo/workflows/ccid-native-macos.yml" = "ccid's test suite on macOS, hand written, dispatched by hand", ".forgejo/workflows/ccid-release-darwin.yml" = "ccid's macOS binary, hand written, dispatched by hand" }
