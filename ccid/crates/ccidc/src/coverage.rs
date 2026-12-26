@@ -1476,7 +1476,36 @@ impl Covered {
                 .or_default()
                 .insert((block, id), count > 0);
         }
+        covered.forget_conditional(root);
         Ok(covered)
+    }
+
+    /// Drop what another configuration may compile differently (`conditional`): it was not necessarily run natively.
+    /// A file that cannot be read says nothing at all.
+    fn forget_conditional(&mut self, root: &Path) {
+        let files: BTreeSet<String> = self
+            .lines
+            .iter()
+            .map(|(file, _)| file.clone())
+            .chain(self.arms.keys().map(|(file, _)| file.clone()))
+            .collect();
+        let doubts: BTreeMap<String, Option<Vec<(usize, usize)>>> = files
+            .into_iter()
+            .map(|file| {
+                let text = fs::read_to_string(root.join(&file)).ok();
+                let ranges = text.and_then(|text| conditional::ranges(&text));
+                (file, ranges)
+            })
+            .collect();
+        let sure = |(file, line): &(String, u64)| {
+            doubts[file].as_ref().is_some_and(|ranges| {
+                !ranges
+                    .iter()
+                    .any(|(a, b)| (*a as u64..=(*b as u64)).contains(line))
+            })
+        };
+        self.lines.retain(sure);
+        self.arms.retain(|key, _| sure(key));
     }
 
     /// Count in what the native execution covered, except what an exclusion already accounts for. Returns how many lines
@@ -1872,6 +1901,7 @@ fn gate_beside(
     })
 }
 
+mod conditional;
 pub(crate) mod diff;
 pub(crate) mod floor_paths;
 #[cfg(unix)]

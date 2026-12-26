@@ -6004,3 +6004,27 @@ fn what_the_native_execution_covered_counts_line_by_line_and_arm_by_arm() {
     assert_eq!(lines, BTreeMap::from([(key(1), 0)]));
     assert_eq!(spare, BTreeSet::from(["src/lib.rs:1".to_owned()]));
 }
+
+/// rustc counts a field that only `wasm32` has, in a struct literal that runs natively, as run: no credit for it.
+#[test]
+fn a_native_count_on_a_line_under_cfg_is_no_credit_for_the_other_build() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    let source = "pub fn f(x: u32) -> S {\n    S {\n        a: x\n            + 1,\n        #[cfg(target_arch = \"wasm32\")]\n        b: wasm_only(x),\n    }\n}\n";
+    fs::write(root.join("src/lib.rs"), source).unwrap();
+    let file = root.join("src/lib.rs").display().to_string();
+    let mut raw = raw();
+    raw["data"][0]["files"][0] = serde_json::json!({
+        "filename": file,
+        "branches": [],
+        "summary": {"lines": {"count": 7, "covered": 7}, "branches": {"count": 0, "covered": 0}},
+    });
+    let records: String = [1, 2, 3, 4, 5, 6, 7]
+        .map(|line| format!("DA:{line},1\n"))
+        .concat();
+    let lcov = format!("SF:{file}\n{records}LF:7\nLH:7\nBRF:0\nBRH:0\nend_of_record\n");
+    let covered = Covered::read(&lcov, &raw, &root).unwrap();
+    let lines: Vec<u64> = covered.lines.iter().map(|(_, line)| *line).collect();
+    assert_eq!(lines, [1, 2, 3, 4, 7]);
+}
