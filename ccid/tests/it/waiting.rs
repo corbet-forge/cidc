@@ -615,3 +615,120 @@ fn a_long_wait_for_the_lock_is_not_taken_from_the_next_check() {
     assert!(said.contains("s for the heavy-eval lock"), "{said}");
     assert!(green, "{said}");
 }
+
+/// Two compilers of one check on two cache keys: one works past the limit while the other waits for a lock another
+/// job holds. That wait is no time the check stood still: the check stays red.
+#[test]
+fn a_wait_beside_a_working_compiler_does_not_lift_the_limit() {
+    let repo = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let cache = outside.path().join("tsc-cache");
+    fs::create_dir_all(&cache).unwrap();
+    fs::create_dir_all(repo.path().join(".ci")).unwrap();
+    fs::create_dir_all(repo.path().join("long")).unwrap();
+    fs::create_dir_all(repo.path().join("short")).unwrap();
+    fs::write(
+        repo.path().join(".ci/ccid.toml"),
+        "schema = 1\nproject = 'waiting'\n[checks.types]\nkind = 'javascript'\ninstall = false\n",
+    )
+    .unwrap();
+    let learn = outside.path().join("learn");
+    script(
+        &outside.path().join("npm"),
+        &format!(
+            "#!/bin/sh\nif [ -e '{}' ]; then exec node_modules/.bin/tsc --noEmit -p short; fi\n\
+             node_modules/.bin/tsc --noEmit -p long &\nlong=$!\nnode_modules/.bin/tsc --noEmit -p short || exit\nwait $long\n",
+            learn.display()
+        ),
+    );
+    script(
+        &outside.path().join("node"),
+        "#!/bin/sh\ncase \"$*\" in *long*) sleep 8 ;; esac\n",
+    );
+    script(
+        &repo.path().join("node_modules/typescript/bin/tsc"),
+        "compiler\n",
+    );
+    script(&repo.path().join("node_modules/.bin/tsc"), "launcher\n");
+    let environment: [(&str, &std::path::Path); 1] = [("TSC_CACHE_DIR", &cache)];
+    fs::write(&learn, "").unwrap();
+    check_with_six_seconds(repo.path(), outside.path(), "types", &environment);
+    fs::remove_file(&learn).unwrap();
+    let lock = fs::read_dir(&cache)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|end| end == "lock"))
+        .unwrap();
+    let mut holder = hold(&lock, 4, outside.path());
+    let output = Command::new(env!("CARGO_BIN_EXE_ccid"))
+        .args(["check", "--repo", ".", "--check", "types"])
+        .current_dir(repo.path())
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", outside.path().display()),
+        )
+        .env("CI_TIMEOUT", "6")
+        .env("TSC_CACHE_DIR", &cache)
+        .env_remove("CCID_TIMES")
+        .output()
+        .unwrap();
+    holder.wait().unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{said}");
+}
+
+/// The same with a sibling that is no compiler: whatever of the check works, its time is the check's.
+#[test]
+fn a_wait_beside_other_work_of_the_check_does_not_lift_the_limit() {
+    let repo = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let cache = outside.path().join("tsc-cache");
+    fs::create_dir_all(&cache).unwrap();
+    fs::create_dir_all(repo.path().join(".ci")).unwrap();
+    fs::write(
+        repo.path().join(".ci/ccid.toml"),
+        "schema = 1\nproject = 'waiting'\n[checks.types]\nkind = 'javascript'\ninstall = false\n",
+    )
+    .unwrap();
+    let learn = outside.path().join("learn");
+    script(
+        &outside.path().join("npm"),
+        &format!(
+            "#!/bin/sh\nif [ -e '{}' ]; then exec node_modules/.bin/tsc --noEmit; fi\n\
+             sleep 8 &\nother=$!\nnode_modules/.bin/tsc --noEmit || exit\nwait $other\n",
+            learn.display()
+        ),
+    );
+    script(&outside.path().join("node"), "#!/bin/sh\n");
+    script(
+        &repo.path().join("node_modules/typescript/bin/tsc"),
+        "compiler\n",
+    );
+    script(&repo.path().join("node_modules/.bin/tsc"), "launcher\n");
+    let environment: [(&str, &std::path::Path); 1] = [("TSC_CACHE_DIR", &cache)];
+    fs::write(&learn, "").unwrap();
+    check_with_six_seconds(repo.path(), outside.path(), "types", &environment);
+    fs::remove_file(&learn).unwrap();
+    let lock = fs::read_dir(&cache)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|end| end == "lock"))
+        .unwrap();
+    let mut holder = hold(&lock, 4, outside.path());
+    let output = Command::new(env!("CARGO_BIN_EXE_ccid"))
+        .args(["check", "--repo", ".", "--check", "types"])
+        .current_dir(repo.path())
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", outside.path().display()),
+        )
+        .env("CI_TIMEOUT", "6")
+        .env("TSC_CACHE_DIR", &cache)
+        .env_remove("CCID_TIMES")
+        .output()
+        .unwrap();
+    holder.wait().unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("s for the TypeScript cache lock"), "{said}");
+    assert!(!output.status.success(), "{said}");
+}

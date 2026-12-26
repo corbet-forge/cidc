@@ -172,25 +172,105 @@ fn millis(time: SystemTime) -> u128 {
         .map_or(0, |time| time.as_millis())
 }
 
-/// In a process below a check: tell the check that this process waited from `from` until now.
-pub fn tell(file: &Path, from: SystemTime) {
-    told_line(
-        file,
-        &format!("{} {}", millis(from), millis(SystemTime::now())),
-    );
+/// How often a process that waits below a check looks whether anything of the check still works.
+const LOOK: Duration = Duration::from_millis(500);
+
+/// In a process below a check: `take` a lock that another holds, and tell the check (through `file`) the time in
+/// which nothing of it worked. A sibling of this process that works while it waits keeps the check's clock running.
+pub fn wait_below<T: Send>(
+    file: &Path,
+    take: impl FnOnce() -> std::io::Result<T> + Send,
+) -> std::io::Result<T> {
+    let mark = waiting_mark(file, std::process::id());
+    let _ = std::fs::write(&mark, "");
+    let (taken, ended) = std::sync::mpsc::channel();
+    use std::sync::mpsc::RecvTimeoutError;
+    let got = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let _ = taken.send(take());
+        });
+        // Since when the check has stood still, and the last moment it was seen to.
+        let mut still: Option<(SystemTime, SystemTime)> = None;
+        loop {
+            let got = ended.recv_timeout(LOOK);
+            let now = SystemTime::now();
+            if stands_still(file) {
+                // The first look opens a span; it is worth what later looks confirm, and the end of the wait.
+                still = Some((still.map_or(now, |(from, _)| from), now));
+            } else if let Some((from, seen)) = still.take() {
+                tell_span(file, from, seen);
+            }
+            if !matches!(got, Err(RecvTimeoutError::Timeout)) {
+                if let Some((from, seen)) = still {
+                    tell_span(file, from, seen);
+                }
+                return got.unwrap_or_else(|gone| Err(std::io::Error::other(gone.to_string())));
+            }
+        }
+    });
+    let _ = std::fs::remove_file(&mark);
+    got
 }
 
-/// In a process below a check: note that a process of this check holds `lock`. A line that is no wait.
-pub fn tell_held(file: &Path, lock: &str) {
-    told_line(file, &format!("held {lock}"));
+fn waiting_mark(file: &Path, pid: u32) -> PathBuf {
+    let mut name = file.as_os_str().to_owned();
+    name.push(format!(".waiting-{pid}"));
+    name.into()
 }
 
-/// Whether a process of this check has held `lock`.
-pub fn held_here(file: &Path, lock: &str) -> bool {
-    std::fs::read_to_string(file).is_ok_and(|text| {
-        text.lines()
-            .any(|line| line.strip_prefix("held ") == Some(lock))
+/// Whether nothing of this process's command works: every process of its group, and every one started below it,
+/// either waits itself or is asleep above one that does. Without `/proc` nothing can be told, so no.
+fn stands_still(file: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    // pid -> (state, parent, process group)
+    let processes: BTreeMap<u32, (char, u32, u32)> = entries
+        .filter_map(|entry| {
+            let pid: u32 = entry.ok()?.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+            let state = fields.next()?.chars().next()?;
+            let parent = fields.next()?.parse().ok()?;
+            let group = fields.next()?.parse().ok()?;
+            Some((pid, (state, parent, group)))
+        })
+        .collect();
+    let Some(&(_, _, group)) = processes.get(&std::process::id()) else {
+        return false;
+    };
+    let waits = |pid: u32| pid == std::process::id() || waiting_mark(file, pid).exists();
+    let table = &processes;
+    let above = move |mut pid: u32| {
+        std::iter::from_fn(move || {
+            let parent = table.get(&pid)?.1;
+            pid = parent;
+            (parent > 1).then_some(parent)
+        })
+        .take(table.len())
+    };
+    let ours = |pid: u32| {
+        std::iter::once(pid)
+            .chain(above(pid))
+            .any(|pid| processes.get(&pid).is_some_and(|found| found.2 == group))
+    };
+    let waiting: Vec<u32> = processes
+        .keys()
+        .copied()
+        .filter(|&pid| waits(pid))
+        .collect();
+    let parents: std::collections::BTreeSet<u32> =
+        waiting.iter().flat_map(|&pid| above(pid)).collect();
+    processes.iter().all(|(&pid, &(state, ..))| {
+        !ours(pid)
+            || state == 'Z'
+            || waiting.contains(&pid)
+            || (state == 'S' && parents.contains(&pid))
     })
+}
+
+fn tell_span(file: &Path, from: SystemTime, to: SystemTime) {
+    told_line(file, &format!("{} {}", millis(from), millis(to)));
 }
 
 fn told_line(file: &Path, line: &str) {

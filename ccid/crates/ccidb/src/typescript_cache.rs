@@ -9,7 +9,7 @@ use std::{
     fs::{self, OpenOptions},
     path::{Path, PathBuf},
     process::{Command, ExitCode},
-    time::{Instant, SystemTime},
+    time::Instant,
 };
 
 const CONFIG: &str = "CCID_TYPESCRIPT_CACHE_CONFIG";
@@ -249,18 +249,15 @@ fn prepare_state(
     if contended {
         // This is the wrapper's own process: the check above hears of the wait through its file.
         eprintln!("ccid: waiting for the TypeScript cache lock");
-        let (from, since) = (SystemTime::now(), Instant::now());
-        lock.lock()?;
-        // Another compiler of this check had the lock: the time was its work, which is no wait of the check.
-        if !ccidl::wait::held_here(&config.waits, &key) {
-            ccidl::wait::tell(&config.waits, from);
-        }
+        let since = Instant::now();
+        // Only the time in which no other process of the check works is told: a sibling compiler that holds this
+        // lock, or that compiles something else meanwhile, is the check at work.
+        ccidl::wait::wait_below(&config.waits, || lock.lock())?;
         eprintln!(
             "ccid: waited {:.1} s for the TypeScript cache lock",
             since.elapsed().as_secs_f64()
         );
     }
-    ccidl::wait::tell_held(&config.waits, &key);
     let state = config
         .root
         .join(".ccid/typescript")

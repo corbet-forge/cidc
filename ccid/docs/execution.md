@@ -189,7 +189,7 @@ in one when it ends:
 | `cargo-lock` | a lock cargo reports while `job-run` fetches (not inside a check's own commands) | `CCID_FETCH_TIMEOUT` |
 | `push-lock` | another push's build and state | the push's time limit |
 | `store-lock` | the verdict and output stores | the stores' own limits |
-| `typescript-lock` | the TypeScript state, inside a check's command | the check's time limit, which ends the command |
+| `typescript-lock` | the TypeScript state, inside a check's command; only the time in which nothing else of the check works (Linux; elsewhere none) | the check's time limit, which ends the command |
 | `identical-run` | another run of the same result-cache key | twice the check's time limit |
 
 A check's wait for admission and memory pressure takes at most half of the time the check has left, whatever
@@ -203,8 +203,9 @@ whole, because no deadline was ever meant to bound it. The result cache's execut
 runs while the task waits: it gets twice `CI_TIMEOUT`, and the work keeps the limit itself. Each task has at most
 that (`CCID_WORK_TIMEOUT`; moon's task, which does not get the variable, has half of what the executor hands it),
 and a selection that passed but worked longer than `CI_TIMEOUT` in all, the executor's preparation included, is
-red. A compiler that waits for the TypeScript cache of another compiler of the same check waits for that check's
-own work, which is not counted as waiting. The wait
+red. A compiler that waits for the TypeScript cache is one process among
+others: its wait counts only while every other process of the check's command waits too or sleeps above one that
+does, so a sibling that compiles, or holds that lock, keeps the clock running. The wait
 for an identical run happens inside the executor: it is counted and said when it is over.
 
 Every check's receipt has a `check-time` event (`total_seconds`, `waiting_seconds`, `waiting` by cause,
