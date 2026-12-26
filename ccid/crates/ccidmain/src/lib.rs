@@ -872,6 +872,9 @@ fn run_checks_inner(
         .map(|scratch| scratch.path().to_owned())
         .or_else(|| _scratch.as_ref().map(|scratch| scratch.path().to_owned()));
     let scratch_for_profile = scratch_for_kache.clone();
+    if cache::drop_kache_on_aarch64(&mut environment, std::env::consts::ARCH) {
+        eprintln!("ccid: compiling without kache: on aarch64 its key may not name the host");
+    }
     // The job's compile-cache metrics are written when the job ends, before the scratch (declared above) goes: declared after it, so it
     // drops first. It needs a sink named by the runner, and never fails the job.
     let _kache_metrics = match scratch_for_kache {

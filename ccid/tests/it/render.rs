@@ -650,6 +650,28 @@ fn the_rendered_sibling_step_stages_exact_checkouts_and_refuses_a_wrong_pin() {
     assert!(staged.join("typst.toml").is_file() && !staged.join("more").exists());
 }
 
+/// An aarch64 runner is a machine of its own: it gets declared checks and never a script, which could sign or publish.
+#[test]
+fn a_linux_arm64_job_runs_declared_checks_and_nothing_else() {
+    let manifest = |command: &str| {
+        format!(
+            "schema=1\nproject='fixture'\n[render]\nrender_schema=3\n\
+             [checks.test]\nkind='commands'\ncommands=[['true']]\n\
+             [jobs.verify]\nscheduler='forgejo'\nruns_on='linux-arm64'\nchecks=['test']\nworkflow='ci'\ncommand={command}\n"
+        )
+    };
+    let root = forgejo_repository(&manifest("['ccid:run-declared-checks']"));
+    render(root.path(), false).unwrap();
+    let text = fs::read_to_string(root.path().join(".forgejo/workflows/ci.yml")).unwrap();
+    assert!(text.contains("runs-on: linux-arm64") && text.contains("class='linux-arm64'"));
+    let script = forgejo_repository(&manifest("['bash','publish.sh']"));
+    let error = render(script.path(), false).unwrap_err();
+    assert!(
+        error.to_string().contains("declared checks alone"),
+        "{error}"
+    );
+}
+
 #[test]
 fn render_schema_2_renders_the_stable_shim_without_a_pin_and_refuses_pins() {
     let central = forgejo_manifest("runs_on='heavy'\n")

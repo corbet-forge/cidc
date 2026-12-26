@@ -367,6 +367,14 @@ fn surface_job(plan: &mut jobs::Plan, verdict: bool) -> Result<()> {
     }
     match plan.runs_on.as_deref() {
         None => plan.runs_on = Some(surface::DEFAULT_LABEL.to_owned()),
+        // Signing, registry and publish access never leave srv: a runner elsewhere gets declared checks and no script.
+        Some(surface::ARM_LABEL) if plan.command != ["ccid:run-declared-checks"] => {
+            return Err(failure(format!(
+                "[jobs.{}] runs on {} and may run declared checks alone: command = [\"ccid:run-declared-checks\"]",
+                plan.job,
+                surface::ARM_LABEL,
+            )))
+        }
         Some(label) if surface::LABELS.contains(&label) => {}
         Some(label) => {
             return Err(failure(format!(

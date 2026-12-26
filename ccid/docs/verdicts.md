@@ -23,8 +23,12 @@ components, in this order:
 | `check_identity` | SHA-256 of the check declaration plus the **declared** environment: the values of `SEMANTIC_ENV` and the check's `cache_env`, with producer-local path entries normalised away (see [Declared environment](#declared-environment)). An absent variable and an empty one differ. The [runner markers](#on-a-runner-and-elsewhere) are always among them. No other ambient variable enters the key. |
 | `read_set` | Present **only** on a narrowed key (`{inputs, layout, commands}`, three SHA-256 digests, and `names`, see [the names of all files](#the-names-of-all-files)); absent otherwise, so a whole-tree key has exactly the components above. See [Narrowed keys](#narrowed-keys). |
 
+On a processor other than x86_64, `check_identity` also holds the processor (`aarch64`), so a verdict won there
+answers no other processor, whatever tools the check names. x86_64 adds nothing. No check can declare itself
+independent of the processor today.
+
 No path, URL, commit id, run id, timestamp or host name is part of the key. Two producers on
-different hosts therefore compute the same key for the same content. A check whose result depends on its own commit id
+different hosts of one processor therefore compute the same key for the same content. A check whose result depends on its own commit id
 (it prints it, or compares it) is therefore covered by no key: declare it as not cached (`cache = false`).
 
 ### Narrowed keys

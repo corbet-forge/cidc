@@ -10,7 +10,7 @@ render_schema = 3      # channel-following like 2: no tool_revision
 
 [jobs.verify]          # the verdict job: every push, every pull request, by hand
 scheduler = "forgejo"
-runs_on = "linux"      # linux (the default), windows or macos
+runs_on = "linux"      # linux (the default), windows, macos or linux-arm64
 checks = ["test"]
 workflow = "ci"
 command = ["ccid:run-declared-checks"]
@@ -35,8 +35,13 @@ applies to them.
   Declaring `events` on one is refused: the per-commit verdict is not repository data.
 - Every other job runs by hand unless it names its `events`. A workflow holds verdict jobs or other jobs,
   never both.
-- Labels are `linux`, `windows` and `macos`; a job that names none runs on `linux`. Any other label is
-  refused.
+- Labels are `linux`, `windows`, `macos` and `linux-arm64`; a job that names none runs on `linux`. Any other
+  label is refused.
+- `linux-arm64` is an aarch64 Linux runner, a machine of its own. A job there runs declared checks
+  (`command = ["ccid:run-declared-checks"]`) and no script: signing, registry and publish access stay on the
+  other runners. Give it the checks whose answer does not depend on the processor (formatting, Clippy, unit
+  tests); its verdicts answer no other processor (see `verdicts.md`), so a check that moves there is no longer
+  proven on x86_64. It has no nix and compiles without `kache`.
 - Only Forgejo jobs: Argo jobs, `push_consumer` and remote jobs (`scheduler =
   "remote"`) are refused. What a remote job did becomes a Forgejo job on the `windows` or `macos` label, an
   evaluation of the aarch64 outputs on `linux` (plus a cross build where a build is truly needed), or goes.
@@ -113,8 +118,8 @@ keeps and refuses, and whether it is ready; the totals count repositories per ed
 
 ## The aarch64 pattern for nix repositories (evaluation only)
 
-A nix repository used to ask a hosted ARM runner for a native `nix flake check` (a remote job). No runner
-is ever ARM; aarch64 is covered by evaluating every system without building, on `linux`:
+A nix repository used to ask a hosted ARM runner for a native `nix flake check` (a remote job). The
+`linux-arm64` runners have no nix; aarch64 is covered by evaluating every system without building, on `linux`:
 
 ```toml
 [checks.native]            # the build, on x86_64

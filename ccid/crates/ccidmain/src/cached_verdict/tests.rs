@@ -4186,6 +4186,7 @@ fn a_trusted_earlier_release_is_admitted_only_by_the_default_release() {
     let entry = |c: char, r: char| ChannelEntry {
         revision: r.to_string().repeat(40),
         sha256: c.to_string().repeat(64),
+        systems: BTreeMap::new(),
     };
     let tool = |c: char, r: char| Tool {
         sha256: c.to_string().repeat(64),
@@ -4478,4 +4479,31 @@ fn a_miss_names_the_parts_of_the_key_that_differ_from_the_last_pass() {
     commit_all(root, "another source");
     let other = last_pass::miss(&prepared_for(root, &env, &declared));
     assert_eq!(other["differs"], json!(["sources"]));
+}
+
+/// A check whose tools name no target must still not answer across processors.
+#[test]
+fn the_processor_is_part_of_the_identity_except_on_x86_64() {
+    let identity = json!({"declaration": {}, "env": {}});
+    assert_eq!(on_processor(identity.clone(), "x86_64"), identity);
+    let arm = on_processor(identity.clone(), "aarch64");
+    assert_ne!(arm, identity);
+    assert_eq!(arm["processor"], json!("aarch64"));
+}
+
+#[test]
+fn a_record_of_the_channels_other_system_binary_is_admitted_and_no_other() {
+    let channel: Channel = serde_json::from_value(json!({
+        "default": {"revision": "1".repeat(40), "sha256": "a".repeat(64),
+                    "systems": {"aarch64-unknown-linux-musl": "b".repeat(64)}}
+    }))
+    .unwrap();
+    let tool = |digest: &str, revision: &str| Tool {
+        sha256: digest.repeat(64),
+        source_revision: revision.repeat(40),
+    };
+    assert!(channel_admits(&channel, &tool("a", "1"), || None));
+    assert!(channel_admits(&channel, &tool("b", "1"), || None));
+    assert!(!channel_admits(&channel, &tool("c", "1"), || None));
+    assert!(!channel_admits(&channel, &tool("b", "2"), || None));
 }

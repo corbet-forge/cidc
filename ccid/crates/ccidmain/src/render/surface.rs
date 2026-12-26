@@ -41,7 +41,9 @@ pub const ROOTS: [&str; 6] = [
 /// Files at the repository root that belong to it.
 pub const ROOT_FILES: [&str; 2] = [".gitlab-ci.yml", "bitbucket-pipelines.yml"];
 /// The runner labels a job may ask for at `render_schema = 3`.
-pub const LABELS: [&str; 3] = ["linux", "windows", "macos"];
+pub const LABELS: [&str; 4] = ["linux", "windows", "macos", ARM_LABEL];
+/// The aarch64 Linux runners: machines of their own, for declared checks alone (see `render::surface_job`).
+pub const ARM_LABEL: &str = "linux-arm64";
 /// The label of a job that names none.
 pub const DEFAULT_LABEL: &str = "linux";
 /// Text files larger than this are not searched for references (a CI script is far smaller).
@@ -1322,7 +1324,7 @@ pub(super) fn align(value: &mut toml::Value) -> (Vec<Edit>, Vec<String>, Vec<Str
     }
     let mut verdict = strings(table.get("verdict").and_then(|verdict| verdict.get("jobs")));
     // The evaluation-only aarch64 pattern: a nix repository covers aarch64 by evaluating every system without
-    // building (`kind = "nix"`, `mode = "eval"`), on `linux`; a native aarch64 job is never a runner (B6).
+    // building (`kind = "nix"`, `mode = "eval"`), on `linux`. The `linux-arm64` runners have no nix.
     let nix_checks: Vec<(String, Option<String>)> = table
         .get("checks")
         .and_then(toml::Value::as_table)
@@ -1404,7 +1406,7 @@ pub(super) fn align(value: &mut toml::Value) -> (Vec<Edit>, Vec<String>, Vec<Str
             "no verdict job: render_schema = 3 verifies every commit ([jobs.verify] or [verdict] jobs)".to_owned(),
         );
     }
-    // Labels: every label outside linux, windows and macos becomes linux.
+    // Labels: every label that is not one of `LABELS` becomes linux.
     for (name, job) in jobs.iter_mut() {
         let Some(job) = job.as_table_mut() else {
             continue;

@@ -553,6 +553,23 @@ struct ScratchChoice {
     rejected: Vec<Rejected>,
 }
 
+/// Whether this machine must compile without `kache`: on aarch64 Linux a compile without `--target` can be keyed with an
+/// unknown host, so its entries and x86_64 ones could answer for each other. To go once the runners' kache keys the host.
+pub fn drop_kache_on_aarch64(env: &mut Environment, arch: &str) -> bool {
+    let is_kache = value(env, "RUSTC_WRAPPER").is_some_and(|wrapper| {
+        Path::new(&wrapper)
+            .file_name()
+            .and_then(|name| name.to_str())
+            == Some("kache")
+    });
+    if arch != "aarch64" || !is_kache {
+        return false;
+    }
+    // Empty, not unset: an empty variable also overrides a `rustc-wrapper` of a cargo configuration file.
+    set(env, "RUSTC_WRAPPER", "");
+    true
+}
+
 /// A per-job runtime directory (sockets, locks) for the `kache` compiler cache. Only when the job's `RUSTC_WRAPPER` is
 /// `kache` and the job did not name `KACHE_RUNTIME_DIR` itself: the directory lives in the job's scratch root, which is
 /// owner-only and short enough for Unix socket paths, and disappears with the job. Returns the directory when it was set.
@@ -1687,6 +1704,22 @@ mod tests {
         let mut expected = before;
         expected.insert("TMPDIR".into(), path.as_os_str().into());
         assert_eq!(environment, expected);
+    }
+
+    #[test]
+    fn aarch64_compiles_without_kache_and_x86_64_keeps_it() {
+        let kache = Environment::from([("RUSTC_WRAPPER".into(), "/opt/bin/kache".into())]);
+        let mut x86 = kache.clone();
+        assert!(!drop_kache_on_aarch64(&mut x86, "x86_64"));
+        assert_eq!(x86, kache);
+        let mut arm = kache.clone();
+        assert!(drop_kache_on_aarch64(&mut arm, "aarch64"));
+        assert_eq!(
+            arm.get(std::ffi::OsStr::new("RUSTC_WRAPPER")),
+            Some(&std::ffi::OsString::new())
+        );
+        let mut other = Environment::from([("RUSTC_WRAPPER".into(), "sccache".into())]);
+        assert!(!drop_kache_on_aarch64(&mut other, "aarch64"));
     }
 
     #[test]

@@ -1687,7 +1687,20 @@ fn check_identity_payload(
             .filter(|name| name.starts_with("CARGO_PROFILE_"))?;
         Some((name.to_owned(), Some(value.to_string_lossy().into_owned())))
     }));
-    Ok(json!({"declaration": check, "env": declared}))
+    Ok(on_processor(
+        json!({"declaration": check, "env": declared}),
+        std::env::consts::ARCH,
+    ))
+}
+
+/// The processor a run is on is part of what its verdict says: a check whose tools name no target (node, python, nix, a
+/// script) would otherwise let a pass won on aarch64 answer on x86_64. x86_64 adds nothing, so its keys stay as they
+/// were.
+fn on_processor(mut identity: serde_json::Value, arch: &str) -> serde_json::Value {
+    if arch != "x86_64" {
+        identity["processor"] = json!(arch);
+    }
+    identity
 }
 
 fn store_root(environment: &Environment) -> Option<PathBuf> {
@@ -2317,11 +2330,14 @@ pub(crate) fn own_tool() -> Result<Tool> {
     .map_err(failure)
 }
 
-/// One release channel entry: a full commit and the digest of the binary built from it.
+/// One release channel entry: a full commit and the digests of the binaries built from it.
 #[derive(Clone, Debug, Deserialize)]
 struct ChannelEntry {
     revision: String,
     sha256: String,
+    /// The same revision's binary for other systems (system name to digest).
+    #[serde(default)]
+    systems: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2342,9 +2358,10 @@ struct Channel {
 
 /// Whether `entry` names the binary `tool`. A binary built outside CI carries "unversioned"; its digest is still the identity.
 fn names(entry: &ChannelEntry, tool: &Tool) -> bool {
-    is_hex(&entry.sha256, 64)
+    std::iter::once(&entry.sha256)
+        .chain(entry.systems.values())
+        .any(|digest| is_hex(digest, 64) && *digest == tool.sha256)
         && is_hex(&entry.revision, 40)
-        && entry.sha256 == tool.sha256
         && (!is_hex(&tool.source_revision, 40) || entry.revision == tool.source_revision)
 }
 
