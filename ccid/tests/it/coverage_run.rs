@@ -2,7 +2,7 @@
 //! stub cargo logs its argv and environment and writes fixture reports, so no
 //! toolchain, build or network is involved.
 
-use crate::Command;
+use crate::{Cleared, Command};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -175,7 +175,7 @@ cp {s}/coverage.$kind "$out"
         command
             .args(args)
             .current_dir(self.repo())
-            .env_clear()
+            .cleared()
             .env(
                 "PATH",
                 format!(

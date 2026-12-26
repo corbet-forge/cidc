@@ -1,5 +1,6 @@
 //! A job evaluates a flake's inventory once: a later step of the same work takes the names from the record, and only while the tree, the lock file, Nix, the system
 //! and the arguments are the ones they were listed with.
+use crate::Cleared;
 use std::{fs, path::Path, process::Command};
 use tempfile::TempDir;
 
@@ -24,6 +25,7 @@ impl World {
                 base.display()
             ),
         );
+        fs::create_dir_all(base.join("gate")).unwrap();
         fs::write(base.join("names"), "[\"a\",\"b\"]\n").unwrap();
         fs::write(base.join("version"), "nix 2.0\n").unwrap();
         fs::write(
@@ -58,7 +60,9 @@ impl World {
                 check,
             ])
             .current_dir(&self.root)
-            .env_clear()
+            .cleared()
+            .env("CIDA_ADMIT_SHARED_DIR", self.base.join("gate"))
+            .env("CIDA_ADMIT_STATE", self.base.join("gate"))
             .env("PATH", &self.path)
             .env("HOME", &self.base)
             .env("CI", "true")

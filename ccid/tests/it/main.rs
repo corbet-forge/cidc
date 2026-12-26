@@ -200,6 +200,45 @@ fn isolate(command: &mut std::process::Command) {
     command.env("CI_CACHE_ROOT", private_cache_root());
 }
 
+/// `env_clear` for a test world. The child still names a memory-gate folder of the tests' own: with none, `cida` and
+/// `ccid` read the machine's declaration, book its memory and wait behind other sessions. A world with a folder of its
+/// own sets both names again, after this.
+pub(crate) trait Cleared {
+    fn cleared(&mut self) -> &mut Self;
+}
+
+impl Cleared for std::process::Command {
+    fn cleared(&mut self) -> &mut Self {
+        let gate = private_gate();
+        self.env_clear()
+            .env("CIDA_ADMIT_SHARED_DIR", &gate)
+            .env("CIDA_ADMIT_STATE", &gate)
+    }
+}
+
+/// A test world that calls `env_clear` itself would read the machine's memory gate again.
+#[test]
+fn every_test_world_clears_its_environment_through_cleared() {
+    let mut folders = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs")
+                && path.file_name().is_some_and(|name| name != "main.rs")
+            {
+                let text = std::fs::read_to_string(&path).unwrap();
+                assert!(
+                    !text.contains("env_clear("),
+                    "{}: use .cleared()",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
 /// The cache root children of this test process derive their target directories under (see [`isolate`]).
 fn private_cache_root() -> std::path::PathBuf {
     process_folder().join("cache")

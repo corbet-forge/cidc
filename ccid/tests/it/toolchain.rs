@@ -1,7 +1,7 @@
 //! `ccid toolchain` against stub `rustup`, `proto`, `getent` and `cargo`
 //! scripts: no real installs, no network.
 
-use crate::Command;
+use crate::{Cleared, Command};
 use std::{
     fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
@@ -111,7 +111,7 @@ touch {s}/stable"#
     fn ccid(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ccid"));
         command
-            .env_clear()
+            .cleared()
             .env(
                 "PATH",
                 format!(
@@ -657,7 +657,7 @@ mod wasm {
 
 /// `ccid toolchain wasm-test` against stub tools on a `PATH` that holds nothing else.
 mod wasm_test {
-    use crate::Command;
+    use crate::{Cleared, Command};
     use std::{
         fs,
         path::PathBuf,
@@ -728,7 +728,7 @@ echo "path=$PATH"
         fn run(&self, args: &[&str], environment: &[(&str, &str)]) -> Output {
             let mut command = Command::new(env!("CARGO_BIN_EXE_ccid"));
             command
-                .env_clear()
+                .cleared()
                 .env("PATH", self.root().join("bin"))
                 .env("TMPDIR", self.root().join("tmp"))
                 .envs(environment.iter().copied())
@@ -1050,7 +1050,7 @@ echo "path=$PATH"
             std::env::var("PATH").unwrap()
         ));
         let mut child = Command::new(env!("CARGO_BIN_EXE_ccid"))
-            .env_clear()
+            .cleared()
             .env("PATH", project.root().join("bin"))
             .env("TMPDIR", project.root().join("tmp"))
             .current_dir(project.root())
@@ -1105,7 +1105,7 @@ echo "path=$PATH"
         ));
         let mut command = Command::new(env!("CARGO_BIN_EXE_ccid"));
         command
-            .env_clear()
+            .cleared()
             .env("PATH", project.root().join("bin"))
             .env("TMPDIR", project.root().join("tmp"))
             .current_dir(project.root())

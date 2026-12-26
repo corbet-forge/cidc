@@ -4,7 +4,7 @@
 //! forge's https URLs onto them) and the few Forgejo API calls are answered by a fake `curl` from files
 //! (`tests/it/fixtures/upstream-sync-fake-curl`). The tests need `bash`, `git` and `jq`.
 
-use crate::Command;
+use crate::{Cleared, Command};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -304,7 +304,7 @@ impl Forge {
         fs::write(&file, script).unwrap();
         let output = Command::new("bash")
             .arg(&file)
-            .env_clear()
+            .cleared()
             .envs(env)
             .env("GITHUB_ENV", env_file)
             .output()

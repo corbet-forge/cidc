@@ -1,7 +1,7 @@
 //! `ccid job-run` with `[runtime]`: the persistent job environment that replaces a repository's
 //! `.ci/run-cached.sh`, against stub `nix`, `rustup` and `cargo` programs (no network, no
 //! installs, no real toolchain).
-use crate::Command;
+use crate::{Cleared, Command};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -189,7 +189,7 @@ esac"#,
     /// `ccid job-run --local` in a clean environment: stub programs first on PATH.
     fn command(&self, extra: &[(&str, &str)]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ccid"));
-        command.env_clear();
+        command.cleared();
         command
             .envs(self.environment(extra))
             .current_dir(&self.root)
@@ -771,7 +771,7 @@ fn runtime_run_without_runtime_hands_the_command_its_status_and_environment() {
     let fixture = Fixture::new("true", "");
     let out = fixture.root.join("out").display().to_string();
     let mut command = Command::new(env!("CARGO_BIN_EXE_ccid"));
-    command.env_clear();
+    command.cleared();
     command
         .envs(fixture.environment(&[("OUT", &out)]))
         .current_dir(&fixture.repo)
@@ -805,7 +805,7 @@ fn runtime_run_provisions_the_declared_tools_for_one_command() {
     let out = fixture.root.join("out").display().to_string();
     let probe = "command -v python3-runtime-probe > \"$OUT/path\" && printf '%s' \"$PATH\" > \"$OUT/fullpath\"";
     let mut command = Command::new(env!("CARGO_BIN_EXE_ccid"));
-    command.env_clear();
+    command.cleared();
     command
         .envs(fixture.environment(&[("OUT", &out), ("CI_REPOSITORY_URL", REPOSITORY_URL)]))
         .current_dir(&fixture.repo)
@@ -831,7 +831,7 @@ fn runtime_run_provisions_the_declared_tools_for_one_command() {
     assert!(!parent.status.success());
     // And without the wrapping the same command fails: run it directly, not through runtime-run.
     let unwrapped = Command::new("sh")
-        .env_clear()
+        .cleared()
         .envs(fixture.environment(&[("OUT", &out)]))
         .args(["-c", probe])
         .output()
@@ -844,7 +844,7 @@ fn runtime_run_names_what_is_missing_fleet_data_state_root_and_origin() {
     let fixture = Fixture::new("true", RUNTIME);
     let run = |extra: &[(&str, &str)]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ccid"));
-        command.env_clear();
+        command.cleared();
         command
             .envs(fixture.environment(&[
                 ("CI_REPOSITORY_URL", REPOSITORY_URL),
@@ -928,7 +928,7 @@ fn a_provisioned_runtime_runs_without_nix_and_refuses_what_is_not_provisioned() 
     let provisioned_text = provisioned.display().to_string();
     let run = |args: &[&str], extra: &[(&str, &str)]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ccid"));
-        command.env_clear();
+        command.cleared();
         command
             .envs(fixture.environment(&[("CI_REPOSITORY_URL", REPOSITORY_URL)]))
             .current_dir(&fixture.repo)
@@ -1182,7 +1182,7 @@ fn a_provisioned_exact_toolchain_installs_rustup_and_puts_nix_first_on_path() {
     let store_text = fixture.root.join("store").display().to_string();
     let run = |args: &[&str], extra: &[(&str, &str)]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ccid"));
-        command.env_clear();
+        command.cleared();
         command
             .envs(fixture.environment(&[("CI_REPOSITORY_URL", REPOSITORY_URL)]))
             .current_dir(&fixture.repo)
@@ -1354,7 +1354,7 @@ fn a_bare_provision_object_and_the_refusals_of_a_toolchain_file() {
     let store_text = fixture.root.join("store").display().to_string();
     let run = |file: &Path, extra: &[(&str, &str)]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ccid"));
-        command.env_clear();
+        command.cleared();
         command
             .envs(fixture.environment(&[
                 ("CI_REPOSITORY_URL", REPOSITORY_URL),
@@ -1420,7 +1420,7 @@ fn a_bare_provision_object_and_the_refusals_of_a_toolchain_file() {
     // Without --toolchain everything is as before: no toolchain.json.
     let plain = fixture.root.join("plain");
     let mut command = Command::new(env!("CARGO_BIN_EXE_ccid"));
-    command.env_clear();
+    command.cleared();
     let output = command
         .envs(fixture.environment(&[
             ("CI_REPOSITORY_URL", REPOSITORY_URL),
@@ -1452,7 +1452,7 @@ fn a_provisioned_runtime_installs_no_toolchain() {
     let provisioned_text = provisioned.display().to_string();
     // The tools are provisioned (the stub nix prints the fake store); the stub rustup lists no musl target.
     let mut command = Command::new(env!("CARGO_BIN_EXE_ccid"));
-    command.env_clear();
+    command.cleared();
     let output = command
         .envs(fixture.environment(&[("CI_REPOSITORY_URL", REPOSITORY_URL)]))
         .current_dir(&fixture.repo)
@@ -1472,7 +1472,7 @@ fn a_provisioned_runtime_installs_no_toolchain() {
     assert!(provisioned.join("tools").is_dir());
     let _ = fs::remove_file(fixture.root.join("log/rustup"));
     let mut command = Command::new(env!("CARGO_BIN_EXE_ccid"));
-    command.env_clear();
+    command.cleared();
     let output = command
         .envs(fixture.environment(&[
             ("CI_REPOSITORY_URL", REPOSITORY_URL),

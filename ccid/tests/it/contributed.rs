@@ -5,7 +5,7 @@
 //! on it write nothing into it and assume nothing of our infrastructure, and the compile caches serve our own work.
 #![cfg(unix)]
 
-use crate::Command;
+use crate::{Cleared, Command};
 use std::{
     collections::BTreeMap,
     fs,
@@ -113,7 +113,7 @@ impl World {
     fn ccid(&self) -> Command {
         let mut command = Command::new(BINARY);
         command
-            .env_clear()
+            .cleared()
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", self.scratch().join("home"))
             .env("TMPDIR", self.scratch())

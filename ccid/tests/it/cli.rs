@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use crate::Command;
+use crate::{Cleared, Command};
 use std::{
     fs,
     process::Stdio,
@@ -716,7 +716,7 @@ impl HeavyWorld {
         let temp = TempDir::new().unwrap();
         let base = temp.path().canonicalize().unwrap();
         let (root, bin, tools) = (base.join("repo"), base.join("bin"), base.join("tools"));
-        for dir in [&root, &bin, &tools] {
+        for dir in [&root, &bin, &tools, &base.join("gate")] {
             fs::create_dir_all(dir).unwrap();
         }
         for name in [
@@ -785,7 +785,9 @@ impl HeavyWorld {
         command
             .args(args)
             .current_dir(&self.root)
-            .env_clear()
+            .cleared()
+            .env("CIDA_ADMIT_SHARED_DIR", self.base.join("gate"))
+            .env("CIDA_ADMIT_STATE", self.base.join("gate"))
             .env("PATH", &self.path)
             .env("HOME", &self.base)
             .env("CI", "true")
@@ -957,7 +959,7 @@ fn an_admitted_caller_does_not_wait_for_a_lock_whose_holder_waits_for_admission(
             .arg(ccid.get_program())
             .args(ccid.get_args())
             .current_dir(&world.root)
-            .env_clear()
+            .cleared()
             .envs(ccid.get_envs().filter_map(|(k, v)| Some((k, v?))))
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());

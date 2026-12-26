@@ -2,7 +2,7 @@
 //! the delivery job with the delivery tool, the refusals, and the shell the steps run (the tool fetch, the status summary and
 //! `ccid step-run`) executed for real against fakes.
 
-use crate::Command;
+use crate::{Cleared, Command};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -518,7 +518,7 @@ fn bash(script: &str, dir: &Path, envs: &[(&str, &str)]) -> std::process::Output
     command
         .args(["-ec", script])
         .current_dir(dir)
-        .env_clear()
+        .cleared()
         .env("PATH", std::env::var("PATH").unwrap())
         .env("HOME", dir);
     for (key, value) in envs {
@@ -702,7 +702,7 @@ fn step_run_gives_the_command_the_ssh_command_and_none_of_the_key_material() {
     let run = |extra: &[(&str, &str)], arguments: &[&str]| {
         let mut command = Command::new(binary);
         command
-            .env_clear()
+            .cleared()
             .env("PATH", std::env::var("PATH").unwrap())
             .env("RUNNER_TEMP", work.path())
             .env("CCID_FETCH_KEY_READ_KEY", &key)
@@ -933,7 +933,7 @@ fn the_acceptance_probe_in_build_position_prints_nothing_and_zero() {
         let mut command = Command::new("bash");
         command
             .args(["-ec", text])
-            .env_clear()
+            .cleared()
             .current_dir(workspace.path());
         for (key, value) in envs {
             command.env(key, value);
@@ -1596,7 +1596,7 @@ fn the_acceptance_probe_shows_nothing_in_every_step_that_runs_the_repositorys_co
             let mut command = Command::new("bash");
             command
                 .args(["-ec", text])
-                .env_clear()
+                .cleared()
                 .current_dir(workspace.path());
             for (key, value) in runner {
                 command.env(key, value);
@@ -1645,7 +1645,7 @@ fn the_source_step_asks_the_forge_itself_when_the_runners_local_copy_lacks_the_c
     let missing = format!("file://{}/", forge.path().display());
     let output = Command::new("bash")
         .args(["-ec", &source])
-        .env_clear()
+        .cleared()
         .current_dir(workspace.path())
         .env("PATH", std::env::var("PATH").unwrap())
         .env("HOME", home.path())
@@ -1730,7 +1730,7 @@ fn a_release_job_has_the_whole_history_and_the_tags_or_fails() {
         let mut command = Command::new("bash");
         command
             .args(["-ec", &source])
-            .env_clear()
+            .cleared()
             .current_dir(workspace.path())
             .env("PATH", std::env::var("PATH").unwrap())
             .env("HOME", home.path())
