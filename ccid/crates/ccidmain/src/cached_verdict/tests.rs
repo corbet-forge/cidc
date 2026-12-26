@@ -1399,7 +1399,7 @@ fn a_shell_that_tells_no_version_is_identified_by_its_bytes() {
             .clone()
     };
     let first = identified(&env);
-    ccidl::testkit::write_program(&tools.path().join("sh"), &format!("{dash}# patched\n"));
+    ccidl::testkit::write_program(&tools.path().join("sh"), format!("{dash}# patched\n"));
     assert_ne!(first, identified(&env), "another shell is another key");
 }
 
