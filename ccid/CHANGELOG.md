@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Without `MemAvailable` in `/proc/meminfo`, admission counts `MemFree`+`Buffers`+`Cached` and says so.
+- A checkout whose `.moon/cache` links into another state directory runs cached again: the link is replaced (cidb).
 
 ## 0.1.7 — 2026-12-27
 
