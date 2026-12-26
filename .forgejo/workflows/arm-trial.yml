@@ -1,0 +1,32 @@
+# Written by hand, started by hand: does a runner of the label `linux-arm64` build and test a Rust crate? No rendered
+# job can run there yet (ccid has no aarch64 binary in the channel), so this is plain run steps. It uses no checkout,
+# no secret, no registry and no compile cache: it makes a crate of one test in the job's own folder and tests it.
+# Remove it when a rendered check runs on the label.
+name: arm-trial
+on:
+  workflow_dispatch:
+concurrency:
+  group: arm-trial-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  arm-trial:
+    runs-on: linux-arm64
+    steps:
+      - name: Say what the runner is
+        run: |
+          set -eu
+          uname -m
+          test "$(uname -m)" = aarch64
+          ldd --version 2>&1 | head -n 1 || true
+          command -v cargo rustc cc || true
+          cargo --version
+          rustc -vV
+      - name: Test a new crate
+        run: |
+          set -eu
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          # No compile cache on this label: its key does not tell aarch64 from x86_64 reliably yet.
+          export RUSTC_WRAPPER='' CARGO_BUILD_RUSTC_WRAPPER='' CARGO_TARGET_DIR="$dir/target"
+          cargo new --quiet --lib --vcs none "$dir/armtrial"
+          cargo test --manifest-path "$dir/armtrial/Cargo.toml"

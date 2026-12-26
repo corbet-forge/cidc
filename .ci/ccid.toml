@@ -142,4 +142,4 @@ cache = false
 
 # Written by hand: a rendered job on the label `macos` needs a ccid macOS binary of the rendering revision.
 [surface]
-keep = { ".forgejo/workflows/ccid-native-macos.yml" = "ccid's test suite on macOS, hand written, dispatched by hand", ".forgejo/workflows/ccid-release-darwin.yml" = "ccid's macOS binary, hand written, dispatched by hand" }
+keep = { ".forgejo/workflows/ccid-native-macos.yml" = "ccid's test suite on macOS, hand written, dispatched by hand", ".forgejo/workflows/ccid-release-darwin.yml" = "ccid's macOS binary, hand written, dispatched by hand", ".forgejo/workflows/arm-trial.yml" = "trial of the aarch64 Linux runner, hand written, dispatched by hand" }
