@@ -150,7 +150,7 @@ fn is_about_something_else(lower: &str) -> bool {
 /// wherever in the line (`SKIP: no key`, `CRATE_URL unset: skipping the live test`, `no grim: skipped`,
 /// `OK (skipped=2)`), and is not one of the exact reports of zero. The rule leans wide on purpose: a line taken for a
 /// notice costs a run, one that is missed makes a pass out of nothing. Of a libtest result line only what follows the
-/// name counts.
+/// name counts, and a line with which node, bun or deno report a test as passed is all name.
 pub fn is_skip_notice(line: &str) -> bool {
     let line = plain(line);
     let mut written = line.trim();
@@ -163,7 +163,7 @@ pub fn is_skip_notice(line: &str) -> bool {
         written = glued;
     }
     let lower = written.to_ascii_lowercase();
-    if is_about_something_else(&lower) {
+    if is_about_something_else(&lower) || states_a_pass(written) {
         return false;
     }
     let said = lower
@@ -176,6 +176,30 @@ pub fn is_skip_notice(line: &str) -> bool {
             stands_alone(written, said, at, word.len()) && !reports_none(said, at, word)
         })
     })
+}
+
+/// Whether a whole line is a runner's report that a test passed, in which the word can only stand in the test's name: node's
+/// `✔ name (3.1ms)`, bun's `(pass) name`, deno's `name ... ok (5ms)`. Each shape is the runner's own mark for a pass; a skipped
+/// test is reported with another one (`﹣ name # SKIP`, `(skip) name`, `name ... ignored`) and the summary counts it. A `✔`
+/// without node's duration, and any other tick, stays a notice: tools print those in front of what they skipped. What the
+/// test itself prints is on a line of its own and is read like every other.
+fn states_a_pass(line: &str) -> bool {
+    let node = line.starts_with("\u{2714} ") && ends_with_duration(line, " (", "ms)");
+    let bun = line.starts_with("(pass) ");
+    let deno = ["ms)", "s)"]
+        .iter()
+        .any(|unit| ends_with_duration(line, " ... ok (", unit));
+    node || bun || deno
+}
+
+/// Whether `line` ends with `<open><number><unit>`.
+fn ends_with_duration(line: &str, open: &str, unit: &str) -> bool {
+    line.strip_suffix(unit)
+        .and_then(|rest| rest.rsplit_once(open))
+        .is_some_and(|(_, number)| {
+            number.starts_with(|c: char| c.is_ascii_digit())
+                && number.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        })
 }
 
 /// Forwards everything to `out` as it arrives and notes the skip notices among the complete lines.
@@ -299,6 +323,39 @@ mod tests {
             "    <skipped/>",
             "{\"Action\":\"skip\",\"Test\":\"TestLive\"}",
             "'skip' is what the probe said",
+        ] {
+            assert!(is_skip_notice(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_pass_reported_by_a_runner_is_no_notice_whatever_the_test_is_called() {
+        for line in [
+            "\u{2714} a cron invocation stays below 50 operations, skipping the arm when the page spent the budget (3.038078ms)",
+            "  \u{1b}[32m\u{2714} a skipped page is not counted \u{1b}[90m(0.1ms)\u{1b}[39m\u{1b}[39m",
+            "(pass) runAttemptChain > records a cooldown skip as a failed trace entry (429-style) and continues",
+            "(pass) NoiseProcessor > a sample that cannot be made is skipped [5.59ms]",
+            "queue > entries of a deleted lane are skipped ... ok (5ms)",
+            "a slow skip ... ok (1.5s)",
+        ] {
+            assert!(!is_skip_notice(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_skip_in_the_reports_of_the_runners_stays_a_notice() {
+        for line in [
+            "\u{fe63} live api (0.1ms) # SKIP",
+            "\u{fe63} live api (0.1ms) # skipped: no key",
+            "ok 3 - live api # SKIP no key",
+            "(skip) live api",
+            "\u{2714} integration skipped: no browser",
+            "\u{2714} e2e (skipped)",
+            "\u{2713} src/a.test.ts (4 tests | 2 skipped) 12ms",
+            "live api ... skipped (no key)",
+            "test live_api ... SKIPPED: no key",
+            "test live_api ... skipped, no key ... ok",
+            "SKIP: (pass) is not reached",
         ] {
             assert!(is_skip_notice(line), "{line}");
         }
