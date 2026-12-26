@@ -5,7 +5,7 @@ project = "cidc"
 render_schema = 3
 
 [verdict]
-jobs = ["verify"]
+jobs = ["verify", "ccid-verify", "ccid-shell-probe", "ccid-windows-compile"]
 
 # Formatting, Clippy with warnings denied and the unit tests of every member of the workspace.
 [checks.test]
@@ -37,12 +37,96 @@ commands = [
   ["bash", "k8schecks/check-secrets.test.sh"],
 ]
 
+# ccid lives in ccid/ with its own manifest (ccid/.ci/ccid.toml) and its own Cargo workspace; .ci/ccid-check.sh runs
+# the checks named there. The run inside keeps its own results, keyed by the files of ccid/ alone, so a commit that
+# changes nothing below ccid/ reuses them. It needs the result store for that: CCID_RESULT_CACHE reaches a check only
+# when the check is cached itself, hence `cache_env`, and `cache_pure` because the script names CCID_BIN.
+[checks.ccid]
+kind = "commands"
+commands = [["bash", ".ci/ccid-check.sh", "--check", "test", "--check", "compile", "--check", "registry-publisher", "--check", "channel-manifest-test"]]
+cache_env = ["CCID_BIN", "CCID_RESULT_CACHE"]
+cache_pure = true
+
+# A change of ccid/channel.json, of this file or of ccid's manifest must pass the ccid release the channel then names.
+# Not cached: it may fetch that release.
+[checks.ccid-channel-manifest]
+kind = "commands"
+commands = [["bash", ".ci/ccid-check.sh", "--check", "channel-manifest"]]
+cache = false
+
+[checks.ccid-shell-probe]
+kind = "commands"
+commands = [["bash", ".ci/ccid-check.sh", "--check", "check-shell-probe"]]
+cache_env = ["CCID_BIN", "CCID_RESULT_CACHE"]
+cache_pure = true
+
+[checks.ccid-windows-compile]
+kind = "commands"
+commands = [["bash", ".ci/ccid-check.sh", "--check", "windows-compile"]]
+cache_env = ["CCID_BIN", "CCID_RESULT_CACHE"]
+cache_pure = true
+
 [jobs.verify]
 scheduler = "forgejo"
 runs_on = "linux"
 checks = ["test", "coverage", "ccidbin", "scripts"]
 workflow = "ci"
 command = ["ccid:run-declared-checks"]
+
+# ccid's jobs carry no path filter: a filtered job is absent from a later commit's runs, and a red ccid would then
+# look green at main's head.
+[jobs.ccid-verify]
+scheduler = "forgejo"
+runs_on = "linux"
+checks = ["ccid", "ccid-channel-manifest"]
+workflow = "ci"
+command = ["ccid:run-declared-checks"]
+
+[jobs.ccid-shell-probe]
+scheduler = "forgejo"
+runs_on = "linux"
+checks = ["ccid-shell-probe"]
+workflow = "ci"
+command = ["ccid:run-declared-checks"]
+
+[jobs.ccid-windows-compile]
+scheduler = "forgejo"
+runs_on = "linux"
+checks = ["ccid-windows-compile"]
+workflow = "ci"
+command = ["ccid:run-declared-checks"]
+
+# ccid's release build and its two manual acceptance runs. Never cached: the release run hands over CIDR_RELEASE_*.
+[checks.ccid-release-build]
+kind = "commands"
+commands = [["bash", ".ci/ccid-check.sh", "--check", "release-build"]]
+cache = false
+
+[checks.ccid-cache-acceptance]
+kind = "commands"
+commands = [["bash", ".ci/ccid-check.sh", "--check", "cache-acceptance"]]
+cache = false
+
+[checks.ccid-native-compile-cache]
+kind = "commands"
+commands = [["bash", ".ci/ccid-check.sh", "--check", "native-compile-cache"]]
+cache = false
+
+[jobs.ccid-cache-acceptance]
+scheduler = "forgejo"
+runs_on = "linux"
+checks = ["ccid-cache-acceptance"]
+workflow = "acceptance"
+command = ["ccid:run-declared-checks"]
+events = ["manual"]
+
+[jobs.ccid-native-compile-cache]
+scheduler = "forgejo"
+runs_on = "linux"
+checks = ["ccid-native-compile-cache"]
+workflow = "acceptance"
+command = ["ccid:run-declared-checks"]
+events = ["manual"]
 
 # The release of cidc is cut by cidr's release flow (.ci/release.toml; forge release only, no registry):
 # two static x86_64 Linux binaries, buildinputs and drvpaths (one [[program]] each), built only when a release is dispatched.
@@ -53,3 +137,7 @@ commands = [["bash", ".ci/release-build.sh"]]
 cache = false
 
 [publish]
+
+# Written by hand: a rendered job on the label `macos` needs a ccid macOS binary of the rendering revision.
+[surface]
+keep = { ".forgejo/workflows/ccid-native-macos.yml" = "ccid's test suite on macOS, hand written, dispatched by hand", ".forgejo/workflows/ccid-release-darwin.yml" = "ccid's macOS binary, hand written, dispatched by hand" }

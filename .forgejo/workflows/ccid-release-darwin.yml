@@ -7,11 +7,11 @@
 # A job of the label `macos` runs INSIDE the clone as the user `ci`: bash 3.2, the BSD userland, the Command Line
 # Tools, the Rust toolchain and the compile cache of the cache disk (CI_SOURCE_ROOT, CI_CACHE_ROOT). There is no
 # node: run steps only. Steps run `bash -e`.
-name: release-darwin
+name: ccid-release-darwin
 on:
   workflow_dispatch:
 concurrency:
-  group: release-darwin-${{ github.ref }}
+  group: ccid-release-darwin-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   # The build runs on Linux (cross-compiled with cargo-zigbuild against the macOS SDK); the macOS clone only tests.
@@ -36,7 +36,7 @@ jobs:
       - name: Cross-build the binary and the test bundle into the draft
         run: |
           set -eu
-          cd src
+          cd src/ccid
           if command -v zig > /dev/null && command -v cargo-zigbuild > /dev/null; then exec bash .ci/release-darwin-cross.sh; fi
           exec nix-shell -p zig cargo-zigbuild --run 'bash .ci/release-darwin-cross.sh'
   release-darwin:
@@ -48,7 +48,7 @@ jobs:
           CCID_COMMIT: ${{ github.sha }}
         run: |
           set -eu
-          root="$CI_SOURCE_ROOT/ccid"
+          root="$CI_SOURCE_ROOT/cidc"
           mkdir -p "$CI_SOURCE_ROOT"
           [ -d "$root/.git" ] || git clone --quiet "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$root"
           cd "$root"
@@ -60,5 +60,5 @@ jobs:
       - name: Test the cross-built binary and attest it in the draft
         run: |
           set -eu
-          cd "$CI_SOURCE_ROOT/ccid"
+          cd "$CI_SOURCE_ROOT/cidc/ccid"
           exec bash .ci/release-darwin.sh

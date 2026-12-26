@@ -11,7 +11,7 @@ technically can be; the macOS clone only tests). `cargo zigbuild` (zig) links ag
 slots mount (`CI_MACOS_SDK`, the `SDKROOT`). The clone tests what was built.
 
 ```sh
-.forgejo/workflows/release-darwin.yml   # dispatch it on the commit that is being released: job cross-build (linux), then job release-darwin (macos)
+.forgejo/workflows/ccid-release-darwin.yml   # at the root of cidc; dispatch it on the commit that is being released: job cross-build (linux), then job release-darwin (macos)
 .ci/release-darwin-cross.sh             # the Linux job: build the binary and the test executables, leave both in the draft darwin-<commit>
 .ci/release-darwin.sh                   # the macOS job: run the test executables (RUST_TEST_THREADS=4), add the attestation to the draft
 .ci/release-darwin-publish.sh COMMIT    # where the registry credential lives: publish the attested binary, delete the draft

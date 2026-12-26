@@ -9,11 +9,11 @@
 # A job of the label `macos` runs INSIDE the clone as the user `ci`: bash 3.2, the BSD userland, the Command Line
 # Tools, the Rust toolchain and the compile cache of the cache disk (CI_SOURCE_ROOT, CI_CACHE_ROOT). There is no
 # node: run steps only. Steps run `bash -e`.
-name: native-macos
+name: ccid-native-macos
 on:
   workflow_dispatch:
 concurrency:
-  group: native-macos-${{ github.ref }}
+  group: ccid-native-macos-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   native-macos:
@@ -24,7 +24,7 @@ jobs:
           CCID_COMMIT: ${{ github.sha }}
         run: |
           set -eu
-          root="$CI_SOURCE_ROOT/ccid"
+          root="$CI_SOURCE_ROOT/cidc"
           mkdir -p "$CI_SOURCE_ROOT"
           [ -d "$root/.git" ] || git clone --quiet "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$root"
           cd "$root"
@@ -36,5 +36,5 @@ jobs:
       - name: Test on macOS
         run: |
           set -eu
-          cd "$CI_SOURCE_ROOT/ccid"
+          cd "$CI_SOURCE_ROOT/cidc/ccid"
           exec bash .ci/darwin-test.sh

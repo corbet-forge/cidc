@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove this checkout against the ccid its own channel.json names.
+"""Prove this checkout against the ccid its own ccid/channel.json names.
 
 Runners execute the ccid that ``channel.json`` on main selects (see the
 rendered shim: ``$CCID_TOOL_URL/<revision>/ccid-<triple>``, verified by
@@ -15,8 +15,10 @@ until the channel moved.
 This check reads the ``default``/``linux`` row of the ``channel.json`` in
 the checkout, obtains that release binary the way the shim does, verifies
 its sha256, and runs with it ``render --check`` on this checkout -- the
-cheapest command a runner runs first that parses the whole manifest. It
-fails naming the channel row and the error. When the binary already
+cheapest command a runner runs first that parses the whole manifest --
+and plans every check of ccid's own manifest (``ccid/.ci/ccid.toml``,
+which declares checks and no jobs). It fails naming the channel row and
+the error. When the binary already
 running this check is that release, it is a no-op: that binary already
 parsed this manifest to run the check.
 
@@ -34,6 +36,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 ROW_HINT = "channel row classes.linux (else default)"
@@ -240,9 +243,10 @@ def verified(path, label, revision, sha256, what, environment):
 def main():
     environment = dict(os.environ)
     script_root = Path(__file__).resolve().parent.parent
-    root = Path(environment.get("CCID_CHANNEL_CHECK_REPO") or script_root)
+    # ccid is a directory of its repository: the jobs are declared at the root.
+    root = Path(environment.get("CCID_CHANNEL_CHECK_REPO") or script_root.parent)
     channel_path = Path(
-        environment.get("CCID_CHANNEL_CHECK_CHANNEL") or root / "channel.json"
+        environment.get("CCID_CHANNEL_CHECK_CHANNEL") or script_root / "channel.json"
     )
     if not channel_path.is_file():
         fail(ROW_HINT, "<none>", f"no channel file at {channel_path}")
@@ -280,12 +284,12 @@ def main():
         )
     else:
         binary = None
-        for candidate in cache_candidates(root, environment, revision, name):
+        for candidate in cache_candidates(script_root, environment, revision, name):
             if candidate.is_file() and sha256_of(candidate) == sha256:
                 binary = verified(candidate, label, revision, sha256, "cached ccid", child)
                 break
         if binary is None:
-            binary = fetch_binary(root, environment, label, revision, sha256, name)
+            binary = fetch_binary(script_root, environment, label, revision, sha256, name)
             binary = verified(binary, label, revision, sha256, "fetched ccid", child)
 
     result = run(
@@ -301,6 +305,21 @@ def main():
             f"ccid {revision} cannot parse/render this checkout "
             f"(`render --check` exited {result.returncode}): {detail}",
         )
+    own = root / "ccid" / ".ci" / "ccid.toml"
+    if own.is_file():
+        names = list(tomllib.loads(own.read_text())["checks"])
+        arguments = ["check", "--repo", str(root / "ccid"), "--plan"]
+        for check in names:
+            arguments += ["--check", check]
+        result = run(binary, arguments, child)
+        if result.returncode != 0:
+            detail = (result.stdout + result.stderr).strip()
+            fail(
+                label,
+                revision,
+                f"ccid {revision} cannot plan the checks of {own} "
+                f"(`check --plan` exited {result.returncode}): {detail}",
+            )
     print(
         f"{FAIL_PREFIX}: ok: {label} revision {revision} ({binary}) "
         "parses .ci/ccid.toml and renders this checkout"

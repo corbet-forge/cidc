@@ -16,25 +16,26 @@ SCRIPT = ROOT / ".ci" / "channel_manifest_check.py"
 REVISION = "a" * 40
 
 
-def fake_ccid(reply="true"):
+def fake_ccid(reply="true", plan="exit 2"):
     return (
         "#!/bin/sh\n"
         'case "$1" in\n'
         f'  source-revision) printf "%s\\n" "{REVISION}" ;;\n'
         f'  render) [ "$6" = "--check" ] && {reply} ;;\n'
+        f'  check) [ "$4 $5 $6" = "--plan --check own" ] && {plan} ;;\n'
         "  *) exit 2 ;;\n"
         "esac\n"
     )
 
 
 class ChannelManifestCheckTests(unittest.TestCase):
-    def world(self, directory, *, render_reply="true"):
+    def world(self, directory, *, render_reply="true", plan="exit 2"):
         root = Path(directory)
         repo = root / "repo"
         (repo / ".ci").mkdir(parents=True)
         (repo / ".ci" / "ccid.toml").write_text("[checks.x]\n")
         binary = root / "ccid"
-        binary.write_text(fake_ccid(render_reply))
+        binary.write_text(fake_ccid(render_reply, plan))
         binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
         digest = hashlib.sha256(binary.read_bytes()).hexdigest()
         channel = {
@@ -98,6 +99,21 @@ class ChannelManifestCheckTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("classes.linux", result.stderr)
             self.assertIn("render --check", result.stderr)
+
+    def test_the_checks_of_ccids_own_manifest_are_planned(self):
+        for plan, code in (("true", 0), ("exit 2", 1)):
+            with tempfile.TemporaryDirectory() as directory:
+                repo, binary, channel_path, _ = self.world(directory, plan=plan)
+                (repo / "ccid" / ".ci").mkdir(parents=True)
+                own = repo / "ccid" / ".ci" / "ccid.toml"
+                own.write_text("[checks.own]\n")
+                result = self.run_check(repo, binary, channel_path)
+                self.assertEqual(
+                    result.returncode, code, result.stdout + result.stderr
+                )
+                if code:
+                    self.assertIn("check --plan", result.stderr)
+                    self.assertIn(str(own), result.stderr)
 
     def test_the_running_binary_is_a_noop_when_it_is_the_channel_release(self):
         with tempfile.TemporaryDirectory() as directory:

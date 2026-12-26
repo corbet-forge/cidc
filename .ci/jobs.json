@@ -2,8 +2,80 @@
   "schema": 1,
   "generator": "ccid render v1",
   "tool_revision": "",
-  "manifest_sha256": "1a522ebbf8b290e7ff767b6897e6c22088795c3dc40949a823c5aba2e9f6c926",
+  "manifest_sha256": "6134fe0ddf1ebf19ae2584aeefdebb3f478f6ed868d66a42830fd45800ad38a3",
   "jobs": {
+    "ccid-cache-acceptance": {
+      "job": "ccid-cache-acceptance",
+      "scheduler": "forgejo",
+      "checks": [
+        "ccid-cache-acceptance"
+      ],
+      "workflow": "acceptance",
+      "command": [
+        "ccid:run-declared-checks"
+      ],
+      "runs_on": "linux",
+      "events": [
+        "manual"
+      ],
+      "archive_inputs": true
+    },
+    "ccid-native-compile-cache": {
+      "job": "ccid-native-compile-cache",
+      "scheduler": "forgejo",
+      "checks": [
+        "ccid-native-compile-cache"
+      ],
+      "workflow": "acceptance",
+      "command": [
+        "ccid:run-declared-checks"
+      ],
+      "runs_on": "linux",
+      "events": [
+        "manual"
+      ],
+      "archive_inputs": true
+    },
+    "ccid-shell-probe": {
+      "job": "ccid-shell-probe",
+      "scheduler": "forgejo",
+      "checks": [
+        "ccid-shell-probe"
+      ],
+      "workflow": "ci",
+      "command": [
+        "ccid:run-declared-checks"
+      ],
+      "runs_on": "linux",
+      "archive_inputs": true
+    },
+    "ccid-verify": {
+      "job": "ccid-verify",
+      "scheduler": "forgejo",
+      "checks": [
+        "ccid",
+        "ccid-channel-manifest"
+      ],
+      "workflow": "ci",
+      "command": [
+        "ccid:run-declared-checks"
+      ],
+      "runs_on": "linux",
+      "archive_inputs": true
+    },
+    "ccid-windows-compile": {
+      "job": "ccid-windows-compile",
+      "scheduler": "forgejo",
+      "checks": [
+        "ccid-windows-compile"
+      ],
+      "workflow": "ci",
+      "command": [
+        "ccid:run-declared-checks"
+      ],
+      "runs_on": "linux",
+      "archive_inputs": true
+    },
     "verify": {
       "job": "verify",
       "scheduler": "forgejo",

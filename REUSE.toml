@@ -5,3 +5,9 @@ path = "**"
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Julian Y. Richard Corbet"
 SPDX-License-Identifier = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
+
+[[annotations]]
+path = "ccid/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Julian Y. Richard Corbet"
+SPDX-License-Identifier = "FSL-1.1-ALv2"

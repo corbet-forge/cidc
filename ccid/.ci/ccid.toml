@@ -1,8 +1,7 @@
+# The checks of ccid. The jobs that run them, the release and the rendered workflows are declared once for the whole
+# repository, in ../.ci/ccid.toml and ../.ci/release.toml; .ci/ccid-check.sh there runs a check of this file.
 schema = 1
 project = "ccid"
-
-[render]
-render_schema = 2
 
 # Formatting, Clippy with warnings denied and the full test suite, on the
 # release profile the compile job and the shipped binary share.
@@ -12,7 +11,7 @@ workspace = true
 release = true
 
 # A narrow Rust compile gate: the binary every release publishes (with the commit embedded by the release's own build).
-# It runs in the `verify` job after `test` and shares that job's target directory, so it reuses the release build `test`
+# It runs in the job `ccid-verify` after `test` and shares that job's target directory, so it reuses the release build `test`
 # made (no dev-dependencies, default features, the same CI_COMMIT_SHA) instead of compiling the 183 crates again on a
 # second runner.
 [checks.compile]
@@ -52,34 +51,12 @@ commands = [["python3", ".ci/channel_manifest_check_test.py"]]
 kind = "commands"
 commands = [["cargo", "test", "--release", "--locked", "--test", "it", "--", "--ignored", "--nocapture", "cache_acceptance"]]
 
-[jobs.cache-acceptance]
-scheduler = "forgejo"
-runs_on = "linux"
-checks = ["cache-acceptance"]
-workflow = "acceptance"
-command = ["ccid:run-declared-checks"]
-events = ["manual"]
-
-[jobs.verify]
-scheduler = "forgejo"
-runs_on = "linux"
-checks = ["test", "compile", "registry-publisher", "channel-manifest", "channel-manifest-test"]
-workflow = "ci"
-command = ["ccid:run-declared-checks"]
-
 # The rendered check-shell's runtime contract (crates/ccidmain/src/render/check-shell.nix): a
 # C++ program and a Rust binary with a C++ dependency linked inside it have
 # only existing RUNPATH entries and start under `env -i`.
 [checks.check-shell-probe]
 kind = "commands"
 commands = [["bash", ".ci/check-shell-probe.sh"]]
-
-[jobs.check-shell-probe]
-scheduler = "forgejo"
-runs_on = "linux"
-checks = ["check-shell-probe"]
-workflow = "ci"
-command = ["ccid:run-declared-checks"]
 
 [checks.native-compile-cache]
 kind = "commands"
@@ -92,24 +69,6 @@ commands = [["cargo", "test", "--release", "--locked", "--test", "it", "--", "--
 kind = "commands"
 commands = [["cargo", "check", "--target", "x86_64-pc-windows-gnullvm", "--features", "windows-experimental", "--locked", "--all-targets", "--workspace"]]
 
-# Its own workflow, so the path filter applies (a workflow filters by path only when every job in it declares paths): a
-# commit that touches no code (a README, a doc, the channel file) does not run a cross compile.
-[jobs.windows-compile]
-scheduler = "forgejo"
-runs_on = "linux"
-checks = ["windows-compile"]
-workflow = "windows"
-command = ["ccid:run-declared-checks"]
-paths = ["src/**", "crates/**", "tests/**", "Cargo.*", "build.rs", "profiles/**", ".ci/ccid.toml"]
-
-[jobs.native-compile-cache]
-scheduler = "forgejo"
-runs_on = "linux"
-checks = ["native-compile-cache"]
-workflow = "acceptance"
-command = ["ccid:run-declared-checks"]
-events = ["manual"]
-
 # ccid's own release through cidr: one glibc Linux binary (ccid-v<version>-x86_64-unknown-linux-gnu), built
 # only when a release is dispatched. The build embeds the full commit as CCID_SOURCE_REVISION and refuses
 # to publish a binary whose `ccid source-revision` does not print it. The release job runs the channel's
@@ -119,5 +78,3 @@ kind = "commands"
 commands = [["bash", ".ci/release-build.sh"]]
 # never cached: a cached check sees only its declared environment, and the release run hands over CIDR_RELEASE_*
 cache = false
-
-[publish]

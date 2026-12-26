@@ -2,14 +2,14 @@
 # The file of a ccid release, made by the release run (`cidr release build`; the tests ran on the commit): the
 # ccid binary as a dynamically linked x86_64 Linux executable (glibc, like the channel binary), named
 # ccid-v<version>-x86_64-unknown-linux-gnu. Built in the runner's check shell (Wild linker, rustc stable) with
-# `cargo build --release --locked --bin ccid` at the root.
+# `cargo build --release --locked --bin ccid` at the root of ccid/.
 # The full commit is embedded as CCID_SOURCE_REVISION and checked before anything is published: the binary
 # must print it via `ccid source-revision` (a build without it prints "unversioned" and is refused).
 # The version and the output directory come from the release run; promotion adds SHA256SUMS.
 set -euo pipefail
 : "${CIDR_RELEASE_DIR:?run by cidr release build}"
 : "${CIDR_RELEASE_VERSION:?run by cidr release build}"
-root=$(git rev-parse --show-toplevel)
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 commit=$(git rev-parse HEAD)
 out="$CIDR_RELEASE_DIR/ccid-v${CIDR_RELEASE_VERSION}-x86_64-unknown-linux-gnu"
 mkdir -p "$CIDR_RELEASE_DIR"
