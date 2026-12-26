@@ -2107,3 +2107,25 @@ fn a_check_run_by_a_release_gets_this_binary_as_ccid_bin() {
         assert!(given.ends_with("ccid"), "{name}: {given:?}");
     }
 }
+
+#[test]
+fn a_release_run_is_never_answered_from_the_result_cache() {
+    // A stored pass would leave the release directory empty, so the check runs, without `cache = false`.
+    let manifest =
+        format!("{MANIFEST}\n[checks.make-file]\nkind = \"commands\"\ncommands = [[\"true\"]]\n");
+    let root = repository(&manifest, &[]);
+    let results = root.path().join("results");
+    let output = Command::new(env!("CARGO_BIN_EXE_ccid"))
+        .args(["check", "--repo", ".", "--check", "make-file"])
+        .current_dir(root.path())
+        .env("CCID_RESULT_CACHE", &results)
+        .env("CIDR_RELEASE_DIR", root.path())
+        .env_remove("CCID_CACHE_CHILD")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("cache-bypass"),
+        "{output:?}"
+    );
+}

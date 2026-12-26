@@ -649,7 +649,8 @@ fn run_checks_inner(
             set(&mut environment, "CI_TIMEOUT", remaining.to_string());
             let check = &manifest.checks[name];
             let before = ccidl::wait::ledger();
-            if checks::cache_eligible(check) {
+            // A release run has to make its files: a stored pass would leave the release directory empty.
+            if checks::cache_eligible(check) && !is_release_run(&environment) {
                 cached::run_cached_with_environment(
                     repo,
                     manifest_path,
