@@ -1,5 +1,7 @@
 //! Compile-cache metrics at the end of a job.
 //!
+//! The counts of all `events.jsonl` below the runtime directory (one for each daemon) are printed as a `compile-cache` event,
+//! whether or not a sink is named: `requests` (all events), `hits` (`*_hit`), `misses` (`miss`) and `counts` by result.
 //! The `kache` compiler cache records every compile it serves in `events.jsonl` inside its runtime directory, which ccid puts in
 //! the job's scratch (`cache::prepare_kache_runtime`) and drops with it. Just before the scratch goes, this reads the file, counts the
 //! events by `result` (`local_hit`, `remote_hit`, `prefetch_hit`, `miss`, `passthrough`, ...), sums `size`, and writes ONE small
@@ -10,10 +12,11 @@
 //! ```
 //!
 //! The file is written under a temporary name and renamed, so a reader never sees half a file; its name is unique. Nothing here can
-//! fail a job: no sink, no events file, an unreadable or malformed file, an unwritable sink write nothing and say nothing. The
+//! fail a job: no events file or an unreadable or malformed one says nothing, no sink or an unwritable one writes nothing. The
 //! variable is read from the process environment and is never declared environment of a check, so it enters no verdict key.
 
 use crate::{value, Environment};
+use ccidl::event;
 use std::{
     collections::BTreeMap,
     fs,
@@ -55,25 +58,57 @@ pub(crate) fn summarize(text: &str) -> Summary {
     summary
 }
 
-/// The `events.jsonl` below `directory` (at most [`DEPTH`] levels down), the first by path order.
-fn find_events(directory: &Path, depth: usize) -> Option<PathBuf> {
+/// Every `events.jsonl` below `directory` (at most [`DEPTH`] levels down), in path order: each daemon writes its own.
+fn find_events(directory: &Path, depth: usize, found: &mut Vec<PathBuf>) {
     let direct = directory.join(EVENTS);
     if direct.is_file() {
-        return Some(direct);
+        found.push(direct);
     }
     if depth == 0 {
-        return None;
+        return;
     }
-    let mut children: Vec<PathBuf> = fs::read_dir(directory)
-        .ok()?
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries
         .filter_map(|entry| entry.ok())
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .map(|entry| entry.path())
         .collect();
     children.sort();
-    children
-        .into_iter()
-        .find_map(|child| find_events(&child, depth - 1))
+    for child in children {
+        find_events(&child, depth - 1, found);
+    }
+}
+
+impl Summary {
+    fn add(&mut self, other: Summary) {
+        for (result, count) in other.counts {
+            *self.counts.entry(result).or_insert(0) += count;
+        }
+        self.bytes += other.bytes;
+    }
+
+    fn event(&self, job: &str) -> serde_json::Value {
+        let requests: u64 = self.counts.values().sum();
+        let hits: u64 = self
+            .counts
+            .iter()
+            .filter(|(result, _)| result.ends_with("_hit"))
+            .map(|(_, count)| count)
+            .sum();
+        serde_json::json!({
+            "event": "compile-cache",
+            "language": "rust",
+            "backend": "kache",
+            "job": job,
+            "requests": requests,
+            "hits": hits,
+            "misses": self.counts.get("miss").copied().unwrap_or(0),
+            "counts": self.counts,
+            "bytes": self.bytes,
+        })
+    }
 }
 
 /// The repository as `owner/name`: the runner's `GITHUB_REPOSITORY`, else the last two segments of `CI_REPOSITORY_URL`.
@@ -150,23 +185,32 @@ impl JobMetrics {
         }
     }
 
+    fn summary(&self) -> Option<Summary> {
+        let scratch = self.scratch.canonicalize().ok()?;
+        let mut found = Vec::new();
+        find_events(&self.runtime, DEPTH, &mut found);
+        let mut summary = Summary::default();
+        for events in found {
+            // Only what lies inside the job's scratch is read, whatever a link says.
+            let Ok(events) = events.canonicalize() else {
+                continue;
+            };
+            let small =
+                fs::metadata(&events).is_ok_and(|meta| meta.is_file() && meta.len() <= LIMIT);
+            if !events.starts_with(&scratch) || !small {
+                continue;
+            }
+            if let Ok(text) = fs::read_to_string(&events) {
+                summary.add(summarize(&text));
+            }
+        }
+        (!summary.counts.is_empty()).then_some(summary)
+    }
+
     fn report(&self) -> Option<PathBuf> {
+        let summary = self.summary()?;
+        event(summary.event(&self.job));
         let sink = self.sink.as_ref()?;
-        let events = find_events(&self.runtime, DEPTH)?;
-        // Only what lies inside the job's scratch is read, whatever a link says.
-        let events = events.canonicalize().ok()?;
-        if !events.starts_with(self.scratch.canonicalize().ok()?) {
-            return None;
-        }
-        let meta = fs::metadata(&events).ok()?;
-        if !meta.is_file() || meta.len() > LIMIT {
-            return None;
-        }
-        let text = fs::read_to_string(&events).ok()?;
-        let summary = summarize(&text);
-        if summary.counts.is_empty() {
-            return None;
-        }
         write_report(sink, &self.job, &self.repository, &self.commit, &summary).ok()
     }
 }
@@ -271,6 +315,20 @@ mod tests {
             assert_eq!(found[0]["counts"]["miss"], 2);
             assert_eq!(found[0]["counts"]["local_hit"], 1);
         }
+    }
+
+    #[test]
+    fn every_daemons_events_are_counted_and_the_event_names_hits_misses_and_requests() {
+        let scratch = scratch_with_events(EVENTS_TEXT, true);
+        let second = scratch.path().join("kache-run/abc123-cov");
+        fs::create_dir_all(&second).unwrap();
+        fs::write(second.join(EVENTS), "{\"result\":\"miss\",\"size\":1}\n").unwrap();
+        let metrics = JobMetrics::new(&environment(&[]), scratch.path(), "coverage");
+        let event = metrics.summary().unwrap().event("coverage");
+        assert_eq!(event["requests"], 7);
+        assert_eq!(event["hits"], 3);
+        assert_eq!(event["misses"], 3);
+        assert_eq!(event["bytes"], 6631);
     }
 
     #[test]
