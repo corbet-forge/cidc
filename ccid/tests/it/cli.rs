@@ -927,7 +927,7 @@ fn an_admitted_caller_does_not_wait_for_a_lock_whose_holder_waits_for_admission(
     crate::write_program(
         &world.bin.join("cida"),
         format!(
-            "#!/bin/sh\nB='{}'\nwhile [ \"$1\" != -- ]; do shift; done; shift\np=$$\nwhile [ \"$p\" -gt 1 ]; do\n  ! grep -qz '^CIDA_ADMIT_HELD=' /proc/$p/environ 2>/dev/null || exec \"$@\"\n  while read -r k v _; do [ \"$k\" != PPid: ] || break; done </proc/$p/status; p=$v\ndone\nn=0\nuntil mkdir \"$B/seat\" 2>/dev/null; do : >\"$B/waits\"; n=$((n+1)); [ $n -lt 2400 ] || exit 3; sleep 0.05; done\nCIDA_ADMIT_HELD=first \"$@\"; s=$?; rmdir \"$B/seat\"; exit $s\n",
+            "#!/bin/sh\nB='{}'\nwhile [ \"$1\" != -- ]; do shift; done; shift\np=$$\nwhile [ \"$p\" -gt 1 ] && [ -r /proc/$p/status ]; do\n  ! grep -qz '^CIDA_ADMIT_HELD=' /proc/$p/environ 2>/dev/null || exec \"$@\"\n  v=0\n  while read -r k v _; do [ \"$k\" != PPid: ] || break; done </proc/$p/status; p=$v\ndone\nn=0\nuntil mkdir \"$B/seat\" 2>/dev/null; do : >\"$B/waits\"; n=$((n+1)); [ $n -lt 2400 ] || exit 3; sleep 0.05; done\nCIDA_ADMIT_HELD=first \"$@\"; s=$?; rmdir \"$B/seat\"; exit $s\n",
             world.base.display()
         ),
     );

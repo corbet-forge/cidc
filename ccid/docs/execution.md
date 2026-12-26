@@ -111,7 +111,8 @@ ccid does not clear pre-existing scratch. Unix outer-process SIGKILL is covered
 by the supervisor described below; killing that supervisor or losing the host
 can still leave scratch behind.
 
-Optional `CI_MIN_AVAILABLE_MB` enables Linux admission using `MemAvailable` and
+Optional `CI_MIN_AVAILABLE_MB` enables Linux admission using `MemAvailable` (without
+it `MemFree`+`Buffers`+`Cached`, named in a `memory-available-estimate` event) and
 cgroup-v2 headroom. It reserves that amount and caps `CI_MEMORY_MB` to the remainder;
 `CI_MEMORY_PER_JOB_MB` then bounds jobs. Insufficient headroom fails before checks.
 The supplied Linux Forgejo Actions adapter defaults the reserve to 8192 MiB.

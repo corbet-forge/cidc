@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Without `MemAvailable` in `/proc/meminfo`, admission counts `MemFree`+`Buffers`+`Cached` and says so.
+
 ## 0.1.7 — 2026-12-27
 
 - A check that runs `sh` gets a verdict where `sh` is dash: a shell that answers no version question is keyed by its bytes. Admission runs on a machine without control groups, and names the file and the variable where `MemAvailable` is missing.

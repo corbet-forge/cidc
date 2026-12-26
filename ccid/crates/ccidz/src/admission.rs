@@ -52,6 +52,24 @@ fn meminfo_mb(meminfo: &str, name: &str) -> Option<u64> {
         .map(|kib| kib / 1024)
 }
 
+/// `MemAvailable`; a kernel or an emulation without it gets the sum of free, buffer and page cache, and says so.
+fn host_available_mb(meminfo: &str) -> Result<u64> {
+    if let Some(available) = meminfo_mb(meminfo, "MemAvailable:") {
+        return Ok(available);
+    }
+    let estimate = ["MemFree:", "Buffers:", "Cached:"]
+        .iter()
+        .map(|name| meminfo_mb(meminfo, name))
+        .sum::<Option<u64>>()
+        .ok_or_else(|| {
+            failure("/proc/meminfo has neither MemAvailable nor MemFree, Buffers and Cached, which CI_MIN_AVAILABLE_MB needs")
+        })?;
+    event(
+        json!({"event":"memory-available-estimate", "from":"MemFree+Buffers+Cached", "available_mb":estimate}),
+    );
+    Ok(estimate)
+}
+
 const ARCSTATS: &str = "/proc/spl/kstat/zfs/arcstats";
 
 fn available_mb(
@@ -60,9 +78,7 @@ fn available_mb(
     limit: Option<u64>,
     current: Option<u64>,
 ) -> Result<u64> {
-    let available = meminfo_mb(meminfo, "MemAvailable:").ok_or_else(|| {
-        failure("/proc/meminfo has no MemAvailable, which CI_MIN_AVAILABLE_MB needs")
-    })? + reclaimable_arc_mb(arcstats);
+    let available = host_available_mb(meminfo)? + reclaimable_arc_mb(arcstats);
     Ok(match (limit, current) {
         (Some(limit), Some(current)) => {
             available.min(limit.saturating_sub(current) / (1024 * 1024))
@@ -1249,6 +1265,16 @@ mod tests {
             )
             .unwrap(),
             4096
+        );
+    }
+    #[test]
+    fn without_mem_available_the_free_and_cached_memory_count() {
+        let meminfo = "MemFree: 1024 kB\nBuffers: 2048 kB\nCached: 4096 kB\nSwapCached: 8192 kB\n";
+        assert_eq!(available_mb(meminfo, "", None, None).unwrap(), 7);
+        let refusal = available_mb("MemFree: 1024 kB\n", "", None, None).unwrap_err();
+        assert!(
+            refusal.to_string().contains("neither MemAvailable"),
+            "{refusal}"
         );
     }
     #[test]

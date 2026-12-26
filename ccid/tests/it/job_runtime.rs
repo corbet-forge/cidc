@@ -550,36 +550,40 @@ fn a_job_script_holding_the_state_still_makes_a_job_wait_and_time_out() {
 #[test]
 fn the_memory_pressure_gate_needs_no_reservation_and_reports_its_passage() {
     let fixture = Fixture::new("true", "");
-    let output = fixture
-        .command(&[
-            ("CI_MIN_AVAILABLE_MB", ""),
-            ("CI_MAX_MEMORY_PSI_AVG10", "100"),
-            ("CI_ADMISSION_WAIT_SECONDS", "5"),
-        ])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{}", text(&output));
-    let events: Vec<serde_json::Value> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect();
-    let gate = events
-        .iter()
-        .find(|event| event["event"] == "memory-pressure")
-        .unwrap_or_else(|| panic!("no memory-pressure event\n{}", text(&output)));
-    assert_eq!(gate["limit"], 100.0);
-    assert!(gate["some_avg10"]
-        .as_f64()
-        .is_some_and(|value| value < 100.0));
-    assert!(gate["waited_seconds"].is_number());
-    // No reservation was made and no thread count was lowered for it.
-    assert!(
-        !events
+    if std::path::Path::new("/proc/pressure/memory").exists() {
+        let output = fixture
+            .command(&[
+                ("CI_MIN_AVAILABLE_MB", ""),
+                ("CI_MAX_MEMORY_PSI_AVG10", "100"),
+                ("CI_ADMISSION_WAIT_SECONDS", "5"),
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+        let events: Vec<serde_json::Value> = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let gate = events
             .iter()
-            .any(|event| event["event"] == "memory-admission"),
-        "{}",
-        text(&output)
-    );
+            .find(|event| event["event"] == "memory-pressure")
+            .unwrap_or_else(|| panic!("no memory-pressure event\n{}", text(&output)));
+        assert_eq!(gate["limit"], 100.0);
+        assert!(gate["some_avg10"]
+            .as_f64()
+            .is_some_and(|value| value < 100.0));
+        assert!(gate["waited_seconds"].is_number());
+        // No reservation was made and no thread count was lowered for it.
+        assert!(
+            !events
+                .iter()
+                .any(|event| event["event"] == "memory-admission"),
+            "{}",
+            text(&output)
+        );
+    } else {
+        eprintln!("skipped: this machine has no /proc/pressure, only the refusal of a bad limit is tested");
+    }
     // An invalid limit is a configuration error, not a wait.
     let output = fixture
         .command(&[("CI_MAX_MEMORY_PSI_AVG10", "0")])

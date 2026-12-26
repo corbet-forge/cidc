@@ -597,6 +597,22 @@ mod fixture_run {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    fn child_of(parent: u32) -> u32 {
+        fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+            .find(|pid| {
+                // "pid (name) state ppid ...": the name may hold spaces and parentheses.
+                fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+                    stat.rsplit_once(')').is_some_and(|(_, rest)| {
+                        rest.split_whitespace().nth(1) == Some(parent.to_string().as_str())
+                    })
+                })
+            })
+            .expect("the check has a supervised process")
+    }
+
     #[test]
     #[cfg(target_os = "linux")]
     fn a_stop_that_reaches_both_processes_of_a_check_counts_once() {
@@ -604,10 +620,11 @@ mod fixture_run {
         let root = temp.path();
         // The supervised process first, the supervisor (which then closes the pipe) afterwards.
         let id = child.id();
-        let supervised = fs::read_to_string(format!("/proc/{id}/task/{id}/children")).unwrap();
+        // From each process's own `stat`: not every kernel offers `task/<tid>/children`.
+        let supervised = child_of(id);
         assert!(Command::new("sh")
             .args(["-c", "kill -TERM \"$1\"", "sh"])
-            .arg(supervised.split_whitespace().next().unwrap())
+            .arg(supervised.to_string())
             .status()
             .unwrap()
             .success());
