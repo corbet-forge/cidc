@@ -76,7 +76,7 @@ fn workflow(
     program: &Program,
     several: bool,
     tools_body: &str,
-    generated: Generated,
+    generated: Generated<'_>,
 ) -> String {
     let which = format!("--program {}", quote(&program.name));
     let tool = |os: &str| tools_step_with(&["cidr"], os, tools_body);
@@ -103,9 +103,10 @@ fn workflow(
     // Every later job needs it, so a dispatch on another branch stops here and the release jobs below are skipped.
     preflight.condition = Some(format!("${{{{ {MAIN_ONLY} }}}}"));
     preflight.steps.push(tool(RUNNER));
-    preflight
-        .steps
-        .push(release_source_step(generated.whole_history));
+    preflight.steps.push(release_source_step(
+        generated.whole_history,
+        generated.git_auth,
+    ));
     preflight.steps.push(token_step(
         "Preflight",
         &format!("\"$CIDR_BIN\" release preflight --repo . {which}"),
@@ -116,9 +117,10 @@ fn workflow(
     let mut build = base_job("build", RUNNER, false);
     build.needs = vec!["preflight".into()];
     build.steps.extend(code_tools(RUNNER));
-    build
-        .steps
-        .push(release_source_step(generated.whole_history));
+    build.steps.push(release_source_step(
+        generated.whole_history,
+        generated.git_auth,
+    ));
     if !program.legs.is_empty() {
         let mut plan =
             format!("platforms=$(\"$CIDR_BIN\" release platforms --repo . {which})\nlegs=\n");
@@ -153,9 +155,10 @@ fn workflow(
     // Its own condition, so the job token's release write never runs off main even if a later edit drops a `needs`.
     draft.condition = Some(format!("${{{{ {MAIN_ONLY} }}}}"));
     draft.steps.push(tool(RUNNER));
-    draft
-        .steps
-        .push(release_source_step(generated.whole_history));
+    draft.steps.push(release_source_step(
+        generated.whole_history,
+        generated.git_auth,
+    ));
     draft.steps.push(download(
         "Take the build of this run",
         "release-build",
@@ -191,7 +194,10 @@ fn workflow(
             earlier.concat()
         ));
         job.steps.extend(code_tools(os));
-        job.steps.push(release_source_step(generated.whole_history));
+        job.steps.push(release_source_step(
+            generated.whole_history,
+            generated.git_auth,
+        ));
         let leg = format!("{os} --repo . {which} --work \"$RUNNER_TEMP/leg\"");
         job.steps.push(token_step(
             &format!("Fetch the draft for the {os} leg"),
@@ -230,9 +236,10 @@ fn workflow(
     } else {
         promote.steps.push(tool(RUNNER));
     }
-    promote
-        .steps
-        .push(release_source_step(generated.whole_history));
+    promote.steps.push(release_source_step(
+        generated.whole_history,
+        generated.git_auth,
+    ));
     let work = format!("--repo . {which} --work \"$RUNNER_TEMP/promote\"");
     promote.steps.push(token_step(
         "Stage the draft",
@@ -320,7 +327,7 @@ pub(super) fn render_with_tools_body(
     config: &Publish,
     programs: &[Program],
     tools_body: &str,
-    generated: Generated,
+    generated: Generated<'_>,
 ) -> Result<BTreeMap<PathBuf, String>> {
     config.validate()?;
     let selected: Vec<&Program> = programs
@@ -373,6 +380,7 @@ mod tests {
             tools::SCRIPT,
             Generated {
                 whole_history: true,
+                git_auth: "",
             },
         )
         .unwrap();
@@ -400,6 +408,7 @@ mod tests {
             tools::SCRIPT,
             Generated {
                 whole_history: true,
+                git_auth: "",
             },
         )
         .unwrap()
@@ -415,6 +424,7 @@ mod tests {
             tools::SCRIPT,
             Generated {
                 whole_history: true,
+                git_auth: "",
             },
         )
         .unwrap()
@@ -429,7 +439,8 @@ mod tests {
             &[library()],
             tools::SCRIPT,
             Generated {
-                whole_history: true
+                whole_history: true,
+                git_auth: "",
             }
         )
         .is_err());

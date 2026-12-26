@@ -19,15 +19,17 @@ up_slug=${SYNC_UPSTREAM_URL#https://*/}
 up_slug=${up_slug%.git}
 served="${SYNC_SERVER%/}/$up_slug.git"
 CCID_FETCH
-ccid_read() { # url [curl options]: the body of a successful answer on stdout, whole or not at all
+CCID_GIT
+ccid_read() { # <token or ""> url [curl options]: the body of a successful answer on stdout, whole or not at all
+  read_token=$1; shift
   body_file=$(mktemp)
-  if ccid_get "$body_file" "$@" --max-time 60; then cat "$body_file"; rm -f "$body_file"; else rm -f "$body_file"; return 1; fi
+  if ccid_token_get "$read_token" "$body_file" "$@" --max-time 60; then cat "$body_file"; rm -f "$body_file"; else rm -f "$body_file"; return 1; fi
 }
 api() { # url: from the repository this job runs for (the job token reaches this repository only)
-  ccid_read "$1" -H "Authorization: token $SYNC_TOKEN"
+  ccid_read "$SYNC_TOKEN" "$1"
 }
 up_api() { # url: the same for the upstream, which is another repository: anonymously first (a public upstream), then with the job token
-  ccid_read "$1" 2>/dev/null || ccid_read "$1" -H "Authorization: token $SYNC_TOKEN"
+  ccid_read "" "$1" 2>/dev/null || ccid_read "$SYNC_TOKEN" "$1"
 }
 
 # 1. Only a commit whose own CI run is green may travel. The question goes to the forge that hosts the upstream.
@@ -51,7 +53,7 @@ git remote add origin "${SYNC_SERVER%/}/$SYNC_REPOSITORY.git"
 git remote add upstream "$served"
 git config advice.detachedHead false
 git config gc.auto 0
-gitauth() { git -c "http.extraHeader=Authorization: token $SYNC_TOKEN" "$@"; }
+gitauth() { ccid_authorized "$SYNC_TOKEN" git "$@"; }
 
 # The runner may route a fetch to a local copy of the repository (its own git configuration). That copy can lag a push by seconds, or not
 # have a new repository yet: every fetch goes through that route once, and what it did not bring is asked of the forge itself.
@@ -68,13 +70,11 @@ fi
 git update-ref "refs/remotes/origin/$SYNC_BRANCH" "$tip"
 
 # The upstream is public or readable by the job; its branch and its release tags travel, nothing else.
-# The optional arguments are extra git options, passed through direct().
-# shellcheck disable=SC2119,SC2120
-fetch_upstream() { git "$@" fetch --quiet --force --no-tags upstream "+refs/heads/$SYNC_UPSTREAM_BRANCH:refs/remotes/upstream/$SYNC_UPSTREAM_BRANCH" "+refs/tags/v*:refs/upstream-tags/v*"; }
+fetch_upstream() { git fetch --quiet --force --no-tags upstream "+refs/heads/$SYNC_UPSTREAM_BRANCH:refs/remotes/upstream/$SYNC_UPSTREAM_BRANCH" "+refs/tags/v*:refs/upstream-tags/v*"; }
 have_commit() { git cat-file -e "$commit^{commit}" 2>/dev/null; }
 if ! { fetch_upstream 2>/dev/null && have_commit; }; then
   say "the local copy lacks the upstream: asking the forge itself"
-  if ! direct fetch_upstream 2>/dev/null && ! direct fetch_upstream -c "http.extraHeader=Authorization: token $SYNC_TOKEN"; then fail "cannot fetch the upstream"; fi
+  if ! direct fetch_upstream 2>/dev/null && ! direct ccid_authorized "$SYNC_TOKEN" fetch_upstream; then fail "cannot fetch the upstream"; fi
 fi
 git cat-file -e "$commit^{commit}" 2>/dev/null || fail "the upstream does not have $commit"
 git merge-base --is-ancestor "$commit" "refs/remotes/upstream/$SYNC_UPSTREAM_BRANCH" \

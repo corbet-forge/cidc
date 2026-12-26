@@ -46,11 +46,12 @@ enum Template {
     ReleaseWorkflow,
     PipelineTools,
     ReleaseHistory,
+    GeneratedGit,
 }
 
 impl Template {
     #[cfg(test)]
-    const ALL: [Template; 10] = [
+    const ALL: [Template; 11] = [
         Template::ForgejoSteps,
         Template::ForgejoShim,
         Template::ForgejoArchive,
@@ -61,6 +62,7 @@ impl Template {
         Template::ReleaseWorkflow,
         Template::PipelineTools,
         Template::ReleaseHistory,
+        Template::GeneratedGit,
     ];
 
     /// The template's file under `crates/ccidmain/src/render/`.
@@ -76,6 +78,7 @@ impl Template {
             Template::ReleaseWorkflow => "release-workflow.yml",
             Template::PipelineTools => "pipeline/tools.sh",
             Template::ReleaseHistory => "the release jobs' source step",
+            Template::GeneratedGit => "git-auth.sh",
         }
     }
 }
@@ -95,6 +98,8 @@ struct Templates {
     pipeline_tools: &'static str,
     /// Not empty: a release job fetches the whole history. Empty for the form before that, so a previous render is known.
     release_history: &'static str,
+    /// The function the git steps written in Rust define; empty for their form before it.
+    generated_git: &'static str,
     /// The inventory as releases before the retirement of `scheduler = "remote"` wrote it: remote jobs recorded.
     /// Only a check at schemas 1 and 2 renders it, to recognise a committed inventory of that kind.
     remote_inventory: bool,
@@ -112,6 +117,7 @@ impl Templates {
         release_workflow: include_str!("render/release-workflow.yml"),
         pipeline_tools: include_str!("render/pipeline/tools.sh"),
         release_history: "whole",
+        generated_git: include_str!("render/git-auth.sh"),
         remote_inventory: false,
     };
 
@@ -134,6 +140,7 @@ impl Templates {
             Template::ReleaseWorkflow => self.release_workflow,
             Template::PipelineTools => self.pipeline_tools,
             Template::ReleaseHistory => self.release_history,
+            Template::GeneratedGit => self.generated_git,
         }
     }
 
@@ -149,20 +156,25 @@ impl Templates {
             Template::ReleaseWorkflow => &mut self.release_workflow,
             Template::PipelineTools => &mut self.pipeline_tools,
             Template::ReleaseHistory => &mut self.release_history,
+            Template::GeneratedGit => &mut self.generated_git,
         };
         *slot = body;
         self
     }
 }
 
-/// `body` with `render/fetch.sh` where a line of it says `CCID_FETCH`. A previous body has no such line.
+/// `body` with `render/fetch.sh` where a line of it says `CCID_FETCH`, and `render/git-auth.sh` at `CCID_GIT`. A previous body has no such line.
 fn with_fetch(body: &str) -> String {
-    upstream_sync::splice(
-        body,
-        "CCID_FETCH",
-        include_str!("render/fetch.sh").trim_end(),
-    )
-    .unwrap_or_else(|_| body.to_owned())
+    let mut body = body.to_owned();
+    for (marker, text) in [
+        ("CCID_FETCH", include_str!("render/fetch.sh")),
+        ("CCID_GIT", include_str!("render/git-auth.sh")),
+    ] {
+        if let Ok(spliced) = upstream_sync::splice(&body, marker, text.trim_end()) {
+            body = spliced;
+        }
+    }
+    body
 }
 
 /// A declared template transition. A template change alters the committed
@@ -235,11 +247,17 @@ const TRANSITIONS: &[Transition] = &[
         since: "f9911bb85275f0c3611f8c7a74c2b9901519fec7",
         previous: "",
     },
+    // The checkout, sibling and release steps written in Rust gave git the job token as an argument.
+    Transition {
+        template: Template::GeneratedGit,
+        since: "f33c6be523257d7a02b8a73755c082b4cdc07606",
+        previous: "",
+    },
 ];
 
 /// Every combination of declared transitions, at most one a template, is one
-/// render: the cap keeps `render --check` at most 2^9 renders.
-const MAX_TRANSITIONS: usize = 9;
+/// render: the cap keeps `render --check` at most 2^10 renders.
+const MAX_TRANSITIONS: usize = 10;
 const _: () = assert!(TRANSITIONS.len() <= MAX_TRANSITIONS);
 
 /// `[check_shell]` opts a repository in. The table is intentionally empty:
@@ -606,6 +624,7 @@ fn render_outputs_with_stamp(
         &with_fetch(templates.pipeline_tools),
         pipeline::Generated {
             whole_history: !templates.release_history.is_empty(),
+            git_auth: templates.generated_git.trim_end(),
         },
     )?);
     // No workflow ccid writes maps a registry, provider or signing credential as an Actions secret (a fetch key named like one is refused
@@ -1384,13 +1403,22 @@ fn transitions(
     Ok(accepted)
 }
 
+/// The fetch of one sibling; an empty `git_auth` is the form before the token left the arguments (a previous render).
+fn sibling_fetch(git_auth: &str) -> &'static str {
+    if git_auth.is_empty() {
+        "git -C \"$dir\" -c \"http.extraHeader=Authorization: token $CCID_FORGE_TOKEN\" fetch --quiet --depth 1 origin \"$ref\""
+    } else {
+        "ccid_authorized \"$CCID_FORGE_TOKEN\" git -C \"$dir\" fetch --quiet --depth 1 origin \"$ref\""
+    }
+}
+
 /// Shell that stages a job's declared sibling repositories, read-only, as
 /// `<checkout>.siblings/<name>`, with the same fetch discipline as the
 /// checkout (a few attempts against the runner's local copy, then against the
 /// forge itself). It exports `CCID_SIBLINGS_DIR` and the resolved commits as
 /// `CCID_SIBLINGS_REVISIONS` (`name=sha,...`, a stable cache-key input).
 /// Empty for a job that declares none, so existing workflows stay byte-identical.
-fn forgejo_siblings_step(siblings: &BTreeMap<String, String>) -> String {
+fn forgejo_siblings_step(siblings: &BTreeMap<String, String>, git_auth: &str) -> String {
     if siblings.is_empty() {
         return String::new();
     }
@@ -1407,7 +1435,7 @@ fn forgejo_siblings_step(siblings: &BTreeMap<String, String>) -> String {
         "  git -C \"$dir\" init --quiet".into(),
         "  git -C \"$dir\" remote add origin \"${{ github.server_url }}/$repo.git\"".into(),
         "  ref=$want; [ \"$want\" != main ] || ref=HEAD".into(),
-        "  sib_fetch() { git -C \"$dir\" -c \"http.extraHeader=Authorization: token $CCID_FORGE_TOKEN\" fetch --quiet --depth 1 origin \"$ref\"; }".into(),
+        format!("  sib_fetch() {{ {}; }}", sibling_fetch(git_auth)),
         "  got=".into(),
         "  for attempt in 1 2 3; do".into(),
         "    if sib_fetch; then got=1; break; fi".into(),
@@ -1441,6 +1469,8 @@ fn forgejo_siblings_step(siblings: &BTreeMap<String, String>) -> String {
         ));
     }
     lines.push("export CCID_SIBLINGS_DIR=\"$siblings_dir\" CCID_SIBLINGS_REVISIONS=\"${siblings_revisions%,}\"".into());
+    // The step stands for itself: the function it calls is defined under its heading.
+    lines.splice(1..1, git_auth.trim_end().lines().map(str::to_owned));
     let mut out = lines.join(indent);
     out.push_str(indent);
     out
@@ -1536,7 +1566,10 @@ fn forgejo_workflow(
             .iter()
             .map(|(key, value)| format!("export {key}={}\n          ", quote_value(value)))
             .collect();
-        let declared = format!("{}{declared}", forgejo_siblings_step(&plan.siblings));
+        let declared = format!(
+            "{}{declared}",
+            forgejo_siblings_step(&plan.siblings, templates.generated_git)
+        );
         let run = if jobs::is_self_checks_command(&plan.command) {
             // The canonical repository identity comes from the workflow, not from a git remote a runner may have rewritten to a local copy.
             let mut run = String::from(
@@ -1727,6 +1760,8 @@ fn obsolete(repo: &Path, outputs: &BTreeMap<PathBuf, String>) -> Result<Vec<Path
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use super::fetch_tests;
     use super::*;
     use crate::contributed::fixture_environment;
 
@@ -1847,6 +1882,23 @@ mod tests {
         // The previous (released) body had the defect: it must fail this shape.
         let old = include_str!("render/previous/check-shell.nix");
         assert!(old.trim_end().ends_with("}") && old.contains("in base //"));
+    }
+
+    /// The steps written in Rust have no template file: every render of the fixtures is read for them.
+    #[cfg(unix)]
+    #[test]
+    fn no_render_of_a_fixture_gives_a_token_to_a_program_as_an_argument() {
+        for (name, root) in transition_fixtures() {
+            for (path, text) in rendered(root.path(), &Templates::CURRENT) {
+                for line in text.lines() {
+                    assert!(
+                        !fetch_tests::token_in_arguments(line),
+                        "{name} {}: {line}",
+                        path.display()
+                    );
+                }
+            }
+        }
     }
 
     /// The files a set of transitions changes in `root`'s render.

@@ -40,7 +40,8 @@ CCID_TOOL_SHA_LINE        run: |
           git init --quiet .
           git remote remove origin 2>/dev/null || true
           git remote add origin "${{ github.server_url }}/${{ github.repository }}.git"
-          fetch() { git -c "http.extraHeader=Authorization: token $CCID_FORGE_TOKEN" fetch --quiet --depth 1 origin "${{ github.sha }}"; }
+          CCID_GIT
+          fetch() { ccid_authorized "$CCID_FORGE_TOKEN" git fetch --quiet --depth 1 origin "${{ github.sha }}"; }
           # A runner may route the fetch to a local copy of the repository (its own git configuration); that copy can lag the push by seconds. Then ask the forge itself.
           # Seconds after a push the copy may not have the commit yet ("not our ref"): ask it again a few times, then the forge itself (same commit id, so the same verification).
           fetched=

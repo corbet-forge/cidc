@@ -250,8 +250,10 @@ pub(crate) fn is_pipeline_workflow(rendered: &str) -> bool {
 /// The parts of the workflows that are written in Rust and have changed since the last release, so that a render
 /// check can still write them as they were.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Generated {
+pub(crate) struct Generated<'a> {
     pub(crate) whole_history: bool,
+    /// The function the git steps define; empty for their form before it.
+    pub(crate) git_auth: &'a str,
 }
 
 pub(crate) fn outputs_with_tools_body(
@@ -259,7 +261,7 @@ pub(crate) fn outputs_with_tools_body(
     parsed: &crate::Manifest,
     marker: &str,
     tools_body: &str,
-    generated: Generated,
+    generated: Generated<'_>,
 ) -> Result<BTreeMap<PathBuf, String>> {
     let mut outputs = BTreeMap::new();
     let programs = decl::release(repo)?;
@@ -287,7 +289,9 @@ pub(crate) fn outputs_with_tools_body(
             })?;
             outputs.insert(
                 PathBuf::from(deliver::WORKFLOW),
-                deliver::render_with_tools_body(marker, config, &targets, programs, tools_body)?,
+                deliver::render_with_tools_body(
+                    marker, config, &targets, programs, tools_body, generated.git_auth,
+                )?,
             );
         }
     }

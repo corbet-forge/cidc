@@ -6,21 +6,23 @@ set -eu
 say() { printf 'upstream-sync: %s\n' "$*" >&2; }
 fail() { say "$*"; exit 1; }
 cd "$SYNC_REPO"
-gitauth() { git -c "http.extraHeader=Authorization: token $SYNC_TOKEN" "$@"; }
+gitauth() { ccid_authorized "$SYNC_TOKEN" git "$@"; }
 direct() { GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_COUNT=0 "$@"; } # without the runner's route to a local copy that can lag
 server=${SYNC_SERVER%/}
 up_slug=${SYNC_UPSTREAM_URL#https://*/}
 up_slug=${up_slug%.git}
 down_api="$server/api/v1/repos/$SYNC_REPOSITORY"
 CCID_FETCH
-ccid_read() { # url [curl options]: the body of a successful answer on stdout, whole or not at all
+CCID_GIT
+ccid_read() { # <token or ""> url [curl options]: the body of a successful answer on stdout, whole or not at all
+  read_token=$1; shift
   body_file=$(mktemp)
-  if ccid_get "$body_file" "$@" --max-time 60; then cat "$body_file"; rm -f "$body_file"; else rm -f "$body_file"; return 1; fi
+  if ccid_token_get "$read_token" "$body_file" "$@" --max-time 60; then cat "$body_file"; rm -f "$body_file"; else rm -f "$body_file"; return 1; fi
 }
 # A request that changes something is sent once: it may have arrived although no answer did.
-send_once() { curl -q --silent --show-error --location --connect-timeout 30 --max-time 60 -H "Authorization: token $SYNC_TOKEN" "$@"; }
+send_once() { printf 'Authorization: token %s\n' "$SYNC_TOKEN" | curl -q --silent --show-error --location --connect-timeout 30 --max-time 60 --header @- "$@"; }
 theirs() { # url: the upstream is another repository: anonymously first (a public upstream), then with the job token
-  ccid_read "$1" 2>/dev/null || ccid_read "$1" -H "Authorization: token $SYNC_TOKEN"
+  ccid_read "" "$1" 2>/dev/null || ccid_read "$SYNC_TOKEN" "$1"
 }
 
 # 1. The merge. A plain push: if the branch moved meanwhile the forge refuses and the run is red; the next sync merges again.
@@ -56,7 +58,7 @@ git for-each-ref --format='%(refname:strip=2) %(objectname)' 'refs/upstream-tags
     say "tag $tag -> $place"
   fi
   # 3. The release of that tag: pointing at the upstream's assets, no build and no copy of its own.
-  if ccid_get /dev/null "$down_api/releases/tags/$tag" --max-time 60 -H "Authorization: token $SYNC_TOKEN" 2>/dev/null; then say "release $tag exists in the downstream"; continue; fi
+  if ccid_token_get "$SYNC_TOKEN" /dev/null "$down_api/releases/tags/$tag" --max-time 60 2>/dev/null; then say "release $tag exists in the downstream"; continue; fi
   [ "$ccid_code" = 404 ] || fail "asking for the release $tag answered HTTP $ccid_code"
   release=$(theirs "$server/api/v1/repos/$up_slug/releases/tags/$tag" 2>/dev/null) || { say "the upstream has no release for $tag yet: a later sync carries it"; continue; }
   [ "$(printf '%s' "$release" | jq -r '.draft')" = false ] || { say "the upstream release $tag is still a draft"; continue; }
@@ -66,7 +68,10 @@ git for-each-ref --format='%(refname:strip=2) %(objectname)' 'refs/upstream-tags
     ((.assets // []) | map("- [" + .name + "](" + .browser_download_url + ")") | join("\n"))')
   payload=$(printf '%s' "$release" | jq -n --arg tag "$tag" --arg name "$version" --arg body "$body" --argjson pre "$(printf '%s' "$release" | jq '.prerelease')" \
     '{tag_name: $tag, name: $name, body: $body, draft: false, prerelease: $pre}')
-  code=$(printf '%s' "$payload" | send_once -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data-binary @- "$down_api/releases")
+  request=$(mktemp) # standard input carries the header
+  printf '%s' "$payload" > "$request"
+  code=$(send_once -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data-binary @"$request" "$down_api/releases") || code="$code (no answer)"
+  rm -f "$request"
   [ "$code" = 201 ] || fail "creating the release $tag answered HTTP $code"
   say "release $tag created (notes point to the upstream assets)"
 done

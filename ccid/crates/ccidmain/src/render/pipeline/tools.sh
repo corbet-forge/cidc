@@ -12,7 +12,7 @@ CCID_FETCH
 channel_url="${CIDR_CHANNEL_URL:-${CCID_CHANNEL_URL:-}}"
 if [ -n "$channel_url" ]; then
   answer=$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ccid-channel.XXXXXX")
-  if ccid_get "$answer" "$channel_url" --max-time 30 -H "Authorization: token $CCID_FORGE_TOKEN"; then chan=$(cat "$answer"); fi
+  if ccid_token_get "$CCID_FORGE_TOKEN" "$answer" "$channel_url" --max-time 30; then chan=$(cat "$answer"); fi
   rm -f "$answer"
   if [ -n "$chan" ] && part=$(mktemp "$state/last-good.json.XXXXXX" 2>/dev/null); then if printf '%s' "$chan" > "$part" 2>/dev/null; then mv -f "$part" "$state/last-good.json" 2>/dev/null || rm -f "$part" || true; else rm -f "$part" || true; fi; fi
 fi

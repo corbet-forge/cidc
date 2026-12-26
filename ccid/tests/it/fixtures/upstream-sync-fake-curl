@@ -8,7 +8,8 @@ while [ $# -gt 0 ]; do
     -X) method=$2; shift 2 ;;
     -o|--output) out=$2; shift 2 ;;
     -w|--write-out) wfmt=$2; shift 2 ;;
-    -H) case "$2" in Authorization:*) auth=yes ;; esac; shift 2 ;;
+    -H|--header) header=$2; [ "$header" != @- ] || header=$(cat)
+      case "$header" in Authorization:*) auth=yes ;; esac; shift 2 ;;
     --data-binary) data=$2; shift 2 ;;
     --max-time|--connect-timeout|--retry) shift 2 ;;
     --fail) fail=1; shift ;;
@@ -16,7 +17,7 @@ while [ $# -gt 0 ]; do
     *) url=$1; shift ;;
   esac
 done
-[ -z "$data" ] || { if [ "$data" = "@-" ]; then data=$(cat); fi; }
+case "$data" in @*) data=$(cat "${data#@}") ;; esac
 echo "$method $url auth=$auth" >> "$FIX/requests.log"
 path=${url#https://*/api/v1/repos/}
 status=200; reply='{}'

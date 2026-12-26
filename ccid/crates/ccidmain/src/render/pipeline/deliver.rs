@@ -49,13 +49,13 @@ fn cidr_publishes_to_release() -> bool {
 
 /// The build job: the repository's code runs here and nothing here holds a credential. It is the CI check; with `hand_over` (the
 /// `release` destination) it also hands the bundle and its sums to the release job as artifacts of the run.
-fn build_job(programs: &[&str], hand_over: bool, tools_body: &str) -> Job {
+fn build_job(programs: &[&str], hand_over: bool, tools_body: &str, git_auth: &str) -> Job {
     let mut job = Job::new("build", RUNNER);
     job.condition = Some(PUSH_MAIN.to_owned());
     job.permissions = vec![("contents".into(), "read".into())];
     job.steps
         .push(tools_step_with(&["cidr"], RUNNER, tools_body));
-    job.steps.push(source_step());
+    job.steps.push(source_step(git_auth));
     for program in programs {
         let out = format!("$RUNNER_TEMP/release/{program}");
         job.steps.push(Step::run(
@@ -210,6 +210,7 @@ pub(super) fn render_with_tools_body(
     targets: &[Target],
     programs: &[Program],
     tools_body: &str,
+    git_auth: &str,
 ) -> Result<String> {
     render_with_tools(
         marker,
@@ -218,6 +219,7 @@ pub(super) fn render_with_tools_body(
         programs,
         cidr_publishes_to_release(),
         tools_body,
+        git_auth,
     )
 }
 
@@ -231,7 +233,15 @@ fn render_with(
     programs: &[Program],
     to_release: bool,
 ) -> Result<String> {
-    render_with_tools(marker, config, targets, programs, to_release, tools::SCRIPT)
+    render_with_tools(
+        marker,
+        config,
+        targets,
+        programs,
+        to_release,
+        tools::SCRIPT,
+        include_str!("../git-auth.sh").trim_end(),
+    )
 }
 
 fn render_with_tools(
@@ -241,6 +251,7 @@ fn render_with_tools(
     programs: &[Program],
     to_release: bool,
     tools_body: &str,
+    git_auth: &str,
 ) -> Result<String> {
     // The spelling is folded before it is judged: `Release`, ` release ` and `PACKAGE` meet the same refusal as the plain word.
     match config.destination.trim().to_ascii_lowercase().as_str() {
@@ -298,7 +309,7 @@ fn render_with_tools(
         }
     }
     let used: Vec<&str> = used.into_iter().collect();
-    let mut jobs = vec![build_job(&used, release, tools_body)];
+    let mut jobs = vec![build_job(&used, release, tools_body, git_auth)];
     if release {
         jobs.push(release_job(&used, tools_body));
     }
@@ -480,7 +491,8 @@ mod tests {
             &weaker_route("release"),
             &targets,
             &programs,
-            tools::SCRIPT
+            tools::SCRIPT,
+            ""
         )
         .is_ok());
     }

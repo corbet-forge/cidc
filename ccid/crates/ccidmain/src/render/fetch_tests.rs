@@ -1,4 +1,4 @@
-//! `render/fetch.sh` run by bash against a local server, under `set -eu` as every step runs it.
+//! `render/fetch.sh` and `render/git-auth.sh` run by bash against a local server, under `set -eu` as every step runs it.
 use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
@@ -85,4 +85,138 @@ fn the_attempts_end() {
     let (result, _) = get(&url);
     assert!(!result.status.success());
     assert_eq!(served.load(std::sync::atomic::Ordering::SeqCst), 5);
+}
+
+/// One server that records the head of each request it answers.
+fn recording(host: &str, answer: String) -> (String, std::sync::mpsc::Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!(
+        "http://{host}:{}/file",
+        listener.local_addr().unwrap().port()
+    );
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut head = String::new();
+        for line in BufReader::new(stream.try_clone().unwrap()).lines() {
+            let line = line.unwrap();
+            if line.is_empty() {
+                break;
+            }
+            head.push_str(&line);
+            head.push('\n');
+        }
+        send.send(head).unwrap();
+        stream.write_all(answer.as_bytes()).unwrap();
+    });
+    (url, receive)
+}
+
+#[test]
+fn a_token_is_sent_to_its_host_and_not_on_to_another() {
+    let (other, elsewhere) = recording("localhost", WHOLE.to_owned());
+    let (first, here) = recording(
+        "127.0.0.1",
+        format!("HTTP/1.1 302 Found\r\nLocation: {other}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let script = format!(
+        "set -eu\n{}\nccid_token_get hidden \"$1\" \"$2\" --noproxy '*'\n",
+        include_str!("fetch.sh")
+    );
+    let result = Command::new("bash")
+        .args(["-c", &script, "step"])
+        .arg(directory.path().join("file"))
+        .arg(&first)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(here.recv().unwrap().contains("Authorization: token hidden"));
+    assert!(!elsewhere.recv().unwrap().contains("Authorization"));
+}
+
+#[test]
+fn git_gets_the_header_in_its_environment_after_what_is_there() {
+    let script = format!(
+        "set -eu\n{}\nccid_authorized hidden git config --get-all http.extraHeader\nenv | grep -c hidden || true\n",
+        include_str!("git-auth.sh")
+    );
+    let result = Command::new("bash")
+        .args(["-c", &script])
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "http.extraHeader")
+        .env("GIT_CONFIG_VALUE_0", "X-Runner: kept")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&result.stdout),
+        "X-Runner: kept\nAuthorization: token hidden\n0\n"
+    );
+}
+
+/// The arguments of `line` that name a token and go to a program: every process of the machine can read those.
+pub(super) fn token_in_arguments(line: &str) -> bool {
+    if line.trim_start().starts_with('#') {
+        return false;
+    }
+    // What stands in single quotes is not expanded by this shell.
+    let expanded: String = line.split('\'').step_by(2).collect::<Vec<_>>().join("''");
+    if expanded.contains("extraHeader=Authorization") || expanded.contains("-H \"Authorization") {
+        return true;
+    }
+    expanded
+        .split(['|', ';', '&', '(', ')', '{', '`'])
+        .any(|command| {
+            let mut words = command.split_whitespace().skip_while(|word| {
+                matches!(*word, "if" | "then" | "do" | "else" | "!" | "exec") || word.contains('=')
+            });
+            let program = words.next().unwrap_or_default();
+            // The shell functions of the second line hand their arguments to curl or git.
+            matches!(
+                program,
+                "curl" | "git" | "env" | "gitauth" | "send_once" | "ccid_get"
+            ) && words.any(|word| word.contains('$') && word.contains("TOKEN"))
+        })
+}
+
+#[test]
+fn no_rendered_text_gives_a_token_to_a_program_as_an_argument() {
+    assert!(token_in_arguments(
+        "fetch() { git -c \"http.extraHeader=Authorization: token $CCID_FORGE_TOKEN\" fetch; }"
+    ));
+    assert!(token_in_arguments("x=$(curl -u \"u:$SYNC_TOKEN\" x)"));
+    assert!(!token_in_arguments(
+        "printf '%s' \"$SYNC_TOKEN\" | curl -H @- x"
+    ));
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut read = 0;
+    for directory in [
+        "src/render",
+        "src/render/pipeline",
+        "../../tests/it/fixtures/pipeline",
+    ] {
+        for entry in std::fs::read_dir(here.join(directory)).unwrap() {
+            let path = entry.unwrap().path();
+            let text = match path.extension().and_then(|extension| extension.to_str()) {
+                Some("sh" | "yml") => std::fs::read_to_string(&path).unwrap(),
+                _ => continue,
+            };
+            read += 1;
+            for line in text.lines() {
+                assert!(!token_in_arguments(line), "{}: {line}", path.display());
+                assert!(
+                    !line.trim_start().starts_with("set -x"),
+                    "{}",
+                    path.display()
+                );
+            }
+        }
+    }
+    assert!(read >= 12, "{read}");
 }
