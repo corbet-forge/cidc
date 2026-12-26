@@ -233,6 +233,10 @@ pub fn mark_unproven(target: &Path) -> Result<PathBuf> {
     Ok(mark)
 }
 
+/// How far before a mark a change still counts as after it.
+#[cfg(unix)]
+const STAMP_MARGIN_SECONDS: i64 = 1;
+
 /// Remove what proving runs built that did not take their mark back ([`mark_unproven`]): every file that
 /// changed since the oldest mark. The time is that of the inode, which no program can set back. Where a link
 /// leads out of the directory everything is set aside: what was built behind it is not ours to remove, and a
@@ -286,9 +290,12 @@ fn remove_unproven(target: &Path) -> Result<()> {
             }
         }
     }
-    let Some(since) = marks.iter().map(|(time, _)| *time).min() else {
+    let Some((seconds, nanos)) = marks.iter().map(|(time, _)| *time).min() else {
         return Ok(());
     };
+    // Stamps of two file systems are not comparable to the last tick: one can take them from a coarser clock than
+    // the other. What changed shortly before the mark goes too; that costs a compile, the other way a wrong answer.
+    let since = (seconds - STAMP_MARGIN_SECONDS, nanos);
     // A link to one unchanged file outside, a library of the system, is no such way.
     let leads_out = |link: &Path| {
         let Ok(end) = link.canonicalize() else {
@@ -2875,7 +2882,7 @@ mod tests {
         write("debug/incremental/unit/before");
         write("debug/incremental/other/before");
         write(".ccid/typescript/before");
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(1100));
         let mark = mark_unproven(&target).unwrap();
         write("debug/deps/rewritten");
         write("debug/deps/new");
@@ -2907,7 +2914,7 @@ mod tests {
         let library = temp.path().join("library");
         fs::create_dir_all(elsewhere.join("debug")).unwrap();
         fs::write(&library, "").unwrap();
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(1100));
         let deadline = || Instant::now() + Duration::from_secs(5);
         // Whether the products are still in their place when the next run takes the directory.
         let kept = |name: &str, link: &dyn Fn(&Path)| {
