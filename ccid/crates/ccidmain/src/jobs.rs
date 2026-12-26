@@ -416,6 +416,11 @@ impl Job {
     }
 
     /// A Forgejo job that runs a command of its own (not the declared checks): the standard `portable-paths` check can run inside it.
+    /// The command of a job that runs the repository's own program instead of the declared checks.
+    pub(crate) fn own_command(&self) -> Option<&[String]> {
+        self.is_forgejo_command_job().then_some(&self.command)
+    }
+
     pub(crate) fn is_forgejo_command_job(&self) -> bool {
         matches!(self.scheduler, Scheduler::Forgejo)
             && !self.command.is_empty()

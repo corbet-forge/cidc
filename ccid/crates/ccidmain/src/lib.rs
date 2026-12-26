@@ -40,6 +40,7 @@ pub mod job_run;
 pub mod jobs;
 mod narrowing;
 mod nix_inventory;
+mod own_scripts;
 mod pack;
 mod proof_watch;
 mod quick;
@@ -371,6 +372,13 @@ fn select_checks(manifest: &Manifest, selectors: &[String]) -> Result<Vec<String
 pub fn run_checks(repo: &Path, manifest: &Path, selectors: &[String], plan: bool) -> Result<()> {
     if let Some(outcome) = proof_watch::supervise() {
         return outcome;
+    }
+    // The run the executor starts inside a cached one has had these lines already.
+    if std::env::var_os("CCID_CACHE_CHILD").is_none() {
+        let (parsed, _) = load_manifest(repo, manifest)?;
+        for said in own_scripts::notices(repo, &parsed.jobs) {
+            eprintln!("ccid check: notice: {said}");
+        }
     }
     run_checks_inner(repo, manifest, selectors, plan, CheckContext::default())
 }

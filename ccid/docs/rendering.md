@@ -416,6 +416,16 @@ resolved or built). A command with an option ccid does not read is left alone, a
 A coverage run is not counted: it builds another program (instrumented, for branches on nightly) and judges what a
 plain run does not, while the plain run judges the code as it ships. Neither replaces the other.
 
+A test run of the whole workspace beside `ccid coverage run` with the default arguments runs the same tests twice; that
+is said too, with the change that ends it (`actions = ["fmt", "clippy"]`, and a run of their own for documentation
+examples and tests of the default features).
+
+## A job with a script of its own
+
+`ccid render` and `ccid check` say, on standard error, when a job runs a program of the repository instead of the declared
+checks, and when that script links `.moon/cache` (no result is then taken from or kept in the result cache) or takes a lock
+of its own. The line says what to do. It is a notice, never a failure.
+
 ## Crow is retired
 
 `ccid render` refuses a job with `scheduler = "crow"`: Crow is retired, set `scheduler = "forgejo"`

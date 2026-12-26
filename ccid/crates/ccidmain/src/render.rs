@@ -878,7 +878,19 @@ pub(crate) fn render_in_with_stamp(
     if parsed.jobs.is_empty() {
         return Err(failure("Rendering requires at least one declared job"));
     }
-    for said in crate::duplicate_runs::notices(repo, &parsed.checks, environment) {
+    let default_coverage = parsed
+        .coverage
+        .as_ref()
+        .is_none_or(|coverage| coverage.llvm_cov.is_none());
+    for said in crate::own_scripts::notices(repo, &parsed.jobs)
+        .into_iter()
+        .chain(crate::duplicate_runs::notices(
+            repo,
+            &parsed.checks,
+            default_coverage,
+            environment,
+        ))
+    {
         eprintln!("ccid render: notice: {said}");
     }
     let outputs = render_outputs_with_stamp(

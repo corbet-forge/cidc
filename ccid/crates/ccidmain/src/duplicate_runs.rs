@@ -3,7 +3,9 @@
 //! Compared is what decides which tests are built and run: the packages, the features each of them gets, the targets,
 //! the platform, the toolchain, the profile and the arguments of the test binaries. A `cargo` check with the `test`
 //! action and a `cargo test` command of a `commands` check are read; anything this cannot read for certain is not
-//! compared. Coverage runs are not: they build another, instrumented program and judge what no plain run does.
+//! compared. Two coverage runs are not compared: they judge what no plain run does. A `ccid coverage run` with the
+//! default arguments beside a plain test run of the whole workspace with all features does run those tests twice,
+//! and gets a notice of its own.
 use crate::{Check, Environment};
 use serde::Deserialize;
 use std::{
@@ -220,6 +222,14 @@ fn resolve(workspace: &Workspace, request: Request) -> Option<Tests> {
     })
 }
 
+/// A check that runs `ccid coverage run` for the host.
+fn is_coverage_run(check: &Check) -> bool {
+    check.commands.iter().any(|command| {
+        let words: Vec<&str> = command.iter().map(String::as_str).collect();
+        matches!(words.as_slice(), ["ccid", "coverage", "run", ..]) && !words.contains(&"--target")
+    })
+}
+
 /// The workspace as Cargo sees it, without its dependencies: nothing is resolved, fetched or built.
 fn workspace(repo: &Path, environment: &Environment) -> Option<Workspace> {
     let output = Command::new("cargo")
@@ -256,15 +266,22 @@ fn differences(first: &Check, second: &Check) -> Vec<String> {
 pub(crate) fn notices(
     repo: &Path,
     checks: &BTreeMap<String, Check>,
+    default_coverage: bool,
     environment: &Environment,
 ) -> Vec<String> {
+    // Only the default coverage arguments are known to run every test of the workspace.
+    let coverage: Vec<&String> = checks
+        .iter()
+        .filter(|(_, check)| default_coverage && is_coverage_run(check))
+        .map(|(name, _)| name)
+        .collect();
     let requests: Vec<(&String, Request)> = checks
         .iter()
         .flat_map(|(name, check)| requests(check).into_iter().map(move |one| (name, one)))
         .collect();
     let mut names = requests.iter().map(|(name, _)| *name);
     let first = names.next();
-    if names.all(|name| Some(name) == first) {
+    if names.all(|name| Some(name) == first) && (coverage.is_empty() || first.is_none()) {
         return Vec::new();
     }
     let Some(workspace) = workspace(repo, environment) else {
@@ -274,6 +291,27 @@ pub(crate) fn notices(
         .into_iter()
         .filter_map(|(name, request)| Some((name, resolve(&workspace, request)?)))
         .collect();
+    let whole = resolve(
+        &workspace,
+        Request {
+            toolchain: "system".into(),
+            workspace: true,
+            all_features: true,
+            ..Request::default()
+        },
+    );
+    let repeated: Vec<String> = match (coverage.first(), &whole) {
+        (Some(coverage), Some(whole)) => tests
+            .iter()
+            .filter(|(name, one)| name != coverage && one == whole)
+            .map(|(name, _)| {
+                format!("check {name} runs tests that check {coverage} runs again, instrumented: give {name} actions = [\"fmt\", \"clippy\"] (keep a run for documentation examples and default-feature tests, and {coverage} in a job of [verdict] jobs)")
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    };
     let mut pairs = BTreeSet::new();
     for (index, (first, one)) in tests.iter().enumerate() {
         for (second, other) in &tests[index + 1..] {
@@ -293,6 +331,7 @@ pub(crate) fn notices(
             };
             format!("checks {first} and {second} run the same tests (same packages, features, targets and toolchain); {differ}")
         })
+        .chain(repeated)
         .collect()
 }
 
