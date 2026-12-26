@@ -190,10 +190,10 @@ impl Forge {
         format!("{}/repos/{}/{}", self.api, self.repository, path)
     }
 
-    /// One request, repeated while curl itself fails on a transient transport error (7 refused, 28 timed out, 35 TLS
-    /// reset, 52 empty reply, 56 receive failure, 6 and 55 and 18 on a stalled line). A GET or HEAD repeats always; any
-    /// other method repeats only on 7 (refused: nothing was sent), because a reset after the request left may have been
-    /// applied (callers that upload or delete look at the draft afterwards). Five attempts, `retry_delay` times the attempt.
+    /// One request, tried again like every download (`ccidb::download`) when it only reads: a GET or HEAD repeats on
+    /// every curl failure and on an answer 408, 429 or 5xx. Any other method repeats only on curl 7 (refused: nothing was
+    /// sent), because a request that left may have been applied (callers that upload or delete look at the draft
+    /// afterwards). Five attempts, `retry_delay` times the attempt.
     fn curl(
         &self,
         auth: &Path,
@@ -203,25 +203,29 @@ impl Forge {
         max_time: u64,
         output: &Path,
     ) -> Result<u16> {
+        let reads = matches!(method, "GET" | "HEAD");
         let mut attempt = 1;
         loop {
-            match self.curl_once(auth, method, url, body, max_time, output) {
+            let why = match self.curl_once(auth, method, url, body, max_time, output) {
+                Ok(status) => {
+                    if attempt >= 5 || !reads || !matches!(status, 408 | 429 | 500..=599) {
+                        return Ok(status);
+                    }
+                    format!("HTTP {status}")
+                }
                 Err((code, error)) => {
-                    let safe = matches!(method, "GET" | "HEAD") || code == Some(7);
-                    if attempt >= 5 || !safe || !code.is_some_and(is_transient) {
+                    if attempt >= 5 || !code.is_some_and(|code| reads || code == 7) {
                         return Err(error);
                     }
-                    eprintln!(
-                        "ccid release: {method} {} failed (curl {}), attempt {attempt} of 5: {}; trying again",
-                        url.strip_prefix(&self.api).unwrap_or(url),
-                        code.unwrap_or(0),
-                        error
-                    );
-                    std::thread::sleep(self.retry_delay * attempt);
-                    attempt += 1;
+                    error.to_string()
                 }
-                Ok(status) => return Ok(status),
-            }
+            };
+            eprintln!(
+                "ccid release: {method} {} failed ({why}), attempt {attempt} of 5; trying again",
+                url.strip_prefix(&self.api).unwrap_or(url),
+            );
+            std::thread::sleep(self.retry_delay * attempt);
+            attempt += 1;
         }
     }
 
@@ -236,7 +240,14 @@ impl Forge {
     ) -> std::result::Result<u16, (Option<i32>, Box<dyn std::error::Error + Send + Sync>)> {
         let mut command = Command::new("curl");
         command
-            .args(["-q", "--silent", "--show-error", "--max-time"])
+            .args([
+                "-q",
+                "--silent",
+                "--show-error",
+                "--connect-timeout",
+                "30",
+                "--max-time",
+            ])
             .arg(max_time.to_string())
             .arg("-K")
             .arg(auth)
@@ -721,14 +732,54 @@ fn run_recency(run: &serde_json::Value) -> (String, u64) {
     (created, id)
 }
 
-/// curl exit codes of a transport that may work a moment later.
-fn is_transient(code: i32) -> bool {
-    matches!(code, 6 | 7 | 18 | 28 | 35 | 52 | 55 | 56)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A local forge: request n gets `answers[n]`, then the connection closes. Returns the request lines.
+    fn forge(answers: Vec<&'static str>) -> (Forge, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for answer in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 4096];
+                let got = stream.read(&mut request).unwrap();
+                let line = String::from_utf8_lossy(&request[..got]);
+                send.send(line.lines().next().unwrap_or_default().to_owned())
+                    .unwrap();
+                stream.write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        let mut forge = Forge::new(&server, None, "owner/name", "0123456789", None).unwrap();
+        forge.retry_delay = Duration::ZERO;
+        (forge, receive)
+    }
+
+    const BROKEN: &str = "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhalf";
+    const BUSY: &str = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    const FINE: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_is_repeated_after_a_broken_transfer_and_a_busy_answer() {
+        let (forge, requests) = forge(vec![BROKEN, BUSY, FINE]);
+        let reply = forge.call("GET", "releases", None, 30).unwrap();
+        assert_eq!((reply.status, reply.body.as_slice()), (200, &b"ok"[..]));
+        assert_eq!(requests.try_iter().count(), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_publishing_request_that_left_is_not_repeated() {
+        for answer in [BROKEN, BUSY] {
+            let (forge, requests) = forge(vec![answer, FINE]);
+            let _ = forge.call("POST", "releases", None, 30);
+            assert_eq!(requests.try_iter().count(), 1);
+        }
+    }
 
     #[test]
     fn a_run_is_finished_only_with_a_terminal_state() {

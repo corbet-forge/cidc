@@ -395,21 +395,23 @@ fn forge_api_get(options: &Options, path: &str, token: &str) -> Option<String> {
         options.server_url.trim_end_matches('/'),
         options.repository
     );
-    Command::new("curl")
-        .args([
-            "-q",
-            "--silent",
-            "--fail",
-            "--max-time",
-            "30",
-            "-H",
-            &format!("Authorization: token {token}"),
-            &url,
-        ])
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+    forge_read(&url, token, "30")
+}
+
+/// The answer to one authenticated GET, or `None`.
+fn forge_read(url: &str, token: &str, max_time: &str) -> Option<String> {
+    let answer = tempfile::NamedTempFile::new().ok()?;
+    let authorization = format!("Authorization: token {token}");
+    ccidb::download::fetch(&ccidb::download::Get {
+        url,
+        output: answer.path(),
+        resume: false,
+        args: &["--max-time", max_time, "-H", &authorization],
+        environment: None,
+    })
+    .map_err(|error| eprintln!("ccid job-run: {error}"))
+    .ok()?;
+    fs::read_to_string(answer.path()).ok()
 }
 
 fn tip_has_workflow_run(options: &Options, tip: &str, file: &str, token: &str) -> bool {
@@ -1789,21 +1791,7 @@ fn renovate_artifacts_failure(options: &Options, token: &str) -> Option<String> 
         options.repository,
         options.sha
     );
-    let output = Command::new("curl")
-        .args([
-            "-fsS",
-            "-m",
-            "20",
-            "-H",
-            &format!("Authorization: token {token}"),
-            &url,
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let statuses: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let statuses: serde_json::Value = serde_json::from_str(&forge_read(&url, token, "20")?).ok()?;
     artifacts_failure_reason(&statuses)
 }
 

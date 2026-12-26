@@ -17,6 +17,7 @@ use std::{
 pub mod cache;
 pub mod check_shell;
 pub mod compile_cache;
+pub mod download;
 pub mod runtime;
 pub mod rustc_diag;
 #[cfg(unix)]

@@ -8,7 +8,6 @@ use std::{
     ffi::{OsStr, OsString},
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]
@@ -70,17 +69,7 @@ pub(crate) fn validate(tools: &[Tool]) -> Result<()> {
 /// often read-only to its jobs), else the user's cache. Entries are named by their digest, so two jobs never want
 /// different bytes under one name.
 fn store() -> PathBuf {
-    let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-    [
-        set("CCID_TOOL_ROOT").map(PathBuf::from),
-        set("XDG_CACHE_HOME").map(PathBuf::from),
-        set("HOME").map(|home| PathBuf::from(home).join(".cache")),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|root| root.join("ccid-declared-tools"))
-    .find(|store| fs::create_dir_all(store).is_ok() && tempfile::tempfile_in(store).is_ok())
-    .unwrap_or_else(|| std::env::temp_dir().join("ccid-declared-tools"))
+    ccidb::download::tool_store(|name| std::env::var_os(name))
 }
 
 fn digest(path: &Path) -> Option<String> {
@@ -112,29 +101,21 @@ fn kept(tool: &Tool, store: &Path) -> Result<PathBuf> {
     };
     fs::create_dir_all(&directory).map_err(unwritable)?;
     let part = tempfile::NamedTempFile::new_in(&directory).map_err(unwritable)?;
-    let status = Command::new("curl")
-        .args(["-q", "--fail", "--silent", "--show-error", "--location"])
-        .args(["--proto", "=https", "--proto-redir", "=https"])
-        .args([
-            "--connect-timeout",
-            "30",
+    ccidb::download::fetch(&ccidb::download::Get {
+        url: &tool.url,
+        output: part.path(),
+        resume: true,
+        args: &[
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
             "--max-time",
             "300",
-            "--retry",
-            "3",
-        ])
-        .arg("--output")
-        .arg(part.path())
-        .arg("--")
-        .arg(&tool.url)
-        .status()
-        .map_err(|error| failure(format!("cannot run curl for tool {}: {error}", tool.name)))?;
-    if !status.success() {
-        return Err(failure(format!(
-            "tool {} {} could not be fetched from {} ({status})",
-            tool.name, tool.version, tool.url
-        )));
-    }
+        ],
+        environment: None,
+    })
+    .map_err(|error| failure(format!("tool {} {}: {error}", tool.name, tool.version)))?;
     let found = digest(part.path()).unwrap_or_default();
     if found != tool.sha256 {
         return Err(failure(format!(
