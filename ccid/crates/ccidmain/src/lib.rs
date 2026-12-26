@@ -36,6 +36,8 @@ mod duplicate_runs;
 #[cfg(unix)]
 pub mod fixture_run;
 #[cfg(unix)]
+mod history_anchor;
+#[cfg(unix)]
 pub mod job_run;
 pub mod jobs;
 mod narrowing;
@@ -250,6 +252,18 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest> {
         if check.history.is_some() && !check.cache_commit && check.cache != Some(false) {
             return Err(failure(format!(
                 "check {name} declares history = true: it must also declare cache_commit = true or cache = false (a history result is not a property of the tree)"
+            )));
+        }
+    }
+    for (name, check) in &parsed.checks {
+        let relative = |path: &String| {
+            !path.is_empty() && !path.starts_with('/') && !path.split('/').any(|part| part == "..")
+        };
+        if !check.history_whole_on.is_empty()
+            && (check.history != HistoryMode::Full || !check.history_whole_on.iter().all(relative))
+        {
+            return Err(failure(format!(
+                "check {name}: history_whole_on lists paths of the repository for a check with history = true"
             )));
         }
     }

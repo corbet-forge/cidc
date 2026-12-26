@@ -535,6 +535,18 @@ fn history_checks_are_commit_keyed_or_uncached() {
         .unwrap()
         .get("history")
         .is_none());
+    // `history_whole_on` belongs to a check with the whole history, and names paths of the repository.
+    let whole =
+        |text: &str| parse_manifest(format!("{head}cache = false\n{text}\n").as_bytes()).is_ok();
+    assert!(whole("history = true\nhistory_whole_on = [\".ci\"]"));
+    for bad in [
+        "history_whole_on = [\".ci\"]",
+        "history = \"push\"\nhistory_whole_on = [\".ci\"]",
+        "history = true\nhistory_whole_on = [\"../x\"]",
+        "history = true\nhistory_whole_on = [\"/x\"]",
+    ] {
+        assert!(!whole(bad), "{bad}");
+    }
     // The diff coverage gate needs the push history on the check that runs it.
     let with_diff = "schema = 1\nproject = \"x\"\n[checks.r]\nkind = \"commands\"\ncommands = [[\"ccid\", \"coverage\", \"run\"]]\n[coverage]\ngates = [\"diff\"]\n";
     let error = parse_manifest(with_diff.as_bytes())

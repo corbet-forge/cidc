@@ -578,6 +578,18 @@ pub fn fetch_depth(dir: &Path, want: &str, token: &str, pace: &Pace, depth: &str
     Err(failure(format!("cannot fetch {want}")))
 }
 
+/// One fetch from the forge itself, past every near copy.
+pub(crate) fn fetch_from_forge(dir: &Path, want: &str, token: &str, pace: &Pace) -> Result<()> {
+    run_ok(
+        git(pace, dir)
+            .args(fetch_auth_args(token))
+            .args(["fetch", "--quiet", "--depth", "2147483647", "origin", want])
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_CONFIG_COUNT", "0"),
+        "git fetch (default branch)",
+    )
+}
+
 /// Rounds of `fetch_depth` (near copy, then the forge): see there.
 const FETCH_ROUNDS: u64 = 6;
 
@@ -2140,6 +2152,7 @@ pub fn run(options: &Options, pace: &Pace) -> Result<ExitCode> {
         }
     };
     let fetch_command = prepare_job_fetch_keys(&plan, &secrets)?;
+    let mut plan = plan;
     if plan.submodules {
         checkout_submodules(&dir, &token, fetch_command.as_deref(), pace)?;
     }
@@ -2155,6 +2168,27 @@ pub fn run(options: &Options, pace: &Pace) -> Result<ExitCode> {
             &token,
             pace,
         )?;
+    }
+    if let Some(whole_on) = &plan.history_whole_on {
+        let release = crate::release::command_arguments(&plan.command, &plan.job).is_some();
+        let anchor = (!release)
+            .then(|| {
+                crate::history_anchor::find(
+                    &dir,
+                    &options.sha,
+                    event_payload().as_ref(),
+                    &std::env::var("GITHUB_REF").unwrap_or_default(),
+                    whole_on,
+                    &token,
+                    pace,
+                )
+            })
+            .flatten();
+        // Empty names nothing: the check verifies the whole history.
+        plan.environment.insert(
+            crate::history_anchor::VARIABLE.into(),
+            anchor.unwrap_or_default(),
+        );
     }
     execute_job(
         options,

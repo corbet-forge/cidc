@@ -11,6 +11,7 @@
 - `render --check` compares each file only with the combinations of declared transitions that occur in it; the list of transitions has no cap of ten any more.
 - A run with skipped tests is still no verdict, but the same tree on the same machine is no longer tested a second
   time: the pass is kept as "passed, with skips", printed with its skip list, and read by no release, tag, plan or gate.
+- A check with `history = true` may name `history_whole_on`; it then gets `CCID_HISTORY_ANCHOR` and verifies only what the default branch does not hold yet. See `docs/verify.md`.
 
 ## 0.1.7 — 2026-12-27
 

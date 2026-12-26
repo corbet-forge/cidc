@@ -175,6 +175,10 @@ pub struct Check {
     /// `true` and `"full"` fetch the whole history of the commit; `"push"` only the commits of the push (`CCID_PUSH_BEFORE..HEAD`).
     #[serde(skip_serializing_if = "HistoryMode::is_none")]
     pub history: HistoryMode,
+    /// The check verifies only what the default branch does not hold yet, from `CCID_HISTORY_ANCHOR`, and everything
+    /// when one of these paths (itself, its scripts, the list of signers) differs from there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history_whole_on: Vec<String>,
     pub cache_inputs: Option<Vec<String>>,
     /// Names of the declared `[fixtures.*]` this check runs with; they live for the whole check.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

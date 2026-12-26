@@ -212,6 +212,9 @@ pub struct Plan {
     /// A check of the job runs the diff coverage gate: `job-run` fetches what its base needs and names a new branch to it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub history_diff: bool,
+    /// The paths of `history_whole_on`, where every check of the job that reads history names some: `job-run` then
+    /// hands out `CCID_HISTORY_ANCHOR`.
+    pub history_whole_on: Option<Vec<String>>,
     /// The `portable-paths` standard check runs inside this job after its own command, in this mode; skipped when absent (the check is then a declared check of the job, or a job of its own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fold_portable_paths: Option<String>,
@@ -613,7 +616,21 @@ pub(crate) fn plan_parsed(
         .collect();
     let history = !modes.is_empty();
     let history_push_only = history && modes.iter().all(|mode| *mode == crate::HistoryMode::Push);
+    let histories: Vec<&crate::Check> = checks
+        .iter()
+        .filter_map(|check| manifest.checks.get(check))
+        .filter(|check| check.history.is_some())
+        .collect();
+    let history_whole_on =
+        (history && !history_push_only && histories.iter().all(|c| !c.history_whole_on.is_empty()))
+            .then(|| {
+                histories
+                    .iter()
+                    .flat_map(|check| check.history_whole_on.iter().cloned())
+                    .collect()
+            });
     Ok(Plan {
+        history_whole_on,
         tools: manifest.tools.clone(),
         job: name.into(),
         scheduler: effective,

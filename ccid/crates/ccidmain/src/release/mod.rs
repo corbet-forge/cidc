@@ -163,6 +163,7 @@ pub(crate) fn job_plan(
         history: false,
         history_push_only: false,
         history_diff: false,
+        history_whole_on: None,
         checks,
         workflow: config.workflow(),
         command: vec![command.to_owned()],
