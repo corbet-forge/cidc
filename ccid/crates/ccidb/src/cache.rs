@@ -72,7 +72,9 @@ pub fn origin_address(root: &Path, git: &OsStr) -> Option<String> {
         let text = String::from_utf8(output.stdout).ok()?.trim().to_owned();
         (output.status.success() && !text.is_empty()).then_some(text)
     };
-    ask(&["config", "--get", "remote.origin.url"])
+    // Of several addresses the first is the one git fetches from; `config --get` would answer the last.
+    ask(&["config", "--get-all", "remote.origin.url"])
+        .and_then(|all| all.lines().next().map(str::to_owned))
         .filter(|stated| canonical_repository(stated).is_ok())
         .or_else(|| ask(&["remote", "get-url", "origin"]))
 }
@@ -2508,6 +2510,18 @@ mod tests {
             repository_identity(dir.path(), &Environment::new(), false).unwrap(),
             "forge.example/team/repo"
         );
+        // of several addresses git fetches from the first, and so does `get-url`
+        git(&[
+            "config",
+            "--add",
+            "remote.origin.url",
+            "https://forge.example/other/mirror.git",
+        ]);
+        assert_eq!(
+            origin_address(dir.path(), OsStr::new("git")).as_deref(),
+            Some("https://forge.example/team/repo.git")
+        );
+        git(&["config", "--unset", "remote.origin.url", "other/mirror"]);
         // a shorthand is no address by itself: git's expansion is
         git(&["config", "url.https://forge.example/.insteadOf", "work:"]);
         git(&["remote", "set-url", "origin", "work:team/repo.git"]);
