@@ -4,6 +4,7 @@
 
 - Without `MemAvailable` in `/proc/meminfo`, admission counts `MemFree`+`Buffers`+`Cached` and says so.
 - A checkout whose `.moon/cache` links into another state directory runs cached again: the link is replaced (cidb).
+- The questions asked before a cached run (versions, paths, the moon probe) have no limit of their own; one that writes nothing and uses no processor for 15 minutes is ended (cidb).
 
 ## 0.1.7 — 2026-12-27
 
