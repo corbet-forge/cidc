@@ -9,6 +9,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The programs the tests need lie where the caller has them: a runner holds none in /usr/bin.
+fn system_path() -> String {
+    std::env::var("PATH").unwrap()
+}
+
 #[test]
 fn a_wait_for_the_heavy_eval_lock_is_told_and_does_not_count_against_the_time_limit() {
     let repo = tempfile::tempdir().unwrap();
@@ -48,7 +53,7 @@ fn a_wait_for_the_heavy_eval_lock_is_told_and_does_not_count_against_the_time_li
         .current_dir(repo.path())
         .env(
             "PATH",
-            format!("{}:/usr/bin:/bin", outside.path().display()),
+            format!("{}:{}", outside.path().display(), system_path()),
         )
         .env("HEAVY_LOCK", &lock)
         .env("CI_TIMEOUT", "6")
@@ -122,7 +127,7 @@ fn check_with_six_seconds(
     command
         .args(["check", "--repo", ".", "--check", name])
         .current_dir(repo)
-        .env("PATH", format!("{}:/usr/bin:/bin", outside.display()))
+        .env("PATH", format!("{}:{}", outside.display(), system_path()))
         .env("CI_TIMEOUT", "6")
         .env("CCID_RECEIPT", &receipt)
         .env_remove("CCID_TIMES");
@@ -243,7 +248,7 @@ fn through_the_executor(
         .args(["cached", "--repo", "."])
         .args(arguments)
         .current_dir(repo.path())
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", system_path())
         .env("CI_TIMEOUT", "6")
         .env("CCID_RESULT_CACHE", store)
         .env_remove("CCID_TIMES");
@@ -369,7 +374,7 @@ fn a_long_wait_for_the_ledger_is_not_work(usable: bool) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ccid"))
         .args(["cached", "--repo", ".", "--check", "work"])
         .current_dir(repo.path())
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", system_path())
         .env("CI_TIMEOUT", "30")
         .env("CCID_RESULT_CACHE", &store)
         .env("CI_MIN_AVAILABLE_MB", "1")
@@ -446,7 +451,7 @@ fn check_that_waits_for_memory(
     command
         .args(["check", "--repo", ".", "--check", "work"])
         .current_dir(repo.path())
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", system_path())
         .env("CI_TIMEOUT", seconds)
         .env_remove("CCID_TIMES");
     for (key, value) in environment {
@@ -540,7 +545,7 @@ fn a_wait_for_the_lock_longer_than_the_limit_costs_the_check_nothing() {
             .current_dir(repo.path())
             .env(
                 "PATH",
-                format!("{}:/usr/bin:/bin", outside.path().display()),
+                format!("{}:{}", outside.path().display(), system_path()),
             )
             .env("HEAVY_LOCK", &lock)
             .env("CI_TIMEOUT", "6")
@@ -578,7 +583,7 @@ fn a_long_wait_for_the_lock_is_not_taken_from_the_next_check() {
     );
     let lock = outside.path().join("heavy-eval.lock");
     let mut holder = hold(&lock, 9, outside.path());
-    let path = format!("{}:/usr/bin:/bin", outside.path().display());
+    let path = format!("{}:{}", outside.path().display(), system_path());
     let checks = format!(
         "[checks.flake]\nkind = 'nix'\ncache = false\n{}cache = false\n",
         working("after", 3, "")

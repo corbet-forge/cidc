@@ -41,6 +41,7 @@ mod job_runtime;
 #[cfg(unix)]
 mod measure_inputs;
 mod native_compile_cache;
+#[cfg(unix)]
 mod nix_inventory;
 mod pipeline;
 #[cfg(target_os = "linux")]
