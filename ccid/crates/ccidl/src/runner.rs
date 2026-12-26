@@ -418,6 +418,14 @@ impl Runner {
         self.deadline = crate::wait::credit(self.deadline, waited, self.ceiling);
     }
 
+    /// A wait for the heavy-eval lock: none of it counts, however long it was. ccid gives this wait no bound of
+    /// its own (the holder's end frees the lock, the forge's job timeout bounds the rest), so the check's time
+    /// limit is not one either.
+    pub fn credit_lock(&mut self, waited: Duration) {
+        self.deadline = self.deadline.checked_add(waited).unwrap_or(self.deadline);
+        self.ceiling = self.ceiling.checked_add(waited).unwrap_or(self.ceiling);
+    }
+
     /// As `credit`, for a wait inside a command that has run since: it ended in time, or the command was ended.
     pub fn extend(&mut self, waited: Duration) {
         self.deadline = self

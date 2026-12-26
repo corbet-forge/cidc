@@ -636,7 +636,7 @@ fn run_checks_inner(
             .checked_add(Duration::from_secs(budget(&environment)?.timeout))
             .ok_or_else(|| failure("Check deadline is out of range"))?;
         let mut deadline = enclosing_deadline.map_or(requested, |limit| limit.min(requested));
-        let ceiling = ccidl::wait::ceiling(deadline);
+        let mut ceiling = ccidl::wait::ceiling(deadline);
         let mut measurements: Vec<serde_json::Value> = Vec::new();
         let mut bypassed = Vec::new();
         // All entrypoints (archive, manual jobs, push and direct checks) converge
@@ -700,7 +700,11 @@ fn run_checks_inner(
                 )?;
             }
             // What the run of this check waited is not taken from the checks after it.
-            let waited = ccidl::wait::total(&ccidl::wait::since(&before));
+            let waits = ccidl::wait::since(&before);
+            let waited = ccidl::wait::total(&waits);
+            // The heavy-eval lock's part is given back whole (`Runner::credit_lock`), so the bound moves with it.
+            let lock = waits.get("heavy-eval").copied().unwrap_or_default();
+            ceiling = ceiling.checked_add(lock).unwrap_or(ceiling);
             deadline = deadline
                 .checked_add(waited)
                 .map_or(deadline, |later| later.min(ceiling));

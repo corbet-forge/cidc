@@ -78,9 +78,13 @@ pub struct Waiting {
 
 /// Say that a wait begins: what for, and who holds it where that is known.
 pub fn begin(cause: &'static str, what: impl Into<String>, holder: Option<&str>) -> Waiting {
-    let what = what.into();
+    let mut what = what.into();
     match holder {
-        Some(holder) => eprintln!("ccid: waiting for {what} held by {holder}"),
+        Some(holder) => {
+            eprintln!("ccid: waiting for {what} held by {holder}");
+            // The line at the end says for whom the wait was, too.
+            what = format!("{what}, held by {holder}");
+        }
         None => eprintln!("ccid: waiting for {what}"),
     }
     Waiting {

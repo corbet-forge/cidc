@@ -180,7 +180,7 @@ in one when it ends:
 
 | cause | what is waited for | what bounds the wait |
 |---|---|---|
-| `heavy-eval` | the machine's heavy-eval lock | no bound in ccid: the forge's job timeout bounds it |
+| `heavy-eval` | the machine's heavy-eval lock | no bound in ccid: the forge's job timeout bounds it; none of it counts against `CI_TIMEOUT` |
 | `admission` | `cida admit run`; the admission ledger and reservation | the check's time limit, cida's own wait, `CI_ADMISSION_WAIT_SECONDS` |
 | `memory-pressure` | the memory pressure gate | `CI_ADMISSION_WAIT_SECONDS` |
 | `target-lock` | a target directory the caller named | the check's time limit |
@@ -197,8 +197,9 @@ A check's wait for admission and memory pressure takes at most half of the time 
 fails with `job time over while waiting for memory`: the code was not judged.
 
 A wait that ends before the deadline it began under is added back to the check's deadline, so `CI_TIMEOUT` bounds
-the work. It bounds the waiting as before: a wait that runs past the deadline gets nothing back. All that is added
-back is at most as much again as there was time for. The result cache's executor has one clock for a task, which
+the work. It bounds the waiting as before: a wait that runs past the deadline gets nothing back, and all that is added
+back is at most as much again as there was time for. The `heavy-eval` wait is the exception to both: it is given back
+whole, because no deadline was ever meant to bound it. The result cache's executor has one clock for a task, which
 runs while the task waits: it gets twice `CI_TIMEOUT`, and the work keeps the limit itself. Each task has at most
 that (`CCID_WORK_TIMEOUT`; moon's task, which does not get the variable, has half of what the executor hands it),
 and a selection that passed but worked longer than `CI_TIMEOUT` in all, the executor's preparation included, is

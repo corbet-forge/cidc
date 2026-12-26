@@ -226,7 +226,7 @@ pub(crate) fn nix_check(check: &Check, runner: &mut Runner) -> Result<()> {
     if known.is_none() || command.is_some() {
         let before = ccidl::wait::ledger();
         lock = Some(heavy_lock("nix flake check")?);
-        runner.credit(ccidl::wait::total(&ccidl::wait::since(&before)));
+        runner.credit_lock(ccidl::wait::total(&ccidl::wait::since(&before)));
         // Another step may have listed them while this one waited.
         if known.is_none() {
             known = record.as_mut().and_then(Record::read);

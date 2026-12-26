@@ -322,30 +322,76 @@ fn the_checks_of_one_selection_share_the_limit() {
     assert!(said.contains("Check deadline exceeded"), "{said}");
 }
 
+/// The limit's clock starts with ccid, the wait is counted from the moment ccid says that it waits: a loaded
+/// machine that starts it late changes neither. Wait and work together are longer than the limit.
 #[test]
 fn a_wait_through_the_executor_is_still_not_work() {
-    let folder = tempfile::tempdir().unwrap();
-    let unusable = folder.path().join("unusable");
-    fs::write(&unusable, "").unwrap();
-    let store = folder.path().join("store");
-    fs::create_dir_all(&store).unwrap();
-    for store in [&unusable, &store] {
-        let ledger = folder.path().join("admission");
-        fs::create_dir_all(&ledger).unwrap();
-        let mut holder = hold(&ledger.join(".gate"), 5, folder.path());
-        let (passed, said) = through_the_executor(
-            &working("work", 3, ""),
-            store,
-            &["--check", "work"],
-            &[
-                ("CI_MIN_AVAILABLE_MB", std::path::Path::new("1")),
-                ("CI_ADMISSION_DIR", &ledger),
-            ],
-        );
-        holder.wait().unwrap();
-        assert!(passed, "{said}");
-        assert!(said.contains("waiting for the admission ledger"), "{said}");
+    std::thread::scope(|scope| {
+        for usable in [false, true] {
+            scope.spawn(move || a_long_wait_for_the_ledger_is_not_work(usable));
+        }
+    });
+}
+
+fn a_long_wait_for_the_ledger_is_not_work(usable: bool) {
+    use std::io::{BufRead, BufReader, Read};
+    let repo = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let store = outside.path().join("store");
+    if usable {
+        fs::create_dir_all(&store).unwrap();
+    } else {
+        fs::write(&store, "a file holds no results\n").unwrap();
     }
+    fs::create_dir_all(repo.path().join(".ci")).unwrap();
+    fs::write(
+        repo.path().join(".ci/ccid.toml"),
+        format!(
+            "schema = 1\nproject = 'waiting'\n{}",
+            working("work", 5, "")
+        ),
+    )
+    .unwrap();
+    let ledger = outside.path().join("admission");
+    fs::create_dir_all(&ledger).unwrap();
+    // `--no-fork`: the holder is the one process that has the lock, so killing it releases it.
+    let taken = outside.path().join("taken");
+    let mut holder = std::process::Command::new("flock")
+        .arg("--no-fork")
+        .arg(ledger.join(".gate"))
+        .args(["sh", "-c", r#": >"$0"; exec sleep 600"#])
+        .arg(&taken)
+        .spawn()
+        .unwrap();
+    while !taken.exists() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ccid"))
+        .args(["cached", "--repo", ".", "--check", "work"])
+        .current_dir(repo.path())
+        .env("PATH", "/usr/bin:/bin")
+        .env("CI_TIMEOUT", "30")
+        .env("CCID_RESULT_CACHE", &store)
+        .env("CI_MIN_AVAILABLE_MB", "1")
+        .env("CI_ADMISSION_DIR", &ledger)
+        .env_remove("CCID_TIMES")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut errors = BufReader::new(child.stderr.take().unwrap());
+    let mut said = String::new();
+    while !said.contains("waiting for the admission ledger") {
+        if errors.read_line(&mut said).unwrap() == 0 {
+            break;
+        }
+    }
+    std::thread::sleep(Duration::from_secs(26));
+    holder.kill().unwrap();
+    holder.wait().unwrap();
+    errors.read_to_string(&mut said).unwrap();
+    assert!(child.wait().unwrap().success(), "{said}");
+    assert!(said.contains("waiting for the admission ledger"), "{said}");
 }
 
 /// Two compilers of one check on one cache key: the second waits while the first works, which is the check's work.
@@ -455,4 +501,95 @@ fn a_job_whose_time_ran_out_while_waiting_for_memory_says_so() {
         said.contains("job time over while waiting for memory"),
         "{said}"
     );
+}
+
+/// The case of nixvm 8ace51c2 and past it: the lock is held longer than the whole time limit, its holder then
+/// dies, and the check that follows is short. The wait ends with the holder and none of it is the check's time.
+/// A check that is too long after such a wait is still red.
+#[test]
+fn a_wait_for_the_lock_longer_than_the_limit_costs_the_check_nothing() {
+    for (work, green) in [(1, true), (20, false)] {
+        let repo = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir_all(repo.path().join(".ci")).unwrap();
+        fs::write(
+            repo.path().join(".ci/ccid.toml"),
+            "schema = 1\nproject = 'waiting'\n[checks.flake]\nkind = 'nix'\n",
+        )
+        .unwrap();
+        script(
+            &outside.path().join("nix"),
+            &format!("#!/bin/sh\ncase \"$*\" in\n*currentSystem*) printf x86_64-linux ;;\n*attrNames*) echo '[\"a\"]' ;;\n'flake check'*) sleep {work} ;;\nesac\n"),
+        );
+        let lock = outside.path().join("heavy-eval.lock");
+        // `--no-fork`: the holder is the one process that has the lock, so killing it is its death.
+        let taken = outside.path().join("taken");
+        let mut holder = std::process::Command::new("flock")
+            .arg("--no-fork")
+            .arg(&lock)
+            .args(["sh", "-c", r#": >"$0"; exec sleep 600"#])
+            .arg(&taken)
+            .spawn()
+            .unwrap();
+        while !taken.exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let started = Instant::now();
+        let child = Command::new(env!("CARGO_BIN_EXE_ccid"))
+            .args(["check", "--repo", ".", "--check", "flake"])
+            .current_dir(repo.path())
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", outside.path().display()),
+            )
+            .env("HEAVY_LOCK", &lock)
+            .env("CI_TIMEOUT", "6")
+            .env_remove("HEAVY_LOCK_HELD")
+            .env_remove("CIDA_ADMIT_SHARED_DIR")
+            .env_remove("CIDA_ADMIT_HELD")
+            .env_remove("CCID_TIMES")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_secs(9));
+        holder.kill().unwrap();
+        holder.wait().unwrap();
+        let output = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.success(), green, "{said}");
+        assert!(started.elapsed() >= Duration::from_secs(9), "{said}");
+        assert!(said.contains("s for the heavy-eval lock"), "{said}");
+        assert!(said.contains(", held by "), "{said}");
+        assert_eq!(said.contains("time limit"), !green, "{said}");
+    }
+}
+
+/// Through the result cache's executor, where a check that is not cached runs under the selection's own deadline:
+/// the lock wait of the first check is not taken from the one after it either, though it was longer than the limit.
+#[test]
+fn a_long_wait_for_the_lock_is_not_taken_from_the_next_check() {
+    let outside = tempfile::tempdir().unwrap();
+    let store = outside.path().join("store");
+    fs::write(&store, "a file holds no results\n").unwrap();
+    script(
+        &outside.path().join("nix"),
+        "#!/bin/sh\ncase \"$*\" in\n*currentSystem*) printf x86_64-linux ;;\n*attrNames*) echo '[\"a\"]' ;;\n'flake check'*) sleep 1 ;;\nesac\n",
+    );
+    let lock = outside.path().join("heavy-eval.lock");
+    let mut holder = hold(&lock, 9, outside.path());
+    let path = format!("{}:/usr/bin:/bin", outside.path().display());
+    let checks = format!(
+        "[checks.flake]\nkind = 'nix'\ncache = false\n{}cache = false\n",
+        working("after", 3, "")
+    );
+    let (green, said) = through_the_executor(
+        &checks,
+        &store,
+        &["--check", "flake", "--check", "after"],
+        &[("PATH", std::path::Path::new(&path)), ("HEAVY_LOCK", &lock)],
+    );
+    holder.wait().unwrap();
+    assert!(said.contains("s for the heavy-eval lock"), "{said}");
+    assert!(green, "{said}");
 }
