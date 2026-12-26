@@ -30,28 +30,26 @@ impl Drop for Ignored {
 
 /// Name ccid's files in `info/exclude`. A moon file somebody else wrote is left as it is. Nothing here fails a check.
 fn ignore(root: &Path) {
-    if ![".ccid", ".moon/cache", "moon.yml"]
-        .iter()
-        .any(|name| root.join(name).exists())
-    {
+    let ours =
+        |name: &str| fs::read_to_string(root.join(name)).is_ok_and(|text| text.starts_with(MARKER));
+    let mut lines: Vec<&str> = [
+        (root.join(".ccid").is_dir(), "/.ccid/"),
+        (root.join(".moon/cache").is_dir(), "/.moon/cache/"),
+        (ours("moon.yml"), "/moon.yml"),
+        (ours(".moon/workspace.yml"), "/.moon/workspace.yml"),
+    ]
+    .into_iter()
+    .filter_map(|(made, line)| made.then_some(line))
+    .collect();
+    if lines.is_empty() {
         return;
     }
+    // In a linked worktree this names the common folder's file, which is the one git reads there.
     let Ok(file) = git(root, &["rev-parse", "--git-path", "info/exclude"]) else {
         return;
     };
     let file = root.join(file.trim());
     let text = fs::read_to_string(&file).unwrap_or_default();
-    let ours =
-        |name: &str| fs::read_to_string(root.join(name)).is_ok_and(|text| text.starts_with(MARKER));
-    let mut lines = vec!["/.ccid/", "/.moon/cache/"];
-    for (name, line) in [
-        ("moon.yml", "/moon.yml"),
-        (".moon/workspace.yml", "/.moon/workspace.yml"),
-    ] {
-        if ours(name) {
-            lines.push(line);
-        }
-    }
     lines.retain(|line| !text.lines().any(|known| known == *line));
     if lines.is_empty() {
         return;
@@ -117,5 +115,38 @@ mod tests {
         ignore(root);
         assert!(status(root).contains("moon.yml"));
         assert!(status(root).contains(".moon/workspace.yml"));
+    }
+
+    #[test]
+    fn a_linked_worktree_is_covered_by_the_file_git_reads_there() {
+        let directory = repository();
+        let root = directory.path();
+        put(root, "a", "x");
+        git(root, &["add", "a"]).unwrap();
+        git(
+            root,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "a",
+            ],
+        )
+        .unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let linked = other.path().join("linked");
+        git(
+            root,
+            &["worktree", "add", "-q", "--detach", linked.to_str().unwrap()],
+        )
+        .unwrap();
+        put(&linked, ".ccid/a", "x");
+        ignore(&linked);
+        assert_eq!(status(&linked).trim(), "");
     }
 }
