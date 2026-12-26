@@ -23,6 +23,8 @@ ccid_path=$(CCIDBIN_FORGE=https://forge.example.org bash ccidbin/ccidbin)
 "$ccid_path" render --repo .
 ```
 
+On x86_64 the channel row's `sha256` names the binary; on aarch64 the binary is `ccid-aarch64-unknown-linux-musl` and its digest is the row's `systems` entry of that name. A row without it is refused.
+
 ## Environment variables
 
 | Variable | Meaning |

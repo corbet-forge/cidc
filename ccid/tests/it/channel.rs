@@ -96,17 +96,34 @@ fn channel_json_entries_are_published_with_the_named_digest() {
     if let Some(classes) = channel["classes"].as_object() {
         entries.extend(classes.iter().map(|(class, entry)| (class.as_str(), entry)));
     }
-    let mut checked = std::collections::BTreeSet::new();
+    let mut binaries = Vec::new();
     for (class, entry) in entries {
         let revision = entry["revision"].as_str().unwrap();
-        let digest = entry["sha256"].as_str().unwrap();
         // The shim downloads `ccid-<triple>` of the runner (CCID_TOOL_TRIPLE): the `macos` class names the macOS binary, every other class the Linux one.
         let file = if class == "macos" {
             "ccid-x86_64-apple-darwin"
         } else {
             "ccid-x86_64-unknown-linux-gnu"
         };
-        if !checked.insert((revision.to_owned(), digest.to_owned(), file)) {
+        binaries.push((
+            class,
+            revision,
+            entry["sha256"].as_str().unwrap(),
+            file.to_owned(),
+        ));
+        // A runner of another system downloads the file its `systems` entry names.
+        for (system, digest) in entry["systems"].as_object().into_iter().flatten() {
+            binaries.push((
+                class,
+                revision,
+                digest.as_str().unwrap(),
+                format!("ccid-{system}"),
+            ));
+        }
+    }
+    let mut checked = std::collections::BTreeSet::new();
+    for (class, revision, digest, file) in binaries {
+        if !checked.insert((revision.to_owned(), digest.to_owned(), file.clone())) {
             continue;
         }
         let url = format!("{base}/{revision}/{file}");
@@ -1142,6 +1159,34 @@ fn channel_json_trusted_is_derived_from_the_verdict_sources() {
         listed, trusted,
         "channel.json `trusted` is not the list verdict_sources.toml derives: rerun with CCID_BLESS_CHANNEL_TRUST=1"
     );
+}
+
+/// `systems` names the binaries of other processors of a row's revision: a system's name to a digest. A typing error
+/// here would only show on the machine of that system.
+#[test]
+fn channel_json_systems_are_system_names_and_digests() {
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(repo.join("channel.json")).unwrap();
+    fn walk(value: &Value) {
+        if let Some(systems) = value.get("systems") {
+            for (name, digest) in systems.as_object().expect("`systems` is an object") {
+                assert_eq!(
+                    name, "aarch64-unknown-linux-musl",
+                    "no ccid is released for this system"
+                );
+                assert!(
+                    is_hex(digest.as_str().unwrap_or_default(), 64),
+                    "{name}: {digest}"
+                );
+            }
+        }
+        match value {
+            Value::Object(members) => members.values().for_each(walk),
+            Value::Array(entries) => entries.iter().for_each(walk),
+            _ => {}
+        }
+    }
+    walk(&serde_json::from_str(&text).unwrap());
 }
 
 #[test]

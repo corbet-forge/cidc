@@ -57,4 +57,15 @@ if grep -q 'corbet-cid' "$here/ccidbin"; then fail "retired corbet-cid slug stil
 # 9: the token never is an argument
 [ -s "$work/curl.args" ] || fail "the recorder saw no curl"
 if grep -q token-not-for-argv "$work/curl.args"; then fail "the token was given to curl as an argument"; fi
+# 10: another system. A stand-in uname says aarch64: the digest comes from `systems`, and a row without one is refused by
+# the system's name, never filled in with the x86_64 digest
+mkdir "$work/arm"; printf '#!/bin/sh\n[ "$1" = -m ] && echo aarch64 || echo Linux\n' > "$work/arm/uname"; chmod 755 "$work/arm/uname"
+arm=aarch64-unknown-linux-musl
+printf '#!/bin/sh\necho fake-arm\n' > "$work/pkg/$rev/ccid-$arm"
+armsha=$(sha256sum < "$work/pkg/$rev/ccid-$arm" | cut -d' ' -f1)
+printf '{"default":{"revision":"%s","sha256":"%s","systems":{"%s":"%s"}}}' "$rev" "$sha" "$arm" "$armsha" > "$work/channel.json"
+p=$(PATH=$work/arm:$PATH XDG_CACHE_HOME="$work/c3" bash "$here/ccidbin") && [ "$("$p")" = fake-arm ] || fail "no aarch64 ccid from systems"
+printf '{"default":{"revision":"%s","sha256":"%s"}}' "$rev" "$sha" > "$work/channel.json"
+PATH=$work/arm:$PATH XDG_CACHE_HOME="$work/c4" bash "$here/ccidbin" > "$work/o" 2>&1 && fail "ran on aarch64 without a digest for it"
+grep -q "for the system $arm" "$work/o" || fail "the refusal does not name the system: $(cat "$work/o")"
 echo "ccidbin: all cases pass"

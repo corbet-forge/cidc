@@ -13,6 +13,8 @@ if [ -n "${CCID_BIN:-}" ] && command -v "$CCID_BIN" > /dev/null; then command -v
 if command -v ccid > /dev/null; then command -v ccid; exit 0; fi
 [ "$(uname -s)" = Linux ] || { say "only Linux releases are provisioned here"; exit 1; }
 triple=$(uname -m)-unknown-linux-gnu
+# The aarch64 release is a static musl binary, and the channel names its digest under `systems`.
+[ "$triple" != aarch64-unknown-linux-gnu ] || triple=aarch64-unknown-linux-musl
 forge=${CCIDBIN_FORGE:-}
 chan_url=${CCID_CHANNEL_URL:-${forge:+$forge/corbet-forge/cidc/raw/branch/main/ccid/channel.json}}
 tool_url=${CCID_TOOL_URL:-${forge:+$forge/api/packages/corbet-forge/generic/ccid}}
@@ -39,8 +41,8 @@ else
   say "cannot fetch the ccid channel and no earlier copy exists"; exit 1
 fi
 rev=$(jq -r '(.classes.linux // .default).revision' <<< "$chan" 2> /dev/null || true)
-sha=$(jq -r '(.classes.linux // .default).sha256' <<< "$chan" 2> /dev/null || true)
-[[ $rev =~ ^[0-9a-f]{40}$ && $sha =~ ^[0-9a-f]{64}$ ]] || { say "the channel names no usable ccid release"; exit 1; }
+sha=$(jq -r --arg s "$triple" '(.classes.linux // .default) | if $s == "aarch64-unknown-linux-musl" then .systems[$s] else .sha256 end' <<< "$chan" 2> /dev/null || true)
+[[ $rev =~ ^[0-9a-f]{40}$ && $sha =~ ^[0-9a-f]{64}$ ]] || { say "the channel names no usable ccid release for the system $triple"; exit 1; }
 root_tool=${CCID_TOOL_ROOT:+$CCID_TOOL_ROOT/ccid/$rev/$triple/ccid}
 if [ -n "$root_tool" ] && [ -x "$root_tool" ] && [ "$(sha_of "$root_tool")" = "$sha" ]; then echo "$root_tool"; exit 0; fi
 tool=$cache/$rev/ccid

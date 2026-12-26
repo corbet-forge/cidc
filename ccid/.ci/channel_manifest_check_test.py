@@ -81,6 +81,24 @@ class ChannelManifestCheckTests(unittest.TestCase):
             self.assertIn("classes.linux", result.stdout)
             self.assertIn(REVISION, result.stdout)
 
+    def test_another_system_takes_its_own_digest_or_fails_naming_it(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as directory:
+            repo, binary, channel_path, channel = self.world(directory)
+            system = "aarch64-unknown-linux-musl"
+            extra = {"CCID_TOOL_TRIPLE": system}
+            # A row without the system is refused, although its x86_64 digest is right.
+            missing = self.run_check(repo, binary, channel_path, extra=extra)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn(f"no ccid for the system {system}", missing.stderr)
+            row = channel["classes"]["linux"]
+            row["systems"] = {system: row["sha256"]}
+            row["sha256"] = "0" * 64
+            channel_path.write_text(json.dumps(channel))
+            found = self.run_check(repo, binary, channel_path, extra=extra)
+            self.assertEqual(found.returncode, 0, found.stdout + found.stderr)
+
     def test_mismatching_digest_fails_naming_the_row(self):
         with tempfile.TemporaryDirectory() as directory:
             repo, binary, channel_path, _ = self.world(directory)

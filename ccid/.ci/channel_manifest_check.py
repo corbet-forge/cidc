@@ -60,13 +60,15 @@ def sha256_of(path):
 
 
 def triple(environment):
-    return environment.get("CCID_TOOL_TRIPLE") or (
-        f"{platform.machine()}-unknown-linux-gnu"
-    )
+    if environment.get("CCID_TOOL_TRIPLE"):
+        return environment["CCID_TOOL_TRIPLE"]
+    # The aarch64 Linux release is a static musl binary.
+    libc = "musl" if platform.machine() == "aarch64" else "gnu"
+    return f"{platform.machine()}-unknown-linux-{libc}"
 
 
-def channel_row(document):
-    """(label, revision, sha256) for the linux class, else the default."""
+def channel_row(document, system):
+    """(label, revision, sha256 for `system`) for the linux class, else the default."""
     classes = document.get("classes")
     if isinstance(classes, dict) and isinstance(classes.get("linux"), dict):
         label, row = "classes.linux", classes["linux"]
@@ -75,6 +77,12 @@ def channel_row(document):
     else:
         fail(ROW_HINT, "<none>", "channel.json names no default/linux row")
     revision, sha256 = row.get("revision"), row.get("sha256")
+    # A row's `sha256` is its x86_64 Linux binary; an aarch64 one is named under `systems` alone.
+    if system.startswith("aarch64-") and "-linux-" in system:
+        systems = row.get("systems")
+        sha256 = systems.get(system) if isinstance(systems, dict) else None
+        if sha256 is None:
+            fail(label, revision, f"the row names no ccid for the system {system}")
     if not (
         isinstance(revision, str)
         and len(revision) == 40
@@ -256,8 +264,8 @@ def main():
         fail(ROW_HINT, "<none>", f"{channel_path} is not JSON: {error}")
     if not isinstance(document, dict):
         fail(ROW_HINT, "<none>", f"{channel_path} is not a channel object")
-    label, revision, sha256 = channel_row(document)
     name = triple(environment)
+    label, revision, sha256 = channel_row(document, name)
     child = child_environment(environment)
 
     # The binary already running this check: if it is the channel release,

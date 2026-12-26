@@ -123,14 +123,36 @@ pub(crate) fn previous_binaries(environment: &Environment, own: &str) -> Vec<Pat
                 .as_deref()
                 .and_then(|name| previous.get("classes")?.get(name))
                 .or_else(|| previous.get("default"))?;
+            let system = crate::value(environment, "CCID_TOOL_TRIPLE").unwrap_or_else(own_system);
             verified_binary(
                 environment,
                 own,
                 entry.get("revision")?.as_str()?,
-                entry.get("sha256")?.as_str()?,
+                digest_of(entry, &system)?,
             )
         })
         .collect()
+}
+
+/// The system whose release runs on this machine, as the job shim names it: the aarch64 Linux release is a static musl
+/// binary, every other one is named `<arch>-unknown-linux-gnu`.
+fn own_system() -> String {
+    if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        "aarch64-unknown-linux-musl".to_owned()
+    } else {
+        format!("{}-unknown-linux-gnu", std::env::consts::ARCH)
+    }
+}
+
+/// The digest a channel row names for `system`. A row's `sha256` is the binary of its class's own system (x86_64 Linux,
+/// darwin for the `macos` class); an aarch64 Linux binary of the same revision is named under `systems` alone, and a row
+/// without that entry has none for it: the other digest is never taken in its place.
+fn digest_of<'a>(row: &'a Value, system: &str) -> Option<&'a str> {
+    if system.starts_with("aarch64-") && system.contains("-linux-") {
+        row.get("systems")?.get(system)?.as_str()
+    } else {
+        row.get("sha256")?.as_str()
+    }
 }
 
 fn verified_binary(
@@ -142,8 +164,7 @@ fn verified_binary(
     if !is_hex(revision, 40) || !is_hex(sha256, 64) || revision == own {
         return None;
     }
-    let triple = crate::value(environment, "CCID_TOOL_TRIPLE")
-        .unwrap_or_else(|| format!("{}-unknown-linux-gnu", std::env::consts::ARCH));
+    let triple = crate::value(environment, "CCID_TOOL_TRIPLE").unwrap_or_else(own_system);
     let mut candidates = Vec::new();
     if let Some(root) = crate::value(environment, "CCID_TOOL_ROOT") {
         candidates.push(
