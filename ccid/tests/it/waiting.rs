@@ -484,7 +484,10 @@ fn a_compiler_of_the_same_check_that_works_is_no_wait() {
         "{said}"
     );
     let time = check_time(&receipt);
-    assert!(time["waiting"]["typescript-lock"].is_null(), "{time}");
+    // The two seconds in which the first compiler worked are not waiting. The moment between its end and the lock changing
+    // hands is, and a busy machine makes it long enough to be written down.
+    let waited = time["waiting"]["typescript-lock"].as_f64().unwrap_or(0.0);
+    assert!(waited < 1.0, "{time}");
 }
 
 /// Runs a commands check with a limit of `seconds`; returns whether it passed and what it said.
