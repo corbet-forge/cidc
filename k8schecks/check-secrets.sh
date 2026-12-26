@@ -124,12 +124,23 @@ for p in ${exempts[@]+"${exempts[@]}"}; do
   esac
 done
 
-if git grep -nIE -e "$pem_pattern" -e "$age_pattern" -- . ${exempt_args[@]+"${exempt_args[@]}"} >/dev/null; then
-  git grep -nIE -e "$pem_pattern" -e "$age_pattern" -- . ${exempt_args[@]+"${exempt_args[@]}"} | cut -d: -f1,2 | sed 's/^/check-secrets: private key material at /' >&2
-  bad=1
-fi
+# git grep ends 1 for "no match"; anything above is a search that did not happen.
+found=0
+git grep -nIE -e "$pem_pattern" -e "$age_pattern" -- . ${exempt_args[@]+"${exempt_args[@]}"} >/dev/null || found=$?
+case $found in
+  0)
+    git grep -nIE -e "$pem_pattern" -e "$age_pattern" -- . ${exempt_args[@]+"${exempt_args[@]}"} | cut -d: -f1,2 | sed 's/^/check-secrets: private key material at /' >&2
+    bad=1
+    ;;
+  1) ;;
+  *) echo "check-secrets: git could not search the tracked files" >&2; exit 1 ;;
+esac
+
+# Listed first: a list git cannot give is not an empty one.
+manifests=$(git ls-files -- '*.yaml' '*.yml' '*.json') || { echo "check-secrets: git could not list the tracked files" >&2; exit 1; }
 
 while IFS= read -r f; do
+  [ -n "$f" ] || continue
   case "$f" in .sops.yaml | allowed-signers/*) continue ;; esac
   # Plain Secret manifests that hold no secret value, reviewed one by one.
   if [ -n "$allow_file" ]; then
@@ -152,7 +163,7 @@ while IFS= read -r f; do
     }
     END { exit bad }
   ' "$f" || bad=1
-done < <(git ls-files -- '*.yaml' '*.yml' '*.json')
+done <<< "$manifests"
 
 [ "$bad" -eq 0 ] || exit 1
 echo "check-secrets: ok"

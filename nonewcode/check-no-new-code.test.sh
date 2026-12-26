@@ -126,4 +126,9 @@ _nw_a=inf
 _nw_b=ra
 if grep -qi "${_nw_a}${_nw_b}" "$t/out"; then fail "refusal names a specific repository: $(cat "$t/out")"; fi
 git rm -q -f tools/neutral.py
+# 16: a listing git cannot give is not an empty one
+mkdir "$t/bin"
+printf '#!/bin/sh\nif [ "$1 $2" = "ls-files -s" ]; then exit 128; fi\nexec "%s" "$@"\n' "$(command -v git)" > "$t/bin/git"; chmod 755 "$t/bin/git"
+rc=0; PATH="$t/bin:$PATH" bash scripts/check-no-new-code.sh > "$t/out" 2>&1 || rc=$?
+[ "$rc" != 0 ] || fail "passed although git could not list the files: $(cat "$t/out")"
 echo "check-no-new-code.test: ok"

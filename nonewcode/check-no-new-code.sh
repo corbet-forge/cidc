@@ -135,6 +135,7 @@ done
 excl+=(':!*/tests/*' ':!*.test.*' ':!*-test' ':!*-test.*' ':!*/test-*' ':!*/test_*' ':!*/test.*')
 git ls-files -- '*.sh' '*.py' '*.rs' '*.js' '*.mjs' '*.ts' "${excl[@]}" | LC_ALL=C sort -u > "$tmp/now"
 
+git ls-files -s -z -- "${excl[@]}" > "$tmp/index" # listed first: a list git cannot give ends the run
 # programs without a code extension: one `git ls-files -s` pass; the first bytes are read with the bash builtin `read`, no process per file
 while IFS= read -r -d '' entry; do
   mode=${entry%% *}
@@ -148,7 +149,7 @@ while IFS= read -r -d '' entry; do
       [ "$head2" = "#!" ] && printf '%s\n' "$path"
       ;;
   esac
-done < <(git ls-files -s -z -- "${excl[@]}") >> "$tmp/now"
+done < "$tmp/index" >> "$tmp/now"
 LC_ALL=C sort -u "$tmp/now" -o "$tmp/now"
 
 : > "$tmp/listed"

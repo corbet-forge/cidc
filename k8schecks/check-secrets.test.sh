@@ -199,5 +199,10 @@ expect_rc 0 "-h exits 0"
 run_gate "$gate" --bogus
 expect_rc 2 "unknown flag --bogus exits 2"
 
+# a directory git knows nothing about: nothing was searched, so nothing is "ok"
+mkdir "$tmp/no-repo"
+GIT_CEILING_DIRECTORIES=$tmp run_gate "$gate" "$tmp/no-repo"
+expect_rc 1 "a tree git cannot search is not clean"
+
 [ "$fails" -eq 0 ] || { echo "$fails check-secrets self-test(s) failed" >&2; exit 1; }
 echo "check-secrets self-test: all passed"
