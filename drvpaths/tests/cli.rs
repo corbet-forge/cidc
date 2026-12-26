@@ -67,6 +67,8 @@ impl Fixture {
             r#"#!/usr/bin/env bash
 if [ "$1" = --version ]; then [ -n "${STUB_NOVERSION:-}" ] || echo "nix (stub) ${STUB_VERSION:-1}"; exit 0; fi
 echo x >> "$STUB_CALLS"; echo "evaluation warning: stub" >&2
+# the caller's SHELL must not reach the evaluation (printenv: bash sets a SHELL of its own, which is not exported)
+! printenv SHELL > /dev/null || exit 1
 [ -z "${STUB_SLOW:-}" ] || sleep "$STUB_SLOW"
 [ -z "${STUB_BROKEN:-}" ] || exit 1
 rev=$(grep -o 'rev=[0-9a-f]*' <<< "$*" | head -n 1); rev=${rev#rev=}
@@ -96,6 +98,7 @@ esac
             .env("DRVPATHS_HEAVY_LOCK", self.dir.join("heavy-lock"))
             .env("STUB_CALLS", self.dir.join("calls"))
             .env("HL_CALLS", self.dir.join("hl-calls"))
+            .env("SHELL", "/bin/a-callers-shell")
             .env_remove("HEAVY_LOCK_HELD")
             .env_remove("STUB_VERSION")
             .env_remove("STUB_BROKEN")
@@ -400,7 +403,7 @@ fn a_cache_directory_comes_from_the_environment() {
     assert_eq!(c.output().unwrap().status.code(), Some(0));
     assert!(
         f.dir
-            .join("xdg/drvpaths")
+            .join("xdg/drvpaths-pure")
             .join(format!("{}.json", f.shas[0]))
             .exists()
     );

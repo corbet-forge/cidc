@@ -1,6 +1,6 @@
 [package]
 name = "drvpaths"
-version = "0.1.0"
+version = "0.1.1"
 license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
 edition = "2024"
 description = "The per-commit record of what the system and home configurations of a flake repository evaluate to"

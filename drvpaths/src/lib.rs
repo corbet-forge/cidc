@@ -79,8 +79,12 @@ pub fn json_string(s: &str) -> String {
 }
 
 impl Env {
+    /// nix, with `SHELL` unset: the evaluation is `--impure`, and a recipe that reads `SHELL` (nixpkgs' drbd writes it into its
+    /// postPatch) would give each caller's shell its own derivation, none of them what a pure evaluation gives.
     fn nix_command(&self) -> Command {
-        Command::new(&self.nix)
+        let mut cmd = Command::new(&self.nix);
+        cmd.env_remove("SHELL");
+        cmd
     }
 
     /// The first line of `nix --version`; none when nix prints nothing.

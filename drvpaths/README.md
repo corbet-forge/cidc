@@ -32,7 +32,7 @@ expected_systems = 3                  # optional; default: the number of nixos a
 
 The record is `{"sha":..,"nix":..,"systems":{name: drvPath},"homes":{name: <what home_apply returned>}}`. It is kept in
 `<cache>/<sha>.json` with the evaluation's messages in `<sha>.json.log`; the cache is `$DRVPATHS_CACHE`, else
-`$XDG_CACHE_HOME/drvpaths`, else `$HOME/.cache/drvpaths`. A kept record is believed only when its own `sha` is the commit and
+`$XDG_CACHE_HOME/drvpaths-pure`, else `$HOME/.cache/drvpaths-pure` (nix is run with `SHELL` unset; records made before that lie in `drvpaths` and are not read). A kept record is believed only when its own `sha` is the commit and
 its `nix` is this machine's `nix --version`, and it is written whole (a temporary file renamed) only when it holds
 `expected_systems` systems.
 

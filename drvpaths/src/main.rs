@@ -78,9 +78,9 @@ fn run() -> Result<(), Exit> {
     let cache = match nonempty("DRVPATHS_CACHE") {
         Some(c) => PathBuf::from(c),
         None => match nonempty("XDG_CACHE_HOME") {
-            Some(x) => Path::new(&x).join("drvpaths"),
+            Some(x) => Path::new(&x).join("drvpaths-pure"),
             None => match std::env::var("HOME") {
-                Ok(h) => Path::new(&h).join(".cache/drvpaths"),
+                Ok(h) => Path::new(&h).join(".cache/drvpaths-pure"),
                 Err(_) => return die(1, "drvpaths: HOME: unbound variable"),
             },
         },
