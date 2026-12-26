@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `ccid render` takes the floor file of each coverage target the manifest measures (`.ci/coverage-floor.native.tsv`, and `.wasm.tsv` with `[coverage.wasm]`) as its own when `[coverage] gates` holds `floor`; a repository need not list it in `[surface] keep`.
+
 ## 0.1.6 — 2026-12-27
 
 - The repository's address is the one its `origin` states, also where git routes fetches of the forge to a local copy (`insteadOf`). A release build ended with `Repository identity requires an HTTP(S) or SSH forge URL` there.

@@ -539,6 +539,23 @@ pub(super) fn validate(repo: &Path, config: &Config) -> Result<()> {
     Ok(())
 }
 
+/// The floor files the coverage gates of this manifest read and `ccid coverage floor --write` makes: one for each
+/// target the manifest measures, native always and wasm with `[coverage.wasm]`, when its gates hold `floor`.
+fn floor_files(parsed: &crate::Manifest) -> Vec<String> {
+    let Some(coverage) = &parsed.coverage else {
+        return Vec::new();
+    };
+    if !coverage.gates.iter().flatten().any(|gate| gate == "floor") {
+        return Vec::new();
+    }
+    let wasm = coverage.wasm.is_some().then_some("wasm");
+    ["native"]
+        .into_iter()
+        .chain(wasm)
+        .map(|target| format!(".ci/coverage-floor.{target}.tsv"))
+        .collect()
+}
+
 /// One file of the surface on disk.
 struct Found {
     relative: String,
@@ -806,6 +823,7 @@ pub(super) fn assess(
     validate(repo, config)?;
     let named = parsed.named_strings();
     let globs = parsed.input_globs();
+    let floors = floor_files(parsed);
     let rendered: BTreeMap<String, &String> = outputs
         .iter()
         .map(|(path, body)| (path.to_string_lossy().replace('\\', "/"), body))
@@ -924,6 +942,13 @@ pub(super) fn assess(
             entries.insert(
                 relative.to_owned(),
                 entry(relative, Class::Script, Action::Keep, table, reason.clone()),
+            );
+            continue;
+        }
+        if !file.symlink && floors.iter().any(|floor| floor == relative) {
+            entries.insert(
+                relative.to_owned(),
+                entry(relative, Class::Data, Action::Keep, table, String::new()),
             );
             continue;
         }

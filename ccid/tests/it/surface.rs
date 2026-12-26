@@ -271,6 +271,47 @@ fn unknown_files_and_families_without_a_live_replacement_are_refused_before_anyt
 }
 
 #[test]
+fn the_floor_file_of_a_declared_coverage_target_is_ccid_own() {
+    let native = ".ci/coverage-floor.native.tsv";
+    let wasm = ".ci/coverage-floor.wasm.tsv";
+    let floors = [(native, "# floor\n"), (wasm, "# floor\n")];
+    let files = |coverage: &str| {
+        let manifest = manifest(coverage);
+        repository(&[(".ci/ccid.toml", &manifest), floors[0], floors[1]])
+    };
+    let refused = |root: &tempfile::TempDir, file: &str| {
+        let message = error(root.path(), false);
+        assert!(
+            message.contains(&format!("{file} (unknown: list it in [surface] keep")),
+            "{message}"
+        );
+        message
+    };
+
+    // Without the floor gate nothing reads either file.
+    let root = files("\n[coverage]\ngates = [\"source\"]\n");
+    let message = refused(&root, native);
+    assert!(message.contains(wasm), "{message}");
+
+    // Native is always measured; wasm is not declared here.
+    let root = files("\n[coverage]\ngates = [\"floor\"]\n");
+    let message = refused(&root, wasm);
+    assert!(!message.contains(native), "{message}");
+
+    let root = files("\n[coverage]\ngates = [\"floor\"]\n[coverage.wasm]\ncommand = [\"true\"]\n");
+    render(root.path(), false).unwrap();
+    for file in [native, wasm] {
+        assert!(root.path().join(file).exists(), "{file}");
+    }
+
+    // A repository that lists them already stays valid.
+    let root = files(&format!(
+        "\n[coverage]\ngates = [\"floor\"]\n[surface]\nkeep = {{ \"{native}\" = \"floor\", \"{wasm}\" = \"floor\" }}\n"
+    ));
+    render(root.path(), false).unwrap();
+}
+
+#[test]
 fn a_legacy_file_that_something_still_uses_stays() {
     let root = repository(&[
         (

@@ -299,7 +299,8 @@ The three reports are the source gate's and are cross-checked exactly as
 there, and the manifest's exclusions apply as there. From the uncovered
 lines and branch arms of each file the gate holds the floor file
 `.ci/coverage-floor.<target>.tsv` (`TARGET` is `native` by default, `wasm`
-for the wasm execution): a first comment line naming the command that
+for the wasm execution; `ccid render` takes the file of a measured target as its own, so it needs no
+`[surface] keep` entry): a first comment line naming the command that
 writes it, then one row per source file with a gap, sorted by path,
 `<path>TAB<uncovered lines>TAB<uncovered branch arms>` with numbers, never
 percentages. A file may not have more uncovered lines or branch arms than
