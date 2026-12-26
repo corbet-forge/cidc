@@ -724,40 +724,37 @@ fn fetch(url: &str, output: &Path, resume: bool, environment: &Environment) -> R
     .map_err(failure)
 }
 
-/// The verified release archive in the runner's tool store, fetched when no job has left it there. It lives in
-/// `<store>/wasm-bindgen/<version>-<sha256>/`, appears there by rename once its checksum matched, and is hashed again by
-/// every job that reads it. One job at a time per version.
+/// The checksums of the release archives ccid knows, in `sha256sum` form. Only these may be taken from the tool store:
+/// any job of the runner can write it, so what proves a stored archive has to come with ccid itself.
+const WASM_BINDGEN_SHA256: &str = include_str!("toolchain/wasm-bindgen.sha256");
+
+fn listed_sha256(archive_name: &str) -> Option<&'static str> {
+    WASM_BINDGEN_SHA256.lines().find_map(|line| {
+        let (sha256, name) = line.split_once("  ")?;
+        (name == archive_name).then_some(sha256)
+    })
+}
+
+/// The release archive whose checksum is `expected`, in the runner's tool store, fetched when no job has left it there.
+/// It lives in `<store>/wasm-bindgen/<version>-<sha256>/`, appears there by rename once its checksum matched, and is
+/// hashed again by every job that reads it. One job at a time per version.
 fn stored_archive(
     version: &str,
+    expected: &str,
     url: &str,
     archive_name: &str,
     environment: &Environment,
 ) -> Result<PathBuf> {
     let store = download::tool_store(|name| environment.get(OsStr::new(name)).cloned())
         .join("wasm-bindgen");
-    fs::create_dir_all(&store)?;
+    let directory = store.join(format!("{version}-{expected}"));
+    let archive = directory.join(archive_name);
+    fs::create_dir_all(&directory)?;
     let lock = fs::File::create(store.join(format!("{version}.lock")))?;
     lock.lock()?;
-    let prefix = format!("{version}-");
-    for entry in fs::read_dir(&store)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let Some(sha256) = name.to_str().and_then(|name| name.strip_prefix(&prefix)) else {
-            continue;
-        };
-        let archive = entry.path().join(archive_name);
-        if sha256_file(&archive).is_ok_and(|actual| actual == sha256) {
-            return Ok(archive);
-        }
+    if sha256_file(&archive).is_ok_and(|actual| actual == expected) {
+        return Ok(archive);
     }
-    let sum = store.join(format!("{version}.sha256sum"));
-    fetch(&format!("{url}.sha256sum"), &sum, false, environment)?;
-    let expected = fs::read_to_string(&sum)?
-        .split_whitespace()
-        .next()
-        .filter(|sum| sum.len() == 64 && sum.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .map(str::to_ascii_lowercase)
-        .ok_or_else(|| failure(format!("{archive_name}.sha256sum holds no sha256")))?;
     // Only this name is ever continued, and nothing reads it: a part left by a job that died is checked like any other.
     let part = store.join(format!("{version}.part"));
     let left_over = part.exists();
@@ -768,21 +765,50 @@ fn stored_archive(
     }
     if actual != expected {
         fs::remove_file(&part)?;
-        return Err(failure(format!(
-            "sha256 mismatch for {archive_name}: expected {expected}, got {actual}"
-        )));
+        return Err(mismatch(archive_name, expected, &actual));
     }
-    let directory = store.join(format!("{version}-{expected}"));
-    fs::create_dir_all(&directory)?;
-    let archive = directory.join(archive_name);
     fs::rename(&part, &archive)?;
     Ok(archive)
 }
 
+/// An archive ccid does not know: fetched into this job's own directory, checked against the release's `.sha256sum`, and
+/// kept for nobody else.
+fn unlisted_archive(
+    work: &Path,
+    url: &str,
+    archive_name: &str,
+    environment: &Environment,
+) -> Result<PathBuf> {
+    let archive = work.join(archive_name);
+    let sum = work.join(format!("{archive_name}.sha256sum"));
+    fetch(url, &archive, false, environment)?;
+    fetch(&format!("{url}.sha256sum"), &sum, false, environment)?;
+    let expected = fs::read_to_string(&sum)?
+        .split_whitespace()
+        .next()
+        .map(str::to_owned)
+        .ok_or_else(|| failure("empty .sha256sum"))?;
+    let actual = sha256_file(&archive)?;
+    if expected != actual {
+        return Err(mismatch(archive_name, &expected, &actual));
+    }
+    Ok(archive)
+}
+
+fn mismatch(
+    archive_name: &str,
+    expected: &str,
+    actual: &str,
+) -> Box<dyn std::error::Error + Send + Sync> {
+    failure(format!(
+        "sha256 mismatch for {archive_name}: expected {expected}, got {actual}"
+    ))
+}
+
 /// Fetch, verify and unpack the wasm-bindgen test runner pinned by the
 /// repository's `Cargo.lock` into `<into>/<version>`; an existing directory
-/// that reports the right version is reused, and so is a verified archive in
-/// the runner's tool store: neither needs the network.
+/// that reports the right version is reused, and so is an archive in the
+/// runner's tool store whose checksum ccid knows: neither needs the network.
 pub fn wasm_bindgen(repo: &Path, into: &Path, environment: &Environment) -> Result<PathBuf> {
     let version = wasm_bindgen_version(repo)?;
     if std::env::consts::ARCH != "x86_64" {
@@ -824,7 +850,10 @@ fn unpack(
     target: &Path,
     environment: &Environment,
 ) -> Result<()> {
-    let archive = stored_archive(version, url, archive_name, environment)?;
+    let archive = match listed_sha256(archive_name) {
+        Some(expected) => stored_archive(version, expected, url, archive_name, environment)?,
+        None => unlisted_archive(work, url, archive_name, environment)?,
+    };
     let output = work.join("out");
     fs::create_dir(&output)?;
     let status = command(

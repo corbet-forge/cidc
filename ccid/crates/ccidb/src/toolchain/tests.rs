@@ -88,3 +88,54 @@ fn lock_wait_times_out_and_is_released_by_drop() {
     drop(second);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn the_list_names_each_archive_once_with_a_whole_checksum() {
+    let mut names = std::collections::BTreeSet::new();
+    for line in WASM_BINDGEN_SHA256.lines() {
+        let (sha256, name) = line.split_once("  ").unwrap();
+        assert!(sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(names.insert(name), "{name}");
+        assert_eq!(listed_sha256(name), Some(sha256));
+    }
+    assert_eq!(listed_sha256("wasm-bindgen-9.9.9.tar.gz"), None);
+}
+
+#[test]
+fn a_stored_archive_is_used_only_while_it_has_the_checksum_ccid_brings() {
+    let root = tempfile::tempdir().unwrap();
+    let served = root.path().join("served.tar.gz");
+    fs::write(&served, "the release").unwrap();
+    let expected = sha256_file(&served).unwrap();
+    let url = format!("file://{}", served.display());
+    let environment: Environment = [
+        ("PATH", std::env::var_os("PATH").unwrap()),
+        ("CCID_TOOL_ROOT", root.path().join("tools").into_os_string()),
+        ("CCID_RETRY_PAUSE", "0".into()),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.into(), value))
+    .collect();
+    let take = || stored_archive("1.2.3", &expected, &url, "a.tar.gz", &environment);
+    let store = root.path().join("tools/ccid-declared-tools/wasm-bindgen");
+    // Another job left half a file, and a planted archive under the right name.
+    let kept = store.join(format!("1.2.3-{expected}"));
+    fs::create_dir_all(&kept).unwrap();
+    fs::write(store.join("1.2.3.part"), "half").unwrap();
+    fs::write(kept.join("a.tar.gz"), "planted").unwrap();
+    assert_eq!(fs::read_to_string(take().unwrap()).unwrap(), "the release");
+    assert!(!store.join("1.2.3.part").exists());
+    // Then nothing is fetched any more, and what is changed afterwards is not used.
+    fs::remove_file(&served).unwrap();
+    assert!(take().is_ok());
+    fs::write(kept.join("a.tar.gz"), "planted").unwrap();
+    assert!(take().is_err());
+    // A server that now answers other bytes is refused and leaves nothing.
+    fs::write(&served, "other bytes").unwrap();
+    assert!(take().unwrap_err().to_string().contains("sha256 mismatch"));
+    assert_eq!(
+        fs::read_to_string(kept.join("a.tar.gz")).unwrap(),
+        "planted"
+    );
+    assert!(!store.join("1.2.3.part").exists());
+}

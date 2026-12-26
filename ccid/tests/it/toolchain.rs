@@ -607,46 +607,16 @@ mod wasm {
     }
 
     #[test]
-    fn the_next_job_takes_the_archive_from_the_tool_store() {
+    fn an_archive_ccid_does_not_know_is_kept_for_no_other_job() {
         if std::env::consts::ARCH != "x86_64" {
             return;
         }
-        let mut s = serve("wasm-store", true);
-        // What a job that died left behind is never used.
-        let store = s.f.root.join("tools/ccid-declared-tools/wasm-bindgen");
-        fs::create_dir_all(&store).unwrap();
-        fs::write(store.join(format!("{VERSION}.part")), "half").unwrap();
-        let first = run(&s);
-        assert!(
-            first.status.success(),
-            "{}",
-            String::from_utf8_lossy(&first.stderr)
-        );
-        assert!(!store.join(format!("{VERSION}.part")).exists());
-        // Nothing to fetch from any more, and a `$RUNNER_TEMP` of its own.
-        let served = s.f.root.join("served-gone");
-        fs::rename(&s.serve, &served).unwrap();
-        s.into = s.f.root.join("into-next");
-        let next = run(&s);
-        assert!(
-            next.status.success(),
-            "{}",
-            String::from_utf8_lossy(&next.stderr)
-        );
-        // A stored archive that no longer matches its name is not used.
-        let kept = fs::read_dir(&store)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .find(|path| path.is_dir())
-            .unwrap();
-        for entry in fs::read_dir(kept).unwrap() {
-            fs::write(entry.unwrap().path(), "changed").unwrap();
-        }
-        s.into = s.f.root.join("into-changed");
-        assert_eq!(run(&s).status.code(), Some(1));
-        assert!(!s.into.join(VERSION).exists());
-        fs::rename(&served, &s.serve).unwrap();
+        let mut s = serve("wasm-unlisted", true);
         assert!(run(&s).status.success());
+        assert!(!s.f.root.join("tools").exists());
+        fs::remove_dir_all(&s.serve).unwrap();
+        s.into = s.f.root.join("into-next");
+        assert_eq!(run(&s).status.code(), Some(1));
     }
 
     #[test]
