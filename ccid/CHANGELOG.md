@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A line that says it skips stays a skip notice when it ends like deno's report of a passed test (`skipping x ... ok (0s)`).
 - A toolchain lock that this user may not write says which setting gives ccid another folder (`CI_CACHE_ROOT`, `CARGO_HOME`, `CI_TOOLCHAIN_ROOT`).
 - ccid lives in the repository cidc, in the directory `ccid/`, with its history; `moved-commits.tsv` names the new id of every old commit. The release channel is `ccid/channel.json` there. A release has the tag `ccid-v<version>`; the package in the registry keeps its place.
 - A check waits for admission and memory for at most half of the time it has left, and a job whose time is over after such a wait says `job time over while waiting for memory` instead of failing like a check.

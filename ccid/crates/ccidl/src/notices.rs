@@ -188,8 +188,32 @@ fn states_a_pass(line: &str) -> bool {
     let bun = line.starts_with("(pass) ");
     let deno = ["ms)", "s)"]
         .iter()
-        .any(|unit| ends_with_duration(line, " ... ok (", unit));
+        .any(|unit| ends_with_duration(line, " ... ok (", unit))
+        && !says_it_skips(line);
     node || bun || deno
+}
+
+/// Whether a line that ends like deno's report says of itself that something is skipped, as a tool's own
+/// `skipping x ... ok (0s)` does: the word opens the line or a part of it, has a colon behind it or is in capitals. Deno
+/// puts nothing in front of a name, so only the wording tells such a line from a test about skipping.
+fn says_it_skips(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    ["skip", "skipped", "skipping"].iter().any(|word| {
+        lower.match_indices(word).any(|(at, _)| {
+            let after = &lower[at + word.len()..];
+            if after.starts_with(|c: char| c.is_alphanumeric()) {
+                return false;
+            }
+            let before = lower[..at].trim_end();
+            before.is_empty()
+                || before.ends_with([':', ',', ';', '-'])
+                || before.ends_with("...")
+                || after.starts_with(':')
+                || line[at..at + word.len()]
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase())
+        })
+    })
 }
 
 /// Whether `line` ends with `<open><number><unit>`.
@@ -358,6 +382,11 @@ mod tests {
             "SKIP: (pass) is not reached",
             "SKIPPED TESTS: 1",
             "SKIPPED TESTS: 0, 1 not run for lack of a tool: skipped",
+            "skipping live test ... ok (0s)",
+            "SKIP no key ... ok (0s)",
+            "live api: skipped, no key ... ok (0ms)",
+            "CRATE_URL unset, skipping ... ok (1ms)",
+            "integration SKIPPED (no browser) ... ok (0s)",
         ] {
             assert!(is_skip_notice(line), "{line}");
         }

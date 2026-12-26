@@ -142,7 +142,13 @@ mod tests {
         let linked = other.path().join("linked");
         git(
             root,
-            &["worktree", "add", "-q", "--detach", linked.to_str().unwrap()],
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                linked.to_str().unwrap(),
+            ],
         )
         .unwrap();
         put(&linked, ".ccid/a", "x");
