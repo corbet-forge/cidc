@@ -1,0 +1,432 @@
+use super::*;
+
+fn config(tools: &[&str]) -> Config {
+    Config {
+        tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
+        ..Config::default()
+    }
+}
+
+#[test]
+fn the_namespace_is_the_scripts_sha256sum_prefix() {
+    let url = "https://forge.example/owner/repo";
+    let script = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "printf '%s' \"$1\" | sha256sum | cut -c1-24",
+            "sh",
+            url,
+        ])
+        .output()
+        .unwrap();
+    assert!(script.status.success());
+    let expected = String::from_utf8(script.stdout).unwrap();
+    assert_eq!(namespace(url), expected.trim_end());
+    assert_eq!(namespace(url).len(), 24);
+}
+
+#[test]
+fn the_tool_pin_is_the_check_shells_pin() {
+    let shell = include_str!("../../../ccidmain/src/render/check-shell.nix");
+    assert!(
+        shell.contains(&format!(
+            "https://github.com/NixOS/nixpkgs/archive/{NIXPKGS_REVISION}.tar.gz"
+        )),
+        "the runtime's nixpkgs revision must be the check-shell's"
+    );
+    assert!(
+        shell.contains(&format!("sha256 = \"{NIXPKGS_NAR_HASH}\"")),
+        "the runtime's NAR hash must be the check-shell's"
+    );
+}
+
+#[test]
+fn tools_are_attribute_paths_listed_once_without_the_base_tools() {
+    for good in [
+        &["python3", "nodejs_24"][..],
+        &["chromium", "chromedriver", "cargo-llvm-cov", "wasm-pack"],
+        &["llvmPackages.clang-unwrapped", "openssl.dev"],
+        &["gtk+3"],
+        &[],
+    ] {
+        validate(Some(&config(good)), None).unwrap();
+    }
+    for bad in [
+        &[""][..],
+        &["a..b"],
+        &[".a"],
+        &["a b"],
+        &["pkgs#moon"],
+        &["$(id)"],
+        &["moon"],
+        &["proto"],
+        &["jq", "jq"],
+    ] {
+        assert!(validate(Some(&config(bad)), None).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn state_env_names_a_free_variable_and_one_plain_directory() {
+    let with = |name: &str, directory: &str| Config {
+        state_env: [(name.to_owned(), directory.to_owned())].into(),
+        ..Config::default()
+    };
+    validate(Some(&with("YARN_CACHE_FOLDER", "yarn-cache")), None).unwrap();
+    validate(Some(&with("BUN_INSTALL_CACHE_DIR", "bun.cache_1")), None).unwrap();
+    for (name, directory) in [
+        ("yarn", "yarn-cache"),
+        ("1YARN", "yarn-cache"),
+        ("PATH", "bin"),
+        ("CARGO_INSTALL_ROOT", "x"),
+        ("ARTIFACT_ROOT", "x"),
+        ("CI_CACHE_ROOT", "x"),
+        ("CCID_RESULT_CACHE", "x"),
+        ("GIT_CONFIG_COUNT", "x"),
+        ("RUNNER_TEMP", "x"),
+        ("PROTO_HOME", "x"),
+        ("RUSTUP_HOME", "x"),
+        ("YARN_CACHE_FOLDER", ""),
+        ("YARN_CACHE_FOLDER", "."),
+        ("YARN_CACHE_FOLDER", ".."),
+        ("YARN_CACHE_FOLDER", "a/b"),
+        ("YARN_CACHE_FOLDER", "lock"),
+        ("YARN_CACHE_FOLDER", "moon-home"),
+        ("YARN_CACHE_FOLDER", "install-bin"),
+        ("YARN_CACHE_FOLDER", "release-artifacts"),
+    ] {
+        assert!(
+            validate(Some(&with(name, directory)), None).is_err(),
+            "{name}={directory}"
+        );
+    }
+}
+
+#[test]
+fn toolchain_needs_the_runtime_and_well_formed_targets() {
+    let toolchain = |targets: &[&str]| ToolchainConfig {
+        nightly: true,
+        targets: targets.iter().map(|target| (*target).to_owned()).collect(),
+    };
+    assert!(validate(None, Some(&toolchain(&[]))).is_err());
+    validate(None, None).unwrap();
+    let runtime = Config::default();
+    validate(
+        Some(&runtime),
+        Some(&toolchain(&[
+            "stable:wasm32-unknown-unknown",
+            "1.92.0:wasm32-wasip1",
+        ])),
+    )
+    .unwrap();
+    for bad in ["wasm32-unknown-unknown", ":wasm32", "stable:", "stable:a b"] {
+        assert!(
+            validate(Some(&runtime), Some(&toolchain(&[bad]))).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn the_tables_deny_unknown_keys() {
+    assert!(toml::from_str::<Config>("chrome_shim = true").is_err());
+    assert!(toml::from_str::<ToolchainConfig>("wasm = true").is_err());
+    let parsed: Config = toml::from_str(
+        "tools = ['python3']\ninstall_root = true\nstate_env = { YARN_CACHE_FOLDER = 'yarn-cache' }",
+    )
+    .unwrap();
+    assert!(parsed.install_root);
+    assert_eq!(parsed.tools, ["python3"]);
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::super::setup::{git_config, layout, lock_state, timeout};
+    use crate::Environment;
+    use std::{path::Path, time::Duration};
+
+    fn environment(pairs: &[(&str, &str)]) -> Environment {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).into(), (*value).into()))
+            .collect()
+    }
+
+    #[test]
+    fn the_state_root_is_ci_cache_root_then_cargo_home_and_absolute() {
+        let url = "https://forge.example/o/r";
+        let namespace = super::namespace(url);
+        let (state, toolchains) = layout(
+            &environment(&[("CI_CACHE_ROOT", "/cache"), ("CARGO_HOME", "/cargo")]),
+            url,
+        )
+        .unwrap();
+        assert_eq!(
+            state,
+            Path::new("/cache/ccid-cached").join(&namespace),
+            "CI_CACHE_ROOT wins"
+        );
+        assert_eq!(toolchains, Path::new("/cache/ccid-cached/toolchains"));
+        let (state, _) = layout(&environment(&[("CARGO_HOME", "/cargo")]), url).unwrap();
+        assert_eq!(state, Path::new("/cargo/ccid-cached").join(&namespace));
+        let (_, toolchains) = layout(
+            &environment(&[("CARGO_HOME", "/cargo"), ("CI_TOOLCHAIN_ROOT", "/tc")]),
+            url,
+        )
+        .unwrap();
+        assert_eq!(toolchains, Path::new("/tc"));
+        for bad in [
+            &[][..],
+            &[("CI_CACHE_ROOT", "relative")],
+            &[("CI_CACHE_ROOT", ""), ("CARGO_HOME", "relative")],
+            &[("CARGO_HOME", "/cargo"), ("CI_TOOLCHAIN_ROOT", "tc")],
+        ] {
+            assert!(layout(&environment(bad), url).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn git_config_pairs_follow_the_existing_entries() {
+        let pairs = vec![(
+            "url.https://forge.example/new/.insteadOf".to_owned(),
+            "https://mirror.example/old/".to_owned(),
+        )];
+        let appended = git_config(&environment(&[("GIT_CONFIG_COUNT", "1")]), &pairs).unwrap();
+        assert_eq!(appended["GIT_CONFIG_COUNT"], "2");
+        assert_eq!(
+            appended["GIT_CONFIG_KEY_1"],
+            "url.https://forge.example/new/.insteadOf"
+        );
+        assert_eq!(
+            appended["GIT_CONFIG_VALUE_1"],
+            "https://mirror.example/old/"
+        );
+        assert!(!appended.contains_key("GIT_CONFIG_KEY_0"));
+        let fresh = git_config(&environment(&[]), &pairs).unwrap();
+        assert_eq!(fresh["GIT_CONFIG_COUNT"], "1");
+        assert!(fresh.contains_key("GIT_CONFIG_KEY_0"));
+        assert!(git_config(&environment(&[("GIT_CONFIG_COUNT", "x")]), &pairs).is_err());
+        let none = git_config(&environment(&[("GIT_CONFIG_COUNT", "3")]), &[]).unwrap();
+        assert_eq!(none.len(), 1);
+        assert_eq!(none["GIT_CONFIG_COUNT"], "3");
+    }
+
+    #[test]
+    fn a_state_the_file_system_refuses_is_named() {
+        let state = tempfile::tempdir().unwrap();
+        let lock = state.path().join("lock");
+        std::fs::create_dir(&lock).unwrap();
+        let error = lock_state(state.path(), Duration::ZERO)
+            .unwrap_err()
+            .to_string();
+        let expected = format!("[runtime] cannot open the state lock {}: ", lock.display());
+        assert!(error.starts_with(&expected), "{error}");
+    }
+
+    #[test]
+    fn the_state_lock_is_shared_by_jobs_and_waits_only_for_a_script() {
+        use std::fs::{OpenOptions, TryLockError};
+        let state = tempfile::tempdir().unwrap();
+        // Jobs of one repository hold it together.
+        let first = lock_state(state.path(), Duration::from_secs(1))
+            .unwrap()
+            .expect("free lock");
+        let second = lock_state(state.path(), Duration::from_millis(200))
+            .unwrap()
+            .expect("a second job shares the lock");
+        // A job script (`flock 9`, exclusive) cannot start beside them.
+        let script = OpenOptions::new()
+            .write(true)
+            .open(state.path().join("lock"))
+            .unwrap();
+        assert!(matches!(script.try_lock(), Err(TryLockError::WouldBlock)));
+        drop((first, second));
+        // ... and while a script holds it, a job waits and gives up at its deadline.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while let Err(TryLockError::WouldBlock) = script.try_lock() {
+            // a child forked by another test thread may hold a copy until its exec
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the jobs never let go"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(lock_state(state.path(), Duration::from_millis(200))
+            .unwrap()
+            .is_none());
+        drop(script);
+        assert!(lock_state(state.path(), Duration::from_secs(5))
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn ci_timeout_is_whole_seconds_with_the_scripts_default() {
+        assert_eq!(
+            timeout(&environment(&[])).unwrap(),
+            Duration::from_secs(2700)
+        );
+        assert_eq!(
+            timeout(&environment(&[("CI_TIMEOUT", "7")])).unwrap(),
+            Duration::from_secs(7)
+        );
+        assert!(timeout(&environment(&[("CI_TIMEOUT", "1h")])).is_err());
+    }
+}
+
+#[test]
+fn the_freebsd_cross_target_is_an_opt_in_through_the_toolchain_targets() {
+    assert!(valid_attribute(FREEBSD_CC));
+    let declared = |target: &str| ToolchainConfig {
+        targets: vec![target.to_owned()],
+        ..ToolchainConfig::default()
+    };
+    let opted_in = |toolchain: &ToolchainConfig| {
+        toolchain
+            .targets
+            .iter()
+            .any(|target| target.ends_with(FREEBSD_SUFFIX))
+    };
+    assert!(opted_in(&declared("stable:x86_64-unknown-freebsd")));
+    assert!(!opted_in(&declared("stable:wasm32-unknown-unknown")));
+    validate(
+        Some(&Config::default()),
+        Some(&declared("stable:x86_64-unknown-freebsd")),
+    )
+    .unwrap();
+}
+
+#[cfg(unix)]
+use std::path::PathBuf;
+
+#[cfg(unix)]
+#[test]
+fn exact_rustup_toolchain_names_pin_a_build_and_channel_names_do_not() {
+    for good in [
+        "1.98.0",
+        "1.9.0",
+        "0.0.0",
+        "nightly-2026-01-15",
+        "nightly-2024-02-29",
+        "beta-2026-12-31",
+    ] {
+        assert!(setup::exact_rustup_toolchain(good), "{good}");
+    }
+    for bad in [
+        "stable",
+        "nightly",
+        "beta",
+        "1.98",
+        "1.98.0.0",
+        "01.98.0",
+        "nightly-2026-1-15",
+        "nightly-2026-13-01",
+        "nightly-2025-02-29",
+        "beta-2026-02-30",
+        "1.98.x",
+        "",
+    ] {
+        assert!(!setup::exact_rustup_toolchain(bad), "{bad}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn tool_sources_parse_rustup_and_nix_and_refuse_the_rest_by_name() {
+    assert_eq!(
+        parse_tool_source("cargo", "rustup:1.98.0").unwrap(),
+        ToolSource::Rustup("1.98.0".into())
+    );
+    // A store path itself contains no colon before its name; the source splits at the first.
+    assert_eq!(
+        parse_tool_source("python", "nix:/nix/store/abc-python3").unwrap(),
+        ToolSource::Nix(PathBuf::from("/nix/store/abc-python3"))
+    );
+    for ((tool, source), needle) in [
+        (("cargo", "rustup:stable"), "stable"),
+        (("cargo", "rustup:nightly"), "nightly"),
+        (("npm", "npm:24"), "npm"),
+        (("python", "host:/usr/bin/python3"), "host"),
+        (("cargo", "1.98.0"), "cargo"),
+    ] {
+        let error = parse_tool_source(tool, source).unwrap_err().to_string();
+        assert!(error.contains(tool) && error.contains(needle), "{error}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_toolchain_file_yields_its_release_records_provision_or_itself() {
+    let record = serde_json::json!({
+        "toolchain": {
+            "cargo": "1.98.0",
+            "provision": {"cargo": "rustup:1.98.0", "npm": "nix:/nix/store/abc-nodejs"}
+        }
+    });
+    let entries = toolchain_provision(&record).unwrap();
+    assert_eq!(entries["cargo"], "rustup:1.98.0");
+    assert_eq!(entries["npm"], "nix:/nix/store/abc-nodejs");
+    let bare = serde_json::json!({"python": "nix:/nix/store/def-python3"});
+    assert_eq!(
+        toolchain_provision(&bare).unwrap()["python"],
+        "nix:/nix/store/def-python3"
+    );
+    // A release record without a provision object, and a non-object document, refuse.
+    assert!(toolchain_provision(&serde_json::json!({"toolchain": {"cargo": "1"}})).is_err());
+    assert!(toolchain_provision(&serde_json::json!(["cargo"])).is_err());
+    assert!(toolchain_provision(&serde_json::json!({"cargo": 1})).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_recorded_tool_name_must_be_a_plain_name() {
+    use super::setup::{plain_tool_name, provision_toolchain};
+    // Accepted: a plain name.
+    assert!(plain_tool_name("rustc"));
+    assert!(plain_tool_name("cargo-llvm-cov"));
+    assert!(plain_tool_name("python3.12"));
+    // Refused: empty, dots alone, and anything outside [A-Za-z0-9._-].
+    for bad in ["../x", "..", ".", "", "a/b", "a b", "a:b", "/abs", "a\\b"] {
+        assert!(!plain_tool_name(bad), "{bad:?}");
+    }
+    // "../x" from a release record is refused by name before anything is created.
+    let into = tempfile::tempdir().unwrap();
+    let mut entries = std::collections::BTreeMap::new();
+    entries.insert("../x".to_owned(), "nix:/nix/store/abc-python3".to_owned());
+    let error = provision_toolchain(
+        &entries,
+        &crate::Environment::new(),
+        "https://forge.example/o/r",
+        into.path(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("../x"), "{error}");
+    assert!(
+        !into.path().join("toolchain").exists(),
+        "nothing may be created for a refused tool name"
+    );
+    // "rustc" is accepted as a name (its source still parses).
+    assert_eq!(
+        parse_tool_source("rustc", "rustup:1.98.0").unwrap(),
+        ToolSource::Rustup("1.98.0".into())
+    );
+}
+
+#[test]
+fn the_tools_a_wasm_and_browser_job_needs_are_declarable_attributes() {
+    // python3, node, a browser and its driver are plain nixpkgs attributes of the pin (python3 3.14, nodejs_24, chromium and
+    // chromedriver 151), and an exact-version attribute such as wasm-bindgen-cli_0_2_126 is one as well: all validate. Whether
+    // the pin HAS an attribute is decided when the job builds it, not here (docs/job-runtime.md, "Exact-version tools").
+    validate(
+        Some(&config(&[
+            "python3",
+            "nodejs_24",
+            "chromium",
+            "chromedriver",
+            "wasm-bindgen-cli_0_2_126",
+        ])),
+        None,
+    )
+    .unwrap();
+}

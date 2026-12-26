@@ -1,0 +1,1132 @@
+#![forbid(unsafe_code)]
+
+use clap::{Parser, Subcommand};
+use std::{path::PathBuf, process::ExitCode, sync::atomic::Ordering};
+
+#[cfg(unix)]
+mod supervision;
+
+mod quality;
+
+#[derive(Parser)]
+#[command(about = "Shared check commands and repository jobs", version)]
+struct Cli {
+    #[command(subcommand)]
+    action: Action,
+}
+
+#[derive(Subcommand)]
+enum Action {
+    /// Execute one exact archived job supplied by a scheduler adapter.
+    ExecuteJob {
+        #[arg(long)]
+        request: PathBuf,
+        /// Require the archived job to match the scheduler's source identity.
+        #[arg(long)]
+        expect_commit: Option<String>,
+        #[arg(long, hide = true)]
+        parent_watch: bool,
+    },
+    /// Run one repository job as a Forgejo workflow step does: claim a source slot, fetch the exact commit, check the adapters, run the command.
+    #[cfg(unix)]
+    JobRun {
+        #[arg(long)]
+        job: String,
+        /// `owner/name` of the repository.
+        #[arg(long)]
+        repository: String,
+        #[arg(long)]
+        sha: String,
+        #[arg(long)]
+        server_url: String,
+        /// Owner of the repository (qualifies sibling names).
+        #[arg(long)]
+        owner: String,
+        /// Run the job against an existing source export instead of fetching the commit: the land gate's entry point.
+        #[arg(long)]
+        local: bool,
+        /// Source directory for --local (an export of the exact commit).
+        #[arg(long, requires = "local")]
+        source: Option<PathBuf>,
+    },
+    /// Run one command with the repository's `[runtime]` provisioned as `job-run` provisions it for a job (no checkout, no job): the command gets the persistent state, the tools on `PATH` and the locks held until it exits; without `[runtime]` it runs unchanged.
+    #[cfg(unix)]
+    RuntimeRun {
+        /// The repository whose `.ci/ccid.toml` declares the runtime.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// The command, after `--`.
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Run one command with fixtures declared under `[fixtures.<name>]` started around it, without a check: they start in the given order, stop in reverse (also on failure and on an interrupt), and the exit status is the command's. Nothing is cached.
+    #[cfg(unix)]
+    FixtureRun {
+        /// The repository whose manifest declares the fixtures.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long, default_value = ".ci/ccid.toml")]
+        manifest: PathBuf,
+        /// The fixtures, in the order to start them.
+        #[arg(required = true, value_name = "NAME")]
+        names: Vec<String>,
+        /// The command, after `--`.
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+        /// Supervision hook, set only by the supervisor's re-execution.
+        #[arg(long, hide = true)]
+        parent_watch: bool,
+    },
+    /// Provision the repository's `[runtime]` into a directory for a later `runtime-run` on a host without the nix daemon (`CCID_RUNTIME_PROVISIONED=<dir>`): the tools with garbage-collector roots, their store paths, the fleet data, and a declared `[toolchain]` in this environment's Rust homes.
+    #[cfg(unix)]
+    RuntimeProvision {
+        /// The repository whose `.ci/ccid.toml` declares the runtime.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// The directory to provision into.
+        #[arg(long)]
+        into: PathBuf,
+        /// A release record (or a bare provision object) naming the exact tools to provide:
+        /// `rustup:<toolchain>` installs that exact toolchain, `nix:<store path>` realises it.
+        #[arg(long)]
+        toolchain: Option<PathBuf>,
+    },
+    /// Run one command of a pipeline step with the read-only fetch keys prepared (no checkout, no manifest): the command gets `GIT_SSH_COMMAND` and none of the key material.
+    #[cfg(unix)]
+    StepRun {
+        /// An Actions secret that holds a read-only ssh deploy key (read from `CCID_FETCH_KEY_<NAME>`).
+        #[arg(long = "fetch-key", required = true)]
+        fetch_keys: Vec<String>,
+        /// A public host key line (`host key-type base64-blob`) the key may connect to.
+        #[arg(long = "known-host", required = true)]
+        known_hosts: Vec<String>,
+        /// The command, after `--`.
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Generate owned scheduler adapters from the repository job manifest.
+    Render {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long, default_value = ".ci/ccid.toml")]
+        manifest: PathBuf,
+        /// Detect missing or changed generated adapters without writing.
+        #[arg(long)]
+        check: bool,
+    },
+    /// Report a job's commit status and the commit's aggregated verdict context.
+    Verdict(ccid::verdict::Options),
+    /// Plan a repository job; adapters submit the returned command.
+    Job {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long, default_value = ".ci/ccid.toml")]
+        manifest: PathBuf,
+        #[arg(long)]
+        job: String,
+        #[arg(long, value_enum)]
+        scheduler: Option<ccid::jobs::Scheduler>,
+    },
+    /// Deterministic organization and repository quality checks across forges.
+    Quality {
+        #[command(subcommand)]
+        action: quality::Action,
+    },
+    /// Tor milestone orchestration: private network, Records, Snowflake browser.
+    Tor {
+        #[command(subcommand)]
+        action: ccid::tor::Action,
+    },
+    SourceRevision,
+    /// Print the optional abilities of this ccid, one name per line, for a caller that must refuse to rely on one it lacks (cidr's provisioned spool asks for `runtime-provisioned`).
+    Capabilities,
+    /// Print the shared build profile (profiles/dev.toml) as a cargo config fragment, for the include file of a CARGO_HOME.
+    DevProfile,
+    VerifySource {
+        #[arg(long)]
+        archive: PathBuf,
+        #[arg(long)]
+        sha256: String,
+        #[arg(long)]
+        commit: String,
+        #[arg(long)]
+        destination: PathBuf,
+    },
+    Check {
+        #[arg(long, requires_all = ["sha256", "commit"])]
+        archive: Option<PathBuf>,
+        #[arg(long, requires = "archive")]
+        sha256: Option<String>,
+        #[arg(long, requires = "archive")]
+        commit: Option<String>,
+        #[arg(long, default_value = ".", conflicts_with = "archive")]
+        repo: PathBuf,
+        #[arg(long, default_value = ".ci/ccid.toml")]
+        manifest: PathBuf,
+        #[arg(long = "check", required_unless_present = "quick")]
+        checks: Vec<String>,
+        #[arg(long)]
+        plan: bool,
+        /// Run only what needs no build (formatting, advisories, first-party, content pins, portable paths) of the
+        /// selected checks, or of all declared checks in the declared order. Never a pass of a check.
+        #[arg(long, conflicts_with = "archive")]
+        quick: bool,
+        #[arg(long, hide = true, conflicts_with = "plan")]
+        parent_watch: bool,
+    },
+    /// Run selected checks through moon so unchanged inputs reuse earlier results.
+    /// Requires `moon` and this ccid revision on PATH; `CCID_REMOTE_CACHE` enables
+    /// a shared remote cache. The moon configuration is generated per run.
+    Cached {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long, default_value = ".ci/ccid.toml")]
+        manifest: PathBuf,
+        #[arg(long = "check", required = true)]
+        checks: Vec<String>,
+        #[arg(long)]
+        plan: bool,
+        /// Ignore cached results and run every selected check (periodic uncached runs).
+        #[arg(long, conflicts_with = "plan")]
+        force: bool,
+        /// With `--plan`: run nothing and exit 0 only when EVERY selected check has a verdict hit for the checked-out tree
+        /// (an uncached check, a miss or an unavailable key is a failure). The land gate's "is this tree already verified" lookup.
+        #[arg(long, requires = "plan")]
+        require_hit: bool,
+    },
+    CargoResolve {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long = "check")]
+        checks: Vec<String>,
+        /// Generate a lock from the committed manifests when no coherent baseline exists.
+        #[arg(long)]
+        generate_lockfile: bool,
+        #[arg(long)]
+        plan: bool,
+        #[arg(long, hide = true, conflicts_with = "plan")]
+        parent_watch: bool,
+    },
+    /// Execute a push-opted-in job through shared newest-head coalescing.
+    /// All push pipelines for one consumer share one admitted build per
+    /// burst; triggers attach with proof instead of rebuilding.
+    PushRun {
+        #[arg(long)]
+        consumer_url: String,
+        #[arg(long)]
+        consumer_branch: String,
+        #[arg(long)]
+        job: String,
+        /// self for consumer pushes, dep for dependency pushes.
+        #[arg(long, default_value = "self")]
+        trigger_kind: String,
+        /// Event commit (provenance; coverage proven against the receipt).
+        #[arg(long)]
+        trigger_sha: String,
+        /// Dependency package name; required for dep triggers.
+        #[arg(long, default_value = "")]
+        trigger_name: String,
+        /// Event branch (provenance only).
+        #[arg(long, default_value = "")]
+        trigger_branch: String,
+        /// Canonical event repository URL (provenance; required for dep,
+        /// defaults to the consumer for self).
+        #[arg(long, default_value = "")]
+        trigger_repo: String,
+        /// Supervision hook, set only by the supervisor's re-execution.
+        #[arg(long, hide = true)]
+        parent_watch: bool,
+    },
+    /// The release flow of a repository with a `[release]` table (render_schema = 3): the release job,
+    /// the platform legs, promotion, and the commands a leg's scripts use against the draft.
+    Release {
+        #[command(subcommand)]
+        command: ccid::release::Command,
+    },
+    /// The CI surface: the class of every CI file and the plan of the move to render_schema = 3.
+    Surface {
+        #[command(subcommand)]
+        command: ccid::render::surface::Command,
+    },
+    /// Fleet data from the release channel: first-party owner prefixes and their legacy aliases.
+    Fleet {
+        #[command(subcommand)]
+        action: ccid::fleet::Action,
+    },
+    /// Contributed projects (operating model R11): which working copies are one, and our own checks on them.
+    Contributed {
+        #[command(subcommand)]
+        action: ccid::contributed::Action,
+    },
+    /// Shared Rust toolchain lock and the wasm-bindgen test runner (Unix only).
+    #[cfg(unix)]
+    Toolchain {
+        #[command(subcommand)]
+        action: ccid::toolchain::Action,
+    },
+    /// Coverage gates over LLVM reports with manifest-declared exclusions.
+    Coverage {
+        #[command(subcommand)]
+        action: ccid::coverage::Action,
+    },
+    /// Check locked content pins (fixture digests, native artifact versions).
+    ContentPins(ccid::content_pins::Options),
+    /// The content-addressed retained store: captures kept write-once under their digest, independent of any repository.
+    Retained(ccid::retained::Options),
+    /// Tracked file names that work on every system (characters, case, Windows device names, lengths, symlinks).
+    PortablePaths(ccid::portable_paths::Options),
+    /// Require main declarations and one resolved revision per first-party crate.
+    FirstParty(ccid::first_party::Options),
+    /// Float the first-party branch-tracking git dependencies outside the repository: resolve
+    /// them in a copy (`cargo update -p <spec>` of exactly those packages, selected by the fleet
+    /// data CCID_FLEET_FILE names) and write the resolved locks under DIR at their relative paths.
+    /// Cargo runs only for branches whose head the committed lock does not pin. Prints one JSON
+    /// line {"packages","heads_asked","heads_moved","digest","commits","third_party"}; never writes the
+    /// repository and refuses a DIR inside it.
+    Float {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Directory for the resolved locks; must be outside the repository.
+        #[arg(long)]
+        into: PathBuf,
+    },
+    /// Resolve the npm lock outside the declared source and retain it as an artifact (manual job, never a verdict).
+    ResolveLock {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long, default_value = ".ci/ccid.toml")]
+        manifest: PathBuf,
+        /// Resolve the npm lock (npm install --package-lock-only); without it Rust resolution is refused as retired.
+        #[arg(long)]
+        npm: bool,
+    },
+    /// Check reviewed advisory exceptions and transport version floors
+    /// offline against deny.toml and dependency-metadata.json.
+    Advisories {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long, default_value = ".ci/ccid.toml")]
+        manifest: PathBuf,
+    },
+    /// Move the committed Cargo.lock files in place (the one lock mover, started by events):
+    /// first-party branch pins always, the named registry packages, or with --third-party every
+    /// package. Prints one JSON line of what moved; never runs inside a ccid check.
+    LockRefresh {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// A registry package a release event names (repeatable).
+        #[arg(long = "package")]
+        packages: Vec<String>,
+        /// One plain `cargo update` per lock (release preflight, manual dispatch).
+        #[arg(long)]
+        third_party: bool,
+    },
+    /// Measure a check's inputs instead of guessing them: run it uncached under strace, keep what
+    /// its own processes touched (read, listed, probed and not found), generalise to top-level
+    /// entries, run it again in a copy that holds only those, and print the cache_inputs line.
+    /// Exit 1 when the check fails or the copy does not reproduce its pass.
+    #[cfg(unix)]
+    MeasureInputs {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        check: String,
+        /// Path components an input keeps (1: top-level entries).
+        #[arg(long, default_value_t = 1)]
+        depth: usize,
+        /// The strace program.
+        #[arg(long, default_value = "strace")]
+        strace: PathBuf,
+        /// Skip the run in the stripped copy (the result is then unverified).
+        #[arg(long)]
+        no_verify: bool,
+    },
+    /// Parse flake evaluation strace logs, compute lock deltas, perturb lock metadata, and select touched checks.
+    FlakeReads {
+        #[command(subcommand)]
+        action: ccid::read_set::flake_reads::Action,
+    },
+    /// Parse script-test strace logs and enforce declared-input guards.
+    ScriptReads {
+        #[command(subcommand)]
+        action: ccid::read_set::script_reads::Action,
+    },
+}
+
+/// Run a command of ccid under the supervisor, so that a killed ccid still ends what the command
+/// started. `None` in the supervised process, which does the work itself; else the exit of the
+/// supervisor. The caller's handler of [`ccid::INTERRUPTED`] is installed before.
+#[cfg(unix)]
+fn supervised(parent_watch: bool, what: &str) -> Option<ExitCode> {
+    if parent_watch {
+        return supervision::watch_parent().err().map(|error| {
+            eprintln!("ccid: cannot watch enclosing process: {error}");
+            ExitCode::from(2)
+        });
+    }
+    // The signals reach this process, not the supervised one: the status is told here.
+    let outcome =
+        ccid::Received::register().and_then(|received| Ok((supervision::execute()?, received)));
+    Some(match outcome {
+        Ok((status, received)) => ExitCode::from(
+            received
+                .exit_code()
+                .unwrap_or_else(|| status.code().unwrap_or(2) as u8),
+        ),
+        Err(error) => {
+            eprintln!("ccid: cannot supervise {what}: {error}");
+            ExitCode::from(2)
+        }
+    })
+}
+
+fn main() -> ExitCode {
+    if let Some(result) = ccid::typescript_cache::dispatch() {
+        return result.unwrap_or_else(|error| {
+            eprintln!("ccid: TypeScript execution failed: {error}");
+            ExitCode::from(2)
+        });
+    }
+    // Started under the name the `ccmp` library links it (`kind = "ccmp"`, Apple rows): be the zig shim, not ccid.
+    let mut arguments = std::env::args_os();
+    if ccid::ccmp_shim::invoked_as_shim(&arguments.next().unwrap_or_default()) {
+        let error = ccid::ccmp_shim::exec(&arguments.collect::<Vec<_>>());
+        eprintln!("ccid: {error}");
+        return ExitCode::from(2);
+    }
+    if let Some(result) = ccid::compile_cache::dispatch() {
+        return result.unwrap_or_else(|error| {
+            eprintln!("ccid: compiler execution failed: {error}");
+            ExitCode::from(2)
+        });
+    }
+    // Hidden compiler-wrapper diagnostic mode for one frozen library
+    // build: Cargo invokes this binary as RUSTC_WORKSPACE_WRAPPER with
+    // the real compiler first (workspace members only; artifacts cache
+    // separately by filename hash). Env-gated (cargo cannot inject
+    // subcommand names); all other invocations parse the CLI below as usual.
+    if std::env::var_os(ccid::rustc_diag::MODE_ENV).is_some() {
+        return match ccid::rustc_diag::run_wrapped() {
+            Ok(code) => code,
+            Err(error) => {
+                eprintln!("ccid: compiler diagnostic failed: {error}");
+                ExitCode::from(2)
+            }
+        };
+    }
+    let cli = Cli::parse_from(std::env::args_os());
+    let outcome = match cli.action {
+        Action::ExecuteJob {
+            request,
+            expect_commit,
+            parent_watch,
+        } => {
+            if let Err(error) =
+                ctrlc::set_handler(|| ccid::INTERRUPTED.store(true, Ordering::SeqCst))
+            {
+                eprintln!("ccid: cannot install cancellation handler: {error}");
+                return ExitCode::from(2);
+            }
+            #[cfg(unix)]
+            if parent_watch {
+                if let Err(error) = supervision::watch_parent() {
+                    eprintln!("ccid: cannot watch enclosing process: {error}");
+                    return ExitCode::from(2);
+                }
+            } else {
+                return match supervision::execute() {
+                    Ok(status) => {
+                        // The job's own result becomes the commit's terminal
+                        // status; a missing report must be visible, so a green
+                        // job whose report failed ends red.
+                        let reported = ccid::verdict::report_terminal(&request, status.success());
+                        if let Err(error) = &reported {
+                            eprintln!("ccid: cannot report the job's result: {error}");
+                        }
+                        if status.success() && reported.is_err() {
+                            ExitCode::from(2)
+                        } else {
+                            ExitCode::from(status.code().unwrap_or(2) as u8)
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("ccid: cannot supervise job: {error}");
+                        ExitCode::from(2)
+                    }
+                };
+            }
+            std::fs::read(request)
+                .map_err(Into::into)
+                .and_then(|bytes| {
+                    serde_json::from_slice::<ccid::jobs::Request>(&bytes).map_err(Into::into)
+                })
+                .and_then(|request| {
+                    if expect_commit
+                        .as_ref()
+                        .is_some_and(|expected| expected != &request.commit)
+                    {
+                        return Err("Job source does not match the scheduler commit".into());
+                    }
+                    ccid::jobs::execute(&request)
+                })
+        }
+        Action::Render {
+            repo,
+            manifest,
+            check,
+        } => (if check {
+            ccid::render_previous::check(&repo, &manifest, &std::env::vars_os().collect())
+        } else {
+            ccid::render::render(&repo, &manifest, check)
+        })
+        .and_then(|report| {
+            println!("{}", serde_json::to_string(&report)?);
+            Ok(())
+        }),
+        Action::Verdict(options) => ccid::verdict::run(&options),
+        Action::Job {
+            repo,
+            manifest,
+            job,
+            scheduler,
+        } => ccid::jobs::plan(&repo, &manifest, &job, scheduler).and_then(|plan| {
+            println!("{}", serde_json::to_string(&plan)?);
+            Ok(())
+        }),
+        Action::Quality { action } => {
+            if let Err(error) =
+                ctrlc::set_handler(|| ccid::INTERRUPTED.store(true, Ordering::SeqCst))
+            {
+                eprintln!("ccid: cannot install cancellation handler: {error}");
+                return ExitCode::from(2);
+            }
+            return match quality::run(action) {
+                Ok(code) => ExitCode::from(code),
+                Err(error) => {
+                    eprintln!("ccid quality: {error}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+        Action::Tor { action } => {
+            if let Err(error) =
+                ctrlc::set_handler(|| ccid::INTERRUPTED.store(true, Ordering::SeqCst))
+            {
+                eprintln!("ccid: cannot install cancellation handler: {error}");
+                return ExitCode::from(2);
+            }
+            #[cfg(unix)]
+            {
+                let parent_watch = action.parent_watch();
+                if parent_watch {
+                    if let Err(error) = supervision::watch_parent() {
+                        eprintln!("ccid: cannot watch enclosing process: {error}");
+                        return ExitCode::from(2);
+                    }
+                } else {
+                    return match supervision::execute() {
+                        Ok(status) => ExitCode::from(status.code().unwrap_or(2) as u8),
+                        Err(error) => {
+                            eprintln!("ccid: cannot supervise Tor job: {error}");
+                            ExitCode::from(2)
+                        }
+                    };
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = action.parent_watch();
+                eprintln!("ccid tor: Tor milestone orchestration requires Unix");
+                return ExitCode::from(2);
+            }
+            ccid::tor::run(&action)
+        }
+        #[cfg(unix)]
+        Action::JobRun {
+            job,
+            repository,
+            sha,
+            server_url,
+            owner,
+            local,
+            source,
+        } => {
+            let local = if local {
+                match source {
+                    Some(source) => Some(source),
+                    None => {
+                        eprintln!("ccid: --local requires --source");
+                        return ExitCode::from(2);
+                    }
+                }
+            } else {
+                None
+            };
+            match ccid::job_run::run(
+                &ccid::job_run::Options {
+                    job,
+                    repository,
+                    sha,
+                    server_url,
+                    owner,
+                    local,
+                },
+                &ccid::job_run::Pace::default(),
+            ) {
+                // An exec'd job never returns; a returned code is the job's own refusal.
+                Ok(code) => return code,
+                Err(error) => Err(error),
+            }
+        }
+        #[cfg(unix)]
+        Action::RuntimeRun { repo, command } => match ccid::job_run::runtime_run(&repo, &command) {
+            Ok(code) => return code,
+            Err(error) => Err(error),
+        },
+        #[cfg(unix)]
+        Action::FixtureRun {
+            repo,
+            manifest,
+            names,
+            command,
+            parent_watch,
+        } => {
+            if let Err(error) =
+                ctrlc::set_handler(|| ccid::INTERRUPTED.store(true, Ordering::SeqCst))
+            {
+                eprintln!("ccid: cannot install cancellation handler: {error}");
+                return ExitCode::from(2);
+            }
+            // Supervised, as checks are: a killed ccid still stops the command and the fixtures.
+            if let Some(code) = supervised(parent_watch, "fixture-run") {
+                return code;
+            }
+            match ccid::fixture_run::run(&repo, &manifest, &names, &command) {
+                Ok(code) => return code,
+                Err(error) => Err(error),
+            }
+        }
+        #[cfg(unix)]
+        Action::RuntimeProvision {
+            repo,
+            into,
+            toolchain,
+        } => match ccid::job_run::runtime_provision(&repo, &into, toolchain.as_deref()) {
+            Ok(code) => return code,
+            Err(error) => Err(error),
+        },
+        #[cfg(unix)]
+        Action::StepRun {
+            fetch_keys,
+            known_hosts,
+            command,
+        } => match ccid::job_run::step_run(&fetch_keys, &known_hosts, &command) {
+            // An exec'd command never returns.
+            Ok(code) => return code,
+            Err(error) => Err(error),
+        },
+        Action::SourceRevision => {
+            println!("{}", ccid::SOURCE_REVISION);
+            Ok(())
+        }
+        Action::Capabilities => {
+            for name in capabilities() {
+                println!("{name}");
+            }
+            Ok(())
+        }
+        Action::DevProfile => {
+            print!("{}", ccid::DEV_PROFILE);
+            Ok(())
+        }
+        Action::VerifySource {
+            archive,
+            sha256,
+            commit,
+            destination,
+        } => ccid::verify_source(&archive, &sha256, &commit, &destination),
+        Action::Check {
+            archive,
+            sha256,
+            commit,
+            repo,
+            manifest,
+            checks,
+            plan,
+            quick,
+            parent_watch,
+        } => {
+            // R11: a contributed project's checks run from an overlay manifest (`ccid contributed check`): the result
+            // cache and the rendered check-shell of this route write beside its sources.
+            if archive.is_none() {
+                if let Err(error) = ccid::contributed::refuse_working_copy("check", &repo) {
+                    eprintln!("ccid: {error}; run our own checks with `ccid contributed check`");
+                    return ExitCode::from(2);
+                }
+            }
+            // A repository with a rendered check-shell builds inside it: one C
+            // toolchain and one set of native libraries for CI and for a lane
+            // that sources the same file. Plans stay outside (they run nothing).
+            if !plan && archive.is_none() {
+                if let Err(error) = ccid::check_shell::enter(&repo) {
+                    eprintln!("ccid: {error}");
+                    return ExitCode::from(2);
+                }
+            }
+            if let Err(error) =
+                ctrlc::set_handler(|| ccid::INTERRUPTED.store(true, Ordering::SeqCst))
+            {
+                eprintln!("ccid: cannot install cancellation handler: {error}");
+                return ExitCode::from(2);
+            }
+            #[cfg(unix)]
+            if !plan {
+                if parent_watch {
+                    if let Err(error) = supervision::watch_parent() {
+                        eprintln!("ccid: cannot watch enclosing process: {error}");
+                        return ExitCode::from(2);
+                    }
+                } else {
+                    return match supervision::execute() {
+                        Ok(status) => ExitCode::from(status.code().unwrap_or(2) as u8),
+                        Err(error) => {
+                            eprintln!("ccid: cannot supervise checks: {error}");
+                            ExitCode::from(2)
+                        }
+                    };
+                }
+            }
+            #[cfg(not(unix))]
+            if parent_watch {
+                eprintln!("ccid: parent liveness supervision requires Unix");
+                return ExitCode::from(2);
+            }
+            if quick {
+                match ccid::run_quick_checks(&repo, &manifest, &checks, plan) {
+                    Ok(code) => return ExitCode::from(code),
+                    Err(error) => Err(error),
+                }
+            } else if let Some(archive) = archive {
+                ccid::run_archive_checks(
+                    &archive,
+                    sha256.as_deref().unwrap_or(""),
+                    commit.as_deref().unwrap_or(""),
+                    &manifest,
+                    &checks,
+                    plan,
+                )
+            } else {
+                ccid::run_checks(&repo, &manifest, &checks, plan)
+            }
+        }
+        Action::Cached {
+            repo,
+            manifest,
+            checks,
+            plan,
+            force,
+            require_hit,
+        } => {
+            // R11: see `check` above; `cached` writes `.ccid` and `.moon` beside the sources.
+            if let Err(error) = ccid::contributed::refuse_working_copy("cached", &repo) {
+                eprintln!("ccid: {error}; run our own checks with `ccid contributed check`");
+                return ExitCode::from(2);
+            }
+            // The moon tasks this starts are ordinary `ccid check` runs; enter
+            // the one rendered shell here so every task inherits it.
+            if !plan {
+                if let Err(error) = ccid::check_shell::enter(&repo) {
+                    eprintln!("ccid: {error}");
+                    return ExitCode::from(2);
+                }
+            }
+            if let Err(error) = ctrlc::set_handler(|| {
+                ccid::INTERRUPTED.store(true, Ordering::SeqCst);
+                cmnp::INTERRUPTED.store(true, Ordering::SeqCst);
+            }) {
+                eprintln!("ccid: cannot install cancellation handler: {error}");
+                return ExitCode::from(2);
+            }
+            // Each check moon starts is an ordinary, separately supervised `ccid check`.
+            ccid::run_cached(&repo, &manifest, &checks, plan, force, require_hit)
+        }
+        Action::CargoResolve {
+            repo,
+            output_dir,
+            checks,
+            generate_lockfile,
+            plan,
+            parent_watch,
+        } => {
+            if let Err(error) =
+                ctrlc::set_handler(|| ccid::INTERRUPTED.store(true, Ordering::SeqCst))
+            {
+                eprintln!("ccid: cannot install cancellation handler: {error}");
+                return ExitCode::from(2);
+            }
+            #[cfg(unix)]
+            if !plan {
+                if parent_watch {
+                    if let Err(error) = supervision::watch_parent() {
+                        eprintln!("ccid: cannot watch enclosing process: {error}");
+                        return ExitCode::from(2);
+                    }
+                } else {
+                    return match supervision::execute() {
+                        Ok(status) => ExitCode::from(status.code().unwrap_or(2) as u8),
+                        Err(error) => {
+                            eprintln!("ccid: cannot supervise Cargo resolution: {error}");
+                            ExitCode::from(2)
+                        }
+                    };
+                }
+            }
+            ccid::resolve_cargo(&repo, &output_dir, &checks, generate_lockfile, plan)
+        }
+        Action::PushRun {
+            consumer_url,
+            consumer_branch,
+            job,
+            trigger_kind,
+            trigger_sha,
+            trigger_name,
+            trigger_branch,
+            trigger_repo,
+            parent_watch,
+        } => {
+            if let Err(error) =
+                ctrlc::set_handler(|| ccid::INTERRUPTED.store(true, Ordering::SeqCst))
+            {
+                eprintln!("ccid: cannot install cancellation handler: {error}");
+                return ExitCode::from(2);
+            }
+            // Long-running coalesced command: own cancellation and
+            // parent-death cleanup exactly like execute-job, so a dead Crow
+            // shell cannot orphan gate commands holding the shared locks.
+            #[cfg(unix)]
+            if parent_watch {
+                if let Err(error) = supervision::watch_parent() {
+                    eprintln!("ccid: cannot watch enclosing process: {error}");
+                    return ExitCode::from(2);
+                }
+            } else {
+                return match supervision::execute() {
+                    Ok(status) => ExitCode::from(status.code().unwrap_or(2) as u8),
+                    Err(error) => {
+                        eprintln!("ccid: cannot supervise push: {error}");
+                        return ExitCode::from(2);
+                    }
+                };
+            }
+            #[cfg(not(unix))]
+            if parent_watch {
+                eprintln!("ccid: parent liveness supervision requires Unix");
+                return ExitCode::from(2);
+            }
+            let environment: ccid::Environment = std::env::vars_os().collect();
+            let timeout = match ccid::budget(&environment) {
+                Ok(budget) => budget.timeout,
+                Err(error) => {
+                    eprintln!("ccid: {error}");
+                    return ExitCode::from(2);
+                }
+            };
+            let cache_root = std::env::var_os("CI_CACHE_ROOT")
+                .or_else(|| std::env::var_os("CARGO_HOME"))
+                .map(PathBuf::from);
+            let Some(cache_root) = cache_root else {
+                eprintln!("ccid: push coalescing requires CI_CACHE_ROOT or CARGO_HOME");
+                return ExitCode::from(2);
+            };
+            match ccid::push::push_run(
+                consumer_url,
+                consumer_branch,
+                job,
+                trigger_kind,
+                trigger_sha,
+                trigger_name,
+                trigger_branch,
+                trigger_repo,
+                cache_root,
+                timeout,
+            ) {
+                Ok(outcome) => {
+                    eprintln!("ccid: push {outcome:?}");
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            }
+        }
+        Action::Release { command } => {
+            return match ccid::release::run(&command) {
+                Ok(code) => code,
+                Err(error) => {
+                    eprintln!("ccid release: {error}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+        Action::Surface { command } => {
+            return match ccid::render::surface::run(&command) {
+                Ok(code) => ExitCode::from(code),
+                Err(error) => {
+                    eprintln!("ccid surface: {error}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+        Action::Fleet { action } => {
+            return match ccid::fleet::run(&action) {
+                Ok(code) => ExitCode::from(code),
+                Err(error) => {
+                    eprintln!("ccid fleet: {error}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+        Action::Contributed { action } => {
+            // The overlay check runs the project's commands: the same cancellation and parent supervision as `check`,
+            // so an interrupt or a dead parent leaves no child holding the target lock.
+            #[cfg(unix)]
+            if let ccid::contributed::Action::Check {
+                plan: false,
+                parent_watch,
+                ..
+            } = &action
+            {
+                if let Err(error) =
+                    ctrlc::set_handler(|| ccid::INTERRUPTED.store(true, Ordering::SeqCst))
+                {
+                    eprintln!("ccid: cannot install cancellation handler: {error}");
+                    return ExitCode::from(2);
+                }
+                if *parent_watch {
+                    if let Err(error) = supervision::watch_parent() {
+                        eprintln!("ccid: cannot watch enclosing process: {error}");
+                        return ExitCode::from(2);
+                    }
+                } else {
+                    return match supervision::execute() {
+                        Ok(status) => ExitCode::from(status.code().unwrap_or(2) as u8),
+                        Err(error) => {
+                            eprintln!("ccid: cannot supervise checks: {error}");
+                            ExitCode::from(2)
+                        }
+                    };
+                }
+            }
+            return match ccid::contributed::run(&action) {
+                Ok(code) => ExitCode::from(code),
+                Err(error) => {
+                    eprintln!("ccid contributed: {error}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+        #[cfg(unix)]
+        Action::Toolchain { action } => {
+            // The tests run in a process group of their own, which ccid ends on a signal.
+            if let ccid::toolchain::Action::WasmTest { parent_watch, .. } = &action {
+                if let Err(error) =
+                    ctrlc::set_handler(|| ccid::INTERRUPTED.store(true, Ordering::SeqCst))
+                {
+                    eprintln!("ccid: cannot install cancellation handler: {error}");
+                    return ExitCode::from(2);
+                }
+                if let Some(code) = supervised(*parent_watch, "wasm-test") {
+                    return code;
+                }
+            }
+            return match ccid::toolchain::run(action) {
+                Ok(code) => ExitCode::from(code),
+                Err(error) => {
+                    eprintln!("ccid toolchain: {error}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+        Action::Coverage { action } => {
+            // `coverage run` outlives its cargo children on a signal, so it still
+            // removes its private target directory.
+            if matches!(action, ccid::coverage::Action::Run { .. }) {
+                if let Err(error) =
+                    ctrlc::set_handler(|| ccid::INTERRUPTED.store(true, Ordering::SeqCst))
+                {
+                    eprintln!("ccid: cannot install cancellation handler: {error}");
+                    return ExitCode::from(2);
+                }
+            }
+            return match ccid::coverage::run(action) {
+                Ok(code) => ExitCode::from(code),
+                Err(error) => {
+                    eprintln!("ccid coverage: {error}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+        Action::ContentPins(options) => {
+            return match ccid::content_pins::run(&options) {
+                Ok(code) => ExitCode::from(code),
+                Err(error) => {
+                    eprintln!("ccid content-pins: {error}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+        Action::Retained(options) => {
+            return match ccid::retained::run(&options) {
+                Ok(code) => ExitCode::from(code),
+                Err(error) => {
+                    eprintln!("ccid retained: {error}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+        Action::PortablePaths(options) => {
+            return match ccid::portable_paths::run(&options) {
+                Ok(code) => ExitCode::from(code),
+                Err(error) => {
+                    eprintln!("ccid portable-paths: {error}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+        Action::FirstParty(options) => {
+            return match ccid::first_party::run(&options) {
+                Ok(code) => ExitCode::from(code),
+                Err(error) => {
+                    eprintln!("ccid first-party: {error}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+        Action::Float { repo, into } => {
+            if let Err(error) =
+                ctrlc::set_handler(|| ccid::INTERRUPTED.store(true, Ordering::SeqCst))
+            {
+                eprintln!("ccid: cannot install cancellation handler: {error}");
+                return ExitCode::from(2);
+            }
+            return match ccid::float::run(&repo, &into) {
+                Ok(code) => ExitCode::from(code),
+                Err(error) => {
+                    eprintln!("ccid float: {error}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+        Action::ResolveLock {
+            repo,
+            manifest,
+            npm,
+        } => {
+            if let Err(error) =
+                ctrlc::set_handler(|| ccid::INTERRUPTED.store(true, Ordering::SeqCst))
+            {
+                eprintln!("ccid: cannot install cancellation handler: {error}");
+                return ExitCode::from(2);
+            }
+            return match ccid::resolve_lock::run(&repo, &manifest, npm) {
+                Ok(code) => ExitCode::from(code),
+                Err(error) => {
+                    eprintln!("ccid resolve-lock: {error}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+        Action::Advisories { repo, manifest } => {
+            return match ccid::advisories::run(&repo, &manifest) {
+                Ok(code) => ExitCode::from(code),
+                Err(error) => {
+                    eprintln!("ccid advisories: {error}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+        Action::LockRefresh {
+            repo,
+            packages,
+            third_party,
+        } => {
+            return match ccid::lock_refresh::run(&repo, &packages, third_party) {
+                Ok(code) => ExitCode::from(code),
+                Err(error) => {
+                    eprintln!("ccid lock-refresh: {error}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+        #[cfg(unix)]
+        Action::MeasureInputs {
+            repo,
+            check,
+            depth,
+            strace,
+            no_verify,
+        } => {
+            return match ccid::read_set::run(&ccid::read_set::Options {
+                repo,
+                check,
+                depth,
+                strace,
+                verify: !no_verify,
+            }) {
+                Ok(code) => ExitCode::from(code),
+                Err(error) => {
+                    eprintln!("ccid measure-inputs: {error}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+        Action::FlakeReads { action } => {
+            return match ccid::read_set::flake_reads::run(&action) {
+                Ok(code) => ExitCode::from(code),
+                Err(error) => {
+                    eprintln!("ccid flake-reads: {error}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+        Action::ScriptReads { action } => {
+            return match ccid::read_set::script_reads::run(&action) {
+                Ok(code) => ExitCode::from(code),
+                Err(error) => {
+                    eprintln!("ccid script-reads: {error}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+    };
+    match outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("ccid: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn capabilities() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = ccid::runtime::CAPABILITIES.to_vec();
+    names.push(ccid::render::STAMP_CAPABILITY);
+    #[cfg(unix)]
+    names.push(ccid::job_run::LOCAL_SIBLING_CREDENTIAL_CAPABILITY);
+    names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::capabilities;
+
+    #[test]
+    fn capabilities_match_platform_job_run_support() {
+        let names = capabilities();
+        assert!(names.contains(&ccid::render::STAMP_CAPABILITY));
+        #[cfg(unix)]
+        assert!(names.contains(&ccid::job_run::LOCAL_SIBLING_CREDENTIAL_CAPABILITY));
+        #[cfg(not(unix))]
+        assert!(!names.contains(&"local-sibling-credential-helper"));
+    }
+}

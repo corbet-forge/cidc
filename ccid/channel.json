@@ -1,0 +1,127 @@
+{
+  "_doc": "The central ccid release channel. Workflows rendered with render_schema = 2 read this file (the runner names its URL in CCID_CHANNEL_URL) and run the release it selects. `classes` overrides `default` per runs-on label (canary: change one class first). A bump is a commit to this file; a rollback is a revert. The release must be published in the corbet-forge generic package registry. `fleet` is fleet data (first-party owner prefixes and their legacy aliases) that checks with `fleet = true` read; an org move is an edit of this object. `release_platforms` is the release-platforms catalog (tiers vip/major/minor) that `[release.<product>] supported` follows: GENERATED from infra catalog/release-platforms.channel.json, never edited by hand. `tools` (absent until the first release of a tool is published and its digest verified) holds the other tools the pipeline workflows fetch: `tools.cidr` and `tools.cidd`, each with the shape of `default` and `classes`. `trusted` (absent while empty) lists the earlier releases whose cached verdicts the `default` release still accepts, and `trusted_for` the `default` revision it was derived for (a list for another default admits nothing): both DERIVED from verdict_sources.toml by the channel test (CCID_BLESS_CHANNEL_TRUST=1 writes them), never edited by hand.",
+  "default": {
+    "revision": "f33c6be523257d7a02b8a73755c082b4cdc07606",
+    "sha256": "9a5697624ed1fbd2a6607bf90b9402afd44599304c2bfd14862948429443c3ba"
+  },
+  "classes": {
+    "linux": {
+      "revision": "f33c6be523257d7a02b8a73755c082b4cdc07606",
+      "sha256": "9a5697624ed1fbd2a6607bf90b9402afd44599304c2bfd14862948429443c3ba"
+    },
+    "macos": {
+      "revision": "bb8a27785d51f10dbe354256111044c094e19665",
+      "sha256": "fcdbcc9fa2512f46f659d792c4eaf894fd118c99ed491cd43b1c2e3cf9c3c7df"
+    }
+  },
+  "previous": [
+    {
+      "default": {
+        "revision": "0bffd4c791ccaa20235b06fd36e8d8289ff9edda",
+        "sha256": "031a0823709cccb20df79a4cc1c70f5ec902f358b4ff0553a13d49245d1639a5"
+      },
+      "classes": {
+        "linux": {
+          "revision": "0bffd4c791ccaa20235b06fd36e8d8289ff9edda",
+          "sha256": "031a0823709cccb20df79a4cc1c70f5ec902f358b4ff0553a13d49245d1639a5"
+        }
+      }
+    },
+    {
+      "default": {
+        "revision": "f9911bb85275f0c3611f8c7a74c2b9901519fec7",
+        "sha256": "aad45f2eee17d061dbc02ae300dbabf69f6c8a218847ba74b9d26c13e3bee9ab"
+      },
+      "classes": {
+        "linux": {
+          "revision": "f9911bb85275f0c3611f8c7a74c2b9901519fec7",
+          "sha256": "aad45f2eee17d061dbc02ae300dbabf69f6c8a218847ba74b9d26c13e3bee9ab"
+        }
+      }
+    },
+    {
+      "default": {
+        "revision": "dd61c61735d0604289c845018890f0e63b0db7f6",
+        "sha256": "6dc961396ac451604dcf27b01c5135ac7a02a710c732d2273977654ef49287da"
+      },
+      "classes": {
+        "linux": {
+          "revision": "dd61c61735d0604289c845018890f0e63b0db7f6",
+          "sha256": "6dc961396ac451604dcf27b01c5135ac7a02a710c732d2273977654ef49287da"
+        }
+      }
+    },
+    {
+      "default": {
+        "revision": "a2d4704ab29e60da625d0ba0b2e4640d28792b86",
+        "sha256": "04f98a95ccf0a082c84b65478cb868d6ddaa44792173c959404da1433348e70e"
+      },
+      "classes": {
+        "linux": {
+          "revision": "a2d4704ab29e60da625d0ba0b2e4640d28792b86",
+          "sha256": "04f98a95ccf0a082c84b65478cb868d6ddaa44792173c959404da1433348e70e"
+        }
+      }
+    }
+  ],
+  "fleet": {
+    "schema": 1,
+    "forge_hosts": [
+      "git.corbet.ch",
+      "forge.corbet.ch"
+    ],
+    "first_party": [
+      "https://git.corbet.ch/cmtymeet/",
+      "https://git.corbet.ch/cmtymt/",
+      "https://git.corbet.ch/corbet-fsl/",
+      "https://git.corbet.ch/corbet-infra/",
+      "https://git.corbet.ch/corbet-libre/"
+    ],
+    "aliases": {
+      "https://github.com/corbet-foss/": "https://git.corbet.ch/corbet-libre/"
+    }
+  },
+  "release_platforms": {
+    "schema": 1,
+    "tier": {
+      "major": {
+        "platforms": [
+          "linux-x64",
+          "windows-x64",
+          "macos-x64",
+          "macos-arm64"
+        ],
+        "releases": [
+          "minor",
+          "major"
+        ]
+      },
+      "minor": {
+        "platforms": [],
+        "releases": [
+          "major"
+        ]
+      },
+      "vip": {
+        "platforms": [
+          "linux-x64",
+          "macos-x64",
+          "macos-arm64"
+        ],
+        "releases": [
+          "patch",
+          "minor",
+          "major"
+        ]
+      }
+    }
+  },
+  "tools": {
+    "cidr": {
+      "default": {
+        "revision": "b84ceb2081d4fceb65602da4baf5d27bb46600a6",
+        "sha256": "81e9404307f2e439f663a535bfdd6c062eca6b22f51ebc0650130117688371f4"
+      }
+    }
+  }
+}
