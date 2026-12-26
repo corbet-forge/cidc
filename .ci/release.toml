@@ -44,8 +44,9 @@ linux-x86_64 = "cigate-v{version}-x86_64-unknown-linux-musl"
 name = "ccid"
 kind = "binary"
 version = "ccid/Cargo.toml"
-platforms = ["linux-x86_64"]
+platforms = ["linux-x86_64", "linux-aarch64"]
 build = ["ccid", "check", "--repo", ".", "--check", "ccid-release-build"]
 
 [program.artifacts]
 linux-x86_64 = "ccid-v{version}-x86_64-unknown-linux-gnu"
+linux-aarch64 = "ccid-v{version}-aarch64-unknown-linux-musl"

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# The file of a ccid release, made by the release run (`cidr release build`; the tests ran on the commit): the
+# The files of a ccid release, made by the release run (`cidr release build`; the tests ran on the commit): the
 # ccid binary as a dynamically linked x86_64 Linux executable (glibc, like the channel binary), named
-# ccid-v<version>-x86_64-unknown-linux-gnu. Built in the runner's check shell (Wild linker, rustc stable) with
+# ccid-v<version>-x86_64-unknown-linux-gnu, and after it the same binary for aarch64 Linux as a static executable
+# (musl, linked by the toolchain's own rust-lld; cross-built, never run here), named
+# ccid-v<version>-aarch64-unknown-linux-musl. Built in the runner's check shell (Wild linker, rustc stable) with
 # `cargo build --release --locked --bin ccid` at the root of ccid/.
 # The full commit is embedded as CCID_SOURCE_REVISION and checked before anything is published: the binary
 # must print it via `ccid source-revision` (a build without it prints "unversioned" and is refused).
@@ -49,19 +51,37 @@ export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_X86_64_UN
 rustc -vV >&2
 cargo build --release --locked --bin ccid
 install -m 0755 "$CARGO_TARGET_DIR/release/ccid" "$out"
-# A build path left in the file is refused, never published. Not looked for is a prefix that names no machine: an empty
+# The aarch64 binary comes second, so that nothing it needs can reach the bytes of the one above.
+arm=aarch64-unknown-linux-musl
+arm_out="$CIDR_RELEASE_DIR/ccid-v${CIDR_RELEASE_VERSION}-$arm"
+[ -d "$sysroot/lib/rustlib/$arm/lib" ] || rustup target add "$arm"
+host=$(rustc -vV | sed -n 's/^host: //p')
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$sysroot/lib/rustlib/$host/bin/rust-lld" \
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C linker-flavor=ld.lld -C target-feature=+crt-static -C strip=symbols ${remap[*]}" \
+  cargo build --release --locked --target "$arm" --bin ccid
+install -m 0755 "$CARGO_TARGET_DIR/$arm/release/ccid" "$arm_out"
+# It cannot run here: read from the file that it is a static aarch64 program that carries the commit.
+kind=$(file -b "$arm_out")
+case $kind in
+  *aarch64*static*) ;;
+  *) echo "$arm_out is not a static aarch64 program: $kind" >&2; exit 1 ;;
+esac
+grep -a -q -F "$commit" "$arm_out" || { echo "$arm_out does not carry the commit $commit" >&2; exit 1; }
+# A build path left in a file is refused, never published. Not looked for is a prefix that names no machine: an empty
 # one, the root directory, and the neutral ones written above.
 left=()
 for p in "$root" "$work" "$cargo_home" "$sysroot" "$HOME"; do
   case ${p%/} in ''|/src|/build|/cargo|/rustc) ;; *) left+=(-e "${p%/}/") ;; esac
 done
 # grep: 0 found, 1 not found; anything else is a search that failed, which says nothing about the file.
-searched=0
-grep -a -q -F "${left[@]}" "$out" || searched=$?
-if [ "$searched" -ne 1 ]; then
-  [ "$searched" -eq 0 ] && echo "a build path is left in $out" >&2 || echo "the search for build paths in $out failed (grep exit $searched)" >&2
-  exit 1
-fi
+for file in "$out" "$arm_out"; do
+  searched=0
+  grep -a -q -F "${left[@]}" "$file" || searched=$?
+  if [ "$searched" -ne 1 ]; then
+    [ "$searched" -eq 0 ] && echo "a build path is left in $file" >&2 || echo "the search for build paths in $file failed (grep exit $searched)" >&2
+    exit 1
+  fi
+done
 # The revision the channel shim checks must be the commit being released, never "unversioned".
 [ "$("$out" source-revision)" = "$commit" ] || {
   echo "ccid source-revision does not print $commit: refusing to publish an unstamped binary" >&2
