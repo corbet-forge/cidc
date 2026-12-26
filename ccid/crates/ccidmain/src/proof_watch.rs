@@ -41,8 +41,6 @@ const LEFT_OUT: &str = "left-out";
 
 /// The build folder is empty: nothing was started.
 const EMPTY: &str = "empty";
-/// The mark on what this run builds (`cache::mark_unproven`), which goes when no watched file was opened.
-const BUILT: &str = "built";
 
 /// Files outside the read-set, as the watch needs them.
 pub(crate) struct Watched<'a> {
@@ -111,11 +109,9 @@ pub(crate) fn build_in(folder: &Path, target: &Path, toolchain: Option<&str>) ->
         put(folder, EMPTY, "")?;
         return Err(failure("The build folder is empty: no proving run"));
     }
-    let mark = crate::cache::mark_unproven(target)?;
-    let mark = mark
-        .to_str()
-        .ok_or_else(|| failure("The build folder's path is not UTF-8"))?;
-    put(folder, BUILT, mark)
+    // The mark stays, also after a proof: what is built from here on names the copy (`env!("CARGO_MANIFEST_DIR")`),
+    // which is gone afterwards, and Cargo would take it as finished in the checkout.
+    crate::cache::mark_unproven(target).map(drop)
 }
 
 /// Say that the first command is about to run in `root`, and wait until the watch stands.
@@ -289,10 +285,6 @@ mod linux {
                 Ok(Err(answer)) => answer,
                 Err(_) => Answer::Refused("the watch failed".into()),
             };
-            // Nothing of a placeholder is in what was built. A mark that stays costs a second build.
-            if let (Answer::Untouched, Some(mark)) = (&answer, get(folder, BUILT)) {
-                let _ = fs::remove_file(mark);
-            }
             (outcome, answer)
         })
     }

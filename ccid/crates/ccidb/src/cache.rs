@@ -202,9 +202,9 @@ const UNPROVEN: &str = "unproven";
 /// Below `.ccid`: one file for each toolchain that has built here, named by the digest of its `rustc -vV`.
 const TOOLCHAINS: &str = "toolchains";
 
-/// Say that what is built in the held `target` from now on is not to be used, until the returned file is
-/// removed. A proving run compiles placeholders, and Cargo would take the result as finished where a macro
-/// read one without telling the compiler. The mark stays when the run is killed.
+/// Say that what is built in the held `target` from now on is not to be used by a later run, until the returned
+/// file is removed. A proving run compiles a copy: its placeholders, where a macro reads one without telling the
+/// compiler, and its path, which a program may keep, would otherwise pass for finished work of the checkout.
 pub fn mark_unproven(target: &Path) -> Result<PathBuf> {
     let folder = target.join(".ccid").join(UNPROVEN);
     at(fs::create_dir_all(&folder), "create", &folder)?;
@@ -300,7 +300,7 @@ fn remove_unproven(target: &Path) -> Result<()> {
         "event": "target-unproven",
         "target_directory": target,
         "removed": removed,
-        "reason": "a proving run that proved nothing had built here",
+        "reason": "a proving run had built here",
     }));
     for (_, mark) in marks {
         at(fs::remove_file(&mark), "remove", &mark)?;
@@ -2823,7 +2823,7 @@ mod tests {
         fs::remove_file(mark).unwrap();
         drop(held);
         drop(lock_target(&target, deadline()).unwrap());
-        assert!(there("debug/deps/new"), "a proven run keeps what it built");
+        assert!(there("debug/deps/new"), "without its mark a build stays");
     }
 
     /// Cargo builds through a linked profile folder, and what is behind it is not in the target directory.

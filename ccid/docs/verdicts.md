@@ -168,10 +168,11 @@ opening of one means the run has proven nothing.
   repository's own target directory for every check, also for one that builds elsewhere. Otherwise the check runs on
   the whole tree, with the cache, and fills the folder; `verdict-narrowing` says `the build folder is empty`, and the
   read-set is not marked stale. A traced run is made in an empty folder too, once for each stale read-set.
-* **What it built is not used when it proved nothing.** The run leaves a mark in the target directory
-  (`.ccid/unproven/`), which goes only when no watched file was opened. Whoever takes the directory next finds the mark
-  and first removes every file that changed since then (`target-unproven`); after a killed run too. Where a link leads
-  out of the directory, everything is set aside instead.
+* **What it built is not used again, whatever it answered.** The run leaves a mark in the target directory
+  (`.ccid/unproven/`). Whoever takes the directory next finds it and first removes every file that changed since then
+  (`target-unproven`); after a killed run too. Where a link leads out of the directory, everything is set aside
+  instead. A proof proves the read-set, not the build: what was compiled in the copy names the copy, for one through
+  `env!("CARGO_MANIFEST_DIR")`, and the copy is gone afterwards. The next run builds those units once more.
 * **Not covered: a folder outside the target directory in which a check keeps what it built** (`--target-dir` in its
   command, an output folder of `make`). The run on the whole tree that follows can use what the proving run built there
   from a placeholder: with `make`, or any tool that compares the times of files, in an ordinary check; with Cargo where

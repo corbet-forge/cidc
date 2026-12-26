@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- What a proving run built is removed before the target directory is used again, also after a proof that held: its programs could keep the path of the copy (`env!("CARGO_MANIFEST_DIR")`) and a later run failed on files that are there.
 - A line that says it skips stays a skip notice when it ends like deno's report of a passed test (`skipping x ... ok (0s)`).
 - A release has ccid for aarch64 Linux too (`ccid-v<version>-aarch64-unknown-linux-musl`, static). A channel row names it by digest under `systems`; the job shell texts, `ccidbin` and the channel check take it on aarch64 and refuse a row without it. A job may ask for the label `linux-arm64` and then runs declared checks only. A verdict key holds the processor when it is not x86_64, and ccid compiles without `kache` on aarch64. See `docs/surface.md` and `docs/verdicts.md`.
 - A toolchain lock that this user may not write says which setting gives ccid another folder (`CI_CACHE_ROOT`, `CARGO_HOME`, `CI_TOOLCHAIN_ROOT`).

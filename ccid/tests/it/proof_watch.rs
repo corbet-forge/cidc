@@ -47,10 +47,22 @@ const MOON: &str = "#!/bin/sh\necho \"$*\" >>\"${0%/*}/asked\"\nexit 1\n";
 
 impl Measured {
     fn new() -> Self {
+        Self::reading(&[], &[".ci/**", "src/**"])
+    }
+
+    /// The same with `more` files in the repository, which the check also reads: the measurement names `list`.
+    fn reading(more: &[(&str, &str)], list: &[&str]) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let bin = temp.path().join("bin");
         fs::create_dir(&bin).unwrap();
-        for (name, text) in [("tracer", TRACER), ("moon", MOON)] {
+        let opened: String = more
+            .iter()
+            .map(|(file, _)| {
+                format!("  printf 'openat(AT_FDCWD<%s>, \"{file}\", O_RDONLY) = 3<%s/{file}>\\n' \"$PWD\" \"$PWD\"\n")
+            })
+            .collect();
+        let tracer = TRACER.replace("} >\"$prefix.1\"", &format!("{opened}}} >\"$prefix.1\""));
+        for (name, text) in [("tracer", tracer.as_str()), ("moon", MOON)] {
             use std::os::unix::fs::PermissionsExt;
             fs::write(bin.join(name), text).unwrap();
             fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
@@ -75,7 +87,10 @@ impl Measured {
             ("src/a.txt", "a\n"),
             ("docs/guide.md", "guide\n"),
             ("docs/deep/page.md", "page\n"),
-        ] {
+        ]
+        .iter()
+        .chain(more)
+        {
             let file = repo.join(file);
             fs::create_dir_all(file.parent().unwrap()).unwrap();
             fs::write(file, content).unwrap();
@@ -98,11 +113,7 @@ impl Measured {
             .find(|line| line.contains("\"measured\""))
             .and_then(|line| serde_json::from_str(line).ok())
             .unwrap_or_else(|| panic!("not measured: {output:?}"));
-        assert_eq!(
-            line["cache_inputs"],
-            serde_json::json!([".ci/**", "src/**"]),
-            "{text}"
-        );
+        assert_eq!(line["cache_inputs"], serde_json::json!(list), "{text}");
         // Only a released ccid's measurement narrows.
         let lines = line["manifest"]
             .as_str()
@@ -476,4 +487,57 @@ fn a_run_beyond_the_limit_of_watches_is_no_proof() {
     assert!(!text.contains("\"remeasure\":true"), "{text}");
     // One run of the check, and none in the copy.
     assert_eq!(text.matches("\"check-success\"").count(), 1, "{text}");
+}
+
+/// A program that keeps the folder it was built in, as `env!("CARGO_MANIFEST_DIR")` does: what a proving run built
+/// names its copy, which is gone, and Cargo takes the result as finished in the checkout.
+#[test]
+fn what_a_proving_run_built_is_not_taken_by_a_later_run() {
+    let fixture = Measured::reading(
+        &[
+        (
+            "Cargo.toml",
+            "[package]\nname = 'kept'\nversion = '0.0.0'\nedition = '2021'\n[workspace]\n",
+        ),
+        (
+            "Cargo.lock",
+            "version = 4\n\n[[package]]\nname = \"kept\"\nversion = \"0.0.0\"\n",
+        ),
+        ("src/lib.rs", "pub fn one() -> u8 { 1 }\n"),
+        ("tests/data.txt", "data\n"),
+        (
+            "tests/reads.rs",
+            "#[test]\nfn reads() {\n    let file = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/tests/data.txt\");\n    \
+             assert_eq!(std::fs::read_to_string(file).unwrap(), \"data\\n\");\n}\n",
+        ),
+    ],
+        &[".ci/**", "Cargo.lock", "Cargo.toml", "src/**", "tests/**"],
+    );
+    let repo = fixture.repo();
+    fixture.edit("cargo test --offline --locked --quiet");
+    let real = || {
+        said(
+            fixture
+                .ccid(&["check", "--check", "probe"])
+                .env_remove("RUSTC_WRAPPER"),
+        )
+    };
+    let proven = || said(fixture.cached().env_remove("RUSTC_WRAPPER"));
+    // The build folder is warm: only then is a proof made.
+    let (passed, text) = real();
+    assert!(passed, "{text}");
+    fs::write(repo.join("src/lib.rs"), "pub fn one() -> u8 { 2 - 1 }\n").unwrap();
+    fs::write(
+        repo.join("tests/reads.rs"),
+        fs::read_to_string(repo.join("tests/reads.rs")).unwrap() + "// changed\n",
+    )
+    .unwrap();
+    fixture.commit("changed sources");
+    let (passed, text) = proven();
+    assert!(
+        passed && text.contains("verdict-proof") && !text.contains("\"scope\":\"tree\""),
+        "not proven: {text}"
+    );
+    let (passed, text) = real();
+    assert!(passed, "the real run took what the proof built: {text}");
 }

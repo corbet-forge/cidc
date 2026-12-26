@@ -1521,9 +1521,14 @@ fn a_check_in_the_staged_copy_is_proven_and_watched() {
     staged.commit("a file of the read-set again");
     let third = staged.run();
     assert_eq!(recorded(&third), "read-set");
-    // The proving run before left the times of its files behind, and what it built: nothing is built again.
+    // The proving run before left the times of its files behind. What it built names its copy and goes.
     assert!(reused(&third) > 0, "{}", text(&third));
-    assert!(events(&third, "target-unproven").is_empty());
+    assert_eq!(
+        events(&third, "target-unproven").len(),
+        1,
+        "{}",
+        text(&third)
+    );
 
     staged.write(
         ".ci/show.sh",
