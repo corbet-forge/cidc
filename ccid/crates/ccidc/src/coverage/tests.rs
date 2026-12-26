@@ -4886,10 +4886,6 @@ fn the_floor_file_is_only_written_when_it_changes() {
     assert_eq!(fs::read_to_string(&path).expect("floor after"), before);
 }
 
-/// The working folder belongs to the whole test process: the test that changes
-/// it and the test that reads names against it never run at the same time.
-static WORKING_FOLDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[test]
 fn relative_report_names_resolve_against_the_repository_not_the_working_folder() {
     let case = floor_lib_case(true, true, true);
@@ -4902,15 +4898,12 @@ fn relative_report_names_resolve_against_the_repository_not_the_working_folder()
     let annotated = case
         .annotated
         .replace(&format!("{}/src/lib.rs", case.root.display()), "src/lib.rs");
-    let other = tempfile::tempdir().expect("other folder");
-    let held = WORKING_FOLDER
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let cwd = std::env::current_dir().expect("cwd");
-    std::env::set_current_dir(other.path()).expect("enter other folder");
+    // The test process works in its package's folder, which holds a `src/lib.rs` of its own: a name resolved
+    // against the working folder would be that file, outside the repository. So nothing has to change the folder,
+    // which every test of the process shares.
+    let package = std::env::current_dir().expect("working folder");
+    assert!(package.join("src/lib.rs").is_file() && !package.starts_with(&case.root));
     let result = gate(&lcov, &raw, &annotated, &case.root, &[], Target::Native);
-    std::env::set_current_dir(cwd).expect("restore cwd");
-    drop(held);
     assert!(result.is_ok(), "{result:?}");
 }
 
@@ -5162,9 +5155,6 @@ fn crlf_and_comment_only_floor_files_are_not_rewritten() {
 #[test]
 fn standalone_totals_resolves_relative_names_against_the_working_folder() {
     // Tests run in the package's folder: its own sources are the files.
-    let _held = WORKING_FOLDER
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let cwd = std::env::current_dir().expect("working folder");
     let directory = Path::new("src/coverage");
     let mut names = BTreeSet::new();
