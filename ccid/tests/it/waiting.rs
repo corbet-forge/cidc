@@ -385,7 +385,10 @@ fn a_compiler_of_the_same_check_that_works_is_no_wait() {
 }
 
 /// Runs a commands check with a limit of `seconds`; returns whether it passed and what it said.
-fn check_that_waits_for_memory(seconds: &str, environment: &[(&str, &std::path::Path)]) -> (bool, String) {
+fn check_that_waits_for_memory(
+    seconds: &str,
+    environment: &[(&str, &std::path::Path)],
+) -> (bool, String) {
     let repo = tempfile::tempdir().unwrap();
     fs::create_dir_all(repo.path().join(".ci")).unwrap();
     fs::write(
