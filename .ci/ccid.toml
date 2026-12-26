@@ -5,7 +5,7 @@ project = "cidc"
 render_schema = 3
 
 [verdict]
-jobs = ["verify", "ccid-verify", "ccid-shell-probe", "ccid-windows-compile"]
+jobs = ["verify", "ccid-verify", "ccid-shell-probe"]
 
 # Formatting, Clippy with warnings denied and the unit tests of every member of the workspace.
 [checks.test]
@@ -70,8 +70,8 @@ checks = ["test", "coverage", "ccidbin", "scripts"]
 workflow = "ci"
 command = ["ccid:run-declared-checks"]
 
-# ccid's jobs carry no path filter: a filtered job is absent from a later commit's runs, and a red ccid would then
-# look green at main's head.
+# ccid's two gating jobs carry no path filter: a filtered job is absent from a later commit's runs, and a red ccid would
+# then look green at main's head.
 [jobs.ccid-verify]
 scheduler = "forgejo"
 runs_on = "linux"
@@ -86,12 +86,17 @@ checks = ["ccid-shell-probe"]
 workflow = "ci"
 command = ["ccid:run-declared-checks"]
 
+# Its own workflow, so the path filter applies (a workflow filters by path only when every job in it declares paths): a
+# commit that touches no code of ccid (a document, the channel file, another member) runs no cross compile. It does not
+# gate: a gating job that a commit does not start would hold up that commit's landing and release.
 [jobs.ccid-windows-compile]
 scheduler = "forgejo"
 runs_on = "linux"
 checks = ["ccid-windows-compile"]
-workflow = "ci"
+workflow = "ccid-windows"
 command = ["ccid:run-declared-checks"]
+events = ["push", "pull_request", "manual"]
+paths = ["ccid/src/**", "ccid/crates/**", "ccid/tests/**", "ccid/Cargo.*", "ccid/build.rs", "ccid/profiles/**", "ccid/.ci/ccid.toml", ".ci/ccid.toml", ".ci/ccid-check.sh"]
 
 # ccid's release build and its two manual acceptance runs. Never cached: the release run hands over CIDR_RELEASE_*.
 [checks.ccid-release-build]

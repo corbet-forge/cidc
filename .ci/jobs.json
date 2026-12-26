@@ -2,7 +2,7 @@
   "schema": 1,
   "generator": "ccid render v1",
   "tool_revision": "",
-  "manifest_sha256": "0d165f204dcd28ee15dcb83d1c248541178c305522a6d5027885c1ec8ef0075e",
+  "manifest_sha256": "d4045fe32d482759933360d1ee154173fa3e506e256002568effdfd508032e98",
   "jobs": {
     "ccid-cache-acceptance": {
       "job": "ccid-cache-acceptance",
@@ -69,11 +69,27 @@
       "checks": [
         "ccid-windows-compile"
       ],
-      "workflow": "ci",
+      "workflow": "ccid-windows",
       "command": [
         "ccid:run-declared-checks"
       ],
       "runs_on": "linux",
+      "paths": [
+        "ccid/src/**",
+        "ccid/crates/**",
+        "ccid/tests/**",
+        "ccid/Cargo.*",
+        "ccid/build.rs",
+        "ccid/profiles/**",
+        "ccid/.ci/ccid.toml",
+        ".ci/ccid.toml",
+        ".ci/ccid-check.sh"
+      ],
+      "events": [
+        "push",
+        "pull_request",
+        "manual"
+      ],
       "archive_inputs": true
     },
     "verify": {
