@@ -43,6 +43,7 @@ fn without_optional_features_all_and_default_are_the_same_run() {
         repository.path(),
         &checks(TWO_RUNS),
         true,
+        None,
         &process_environment(),
     );
     assert_eq!(
@@ -62,6 +63,7 @@ fn a_feature_that_is_not_a_default_keeps_the_two_runs_apart() {
             repository.path(),
             &checks(TWO_RUNS),
             true,
+            None,
             &process_environment(),
         );
         assert!(said.is_empty(), "{features}: {said:?}");
@@ -72,6 +74,7 @@ fn a_feature_that_is_not_a_default_keeps_the_two_runs_apart() {
         repository.path(),
         &checks(TWO_RUNS),
         true,
+        None,
         &process_environment(),
     );
     assert_eq!(said.len(), 1, "{said:?}");
@@ -87,6 +90,7 @@ fn a_test_command_is_compared_as_cargo_would_select_it() {
         repository.path(),
         &checks(manifest),
         true,
+        None,
         &process_environment(),
     );
     assert_eq!(said.len(), 3, "{said:?}");
@@ -104,6 +108,7 @@ fn a_dependency_feature_keeps_a_run_apart() {
         repository.path(),
         &checks(manifest),
         true,
+        None,
         &process_environment(),
     );
     assert!(said.is_empty(), "{said:?}");
@@ -118,6 +123,7 @@ fn all_targets_of_a_check_and_of_a_command_are_the_same_targets() {
         repository.path(),
         &checks(manifest),
         true,
+        None,
         &process_environment(),
     );
     assert_eq!(said.len(), 1, "{said:?}");
@@ -152,6 +158,7 @@ fn what_selects_other_tests_keeps_two_checks_apart() {
             repository.path(),
             &checks(&manifest),
             true,
+            None,
             &process_environment(),
         );
         assert!(said.is_empty(), "{command}: {said:?}");
@@ -168,6 +175,7 @@ fn equal_declarations_are_said_to_be_equal_and_other_kinds_do_not_test() {
         &checks(manifest),
         // Coverage beside them has its own test below.
         false,
+        None,
         &process_environment(),
     );
     assert_eq!(
@@ -184,6 +192,7 @@ fn nothing_is_said_without_two_checks_or_a_workspace() {
         repository.path(),
         &checks(one),
         true,
+        None,
         &process_environment()
     )
     .is_empty());
@@ -192,11 +201,19 @@ fn nothing_is_said_without_two_checks_or_a_workspace() {
         elsewhere.path(),
         &checks(TWO_RUNS),
         true,
+        None,
         &process_environment()
     )
     .is_empty());
     let without_cargo = Environment::from([("PATH".into(), elsewhere.path().into())]);
-    assert!(notices(repository.path(), &checks(TWO_RUNS), true, &without_cargo).is_empty());
+    assert!(notices(
+        repository.path(),
+        &checks(TWO_RUNS),
+        true,
+        None,
+        &without_cargo
+    )
+    .is_empty());
 }
 
 #[test]
@@ -208,6 +225,7 @@ fn tests_that_coverage_runs_again_are_named() {
         repository.path(),
         &checks(manifest),
         true,
+        None,
         &process_environment(),
     );
     assert_eq!(said.len(), 1, "{said:?}");
@@ -220,7 +238,80 @@ fn tests_that_coverage_runs_again_are_named() {
         repository.path(),
         &checks(manifest),
         false,
+        None,
         &process_environment(),
     );
     assert!(said.is_empty(), "{said:?}");
+}
+
+#[test]
+fn a_doctests_check_beside_coverage_doctests_is_a_duplicate() {
+    let repository = repository("");
+    let manifest = r#"
+[coverage]
+kind = "commands"
+commands = [["ccid", "coverage", "run"]]
+[doctests]
+kind = "commands"
+commands = [["cargo", "test", "--locked", "--doc", "--workspace", "--all-features"]]
+"#;
+    let arguments: Vec<String> = ccidc::coverage::DEFAULT_LLVM_COV
+        .iter()
+        .map(|argument| (*argument).to_owned())
+        .collect();
+    let said = notices(
+        repository.path(),
+        &checks(manifest),
+        false,
+        Some(&arguments),
+        &process_environment(),
+    );
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("checks coverage and doctests run the same tests"));
+    let without = notices(
+        repository.path(),
+        &checks(manifest),
+        false,
+        None,
+        &process_environment(),
+    );
+    assert!(without.is_empty(), "{without:?}");
+}
+
+/// The advice for the tests never asks for the run of the examples that the other notice then calls a duplicate.
+#[test]
+fn both_notices_together_do_not_contradict_each_other() {
+    let repository = repository("");
+    let arguments: Vec<String> = ccidc::coverage::DEFAULT_LLVM_COV
+        .iter()
+        .map(|argument| (*argument).to_owned())
+        .collect();
+    let said = |target: &str, examples: Option<&[String]>| {
+        let manifest = format!(
+            "[test]\nkind='cargo'\nworkspace=true\nall_features=true\n\
+             [coverage]\nkind='commands'\ncommands=[['ccid','coverage','run'{target}]]\n\
+             [doctests]\nkind='commands'\n\
+             commands=[['cargo','test','--doc','--workspace','--all-features']]\n"
+        );
+        notices(
+            repository.path(),
+            &checks(&manifest),
+            true,
+            examples,
+            &process_environment(),
+        )
+    };
+    let both = said("", Some(&arguments));
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert!(both[0].starts_with("checks coverage and doctests run the same tests"));
+    assert!(both[1].contains("(keep a run for default-feature tests,"));
+    let tests_only = said("", None);
+    assert_eq!(tests_only.len(), 1, "{tests_only:?}");
+    assert!(
+        tests_only[0].contains("(keep a run for documentation examples and default-feature tests,")
+    );
+    // One target runs the examples too, but its tests are not known to be those of the host.
+    let one_target = said(",'--target','native'", Some(&arguments));
+    assert_eq!(one_target.len(), 1, "{one_target:?}");
+    assert!(one_target[0].starts_with("checks coverage and doctests run the same tests"));
 }

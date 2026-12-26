@@ -133,6 +133,10 @@ pub struct Config {
     /// Extra arguments of the annotated text report only.
     #[serde(default)]
     pub text: Vec<String>,
+    /// Run the documentation examples in the build of the execution, after its reports. Their counters are thrown
+    /// away, so the reports and gates judge the tests alone. A separate doctests check is then a duplicate.
+    #[serde(default)]
+    pub doctests: bool,
     /// The gates, in order, that read the run's reports (default `["source"]`).
     #[serde(default)]
     pub gates: Option<Vec<String>>,
@@ -329,6 +333,11 @@ impl Config {
                         .to_owned(),
                 );
             }
+        }
+        if self.doctests {
+            doctest_selection(&self.llvm_cov_arguments()).map_err(|option| {
+                format!("[coverage] llvm_cov: {option} is not known to doctests = true, which cannot pass it on to the examples")
+            })?;
         }
         if let Some(wasm) = &self.wasm {
             wasm.validate()?;
@@ -2762,6 +2771,221 @@ fn execute(command: &[OsString], environment: &Environment, root: &Path) -> Resu
     Ok(false)
 }
 
+/// The options of the configured execution that decide what is selected and how it is built, for `cargo test --doc`:
+/// those are passed on, those of coverage and of test targets are left out, and any other is refused by its name,
+/// since the examples would otherwise be another selection or build than the execution. Nothing after `--` is read:
+/// it belongs to the test binaries. `--exclude-from-test` of `cargo llvm-cov` is an `--exclude` here.
+pub fn doctest_selection(arguments: &[String]) -> std::result::Result<Vec<String>, String> {
+    let mut selected = Vec::new();
+    let mut rest = arguments.iter();
+    while let Some(argument) = rest.next() {
+        if argument == "--" {
+            break;
+        }
+        let (flag, joined) = match argument.split_once('=') {
+            Some((flag, value)) => (flag, Some(value.to_owned())),
+            None => (argument.as_str(), None),
+        };
+        let mut value = || joined.clone().or_else(|| rest.next().cloned());
+        match flag {
+            "--workspace"
+            | "--all"
+            | "--all-features"
+            | "--no-default-features"
+            | "--release"
+            | "-r"
+            | "--offline"
+            | "--frozen"
+            | "--quiet"
+            | "-q"
+            | "--verbose"
+            | "-v"
+            | "--no-fail-fast" => {
+                selected.push(argument.clone());
+            }
+            "--features"
+            | "-F"
+            | "--package"
+            | "-p"
+            | "--exclude"
+            | "--exclude-from-test"
+            | "--profile"
+            | "--target"
+            | "--jobs"
+            | "-j" => {
+                if let Some(value) = value() {
+                    let flag = if flag == "--exclude-from-test" {
+                        "--exclude"
+                    } else {
+                        flag
+                    };
+                    selected.push(flag.to_owned());
+                    selected.push(value);
+                }
+            }
+            "--branch"
+            | "--mcdc"
+            | "--no-cfg-coverage"
+            | "--no-cfg-coverage-nightly"
+            | "--ignore-run-fail"
+            | "--lib"
+            | "--bins"
+            | "--tests"
+            | "--examples"
+            | "--benches"
+            | "--all-targets" => {}
+            "--ignore-filename-regex"
+            | "--exclude-from-report"
+            | "--bin"
+            | "--test"
+            | "--example"
+            | "--bench" => {
+                value();
+            }
+            _ => return Err(argument.clone()),
+        }
+    }
+    Ok(selected)
+}
+
+/// Whether a selected package has a library whose examples Cargo tests: without one `cargo test --doc` is an error.
+fn has_doctest_target(metadata: &serde_json::Value, selection: &[String]) -> bool {
+    let values = |names: &[&str]| -> Vec<&str> {
+        selection
+            .windows(2)
+            .filter(|pair| names.contains(&pair[0].as_str()))
+            .map(|pair| pair[1].as_str())
+            .collect()
+    };
+    let named = values(&["--package", "-p"]);
+    // A version, path or URL spec or a pattern is Cargo's to resolve: run it and let Cargo decide.
+    let exact = |name: &&str| {
+        metadata["packages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|package| package["name"] == **name)
+    };
+    if !named.iter().all(exact) {
+        return true;
+    }
+    let excluded = values(&["--exclude"]);
+    let workspace = selection.iter().any(|argument| argument == "--workspace");
+    let default_members = metadata["workspace_default_members"].as_array();
+    metadata["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|package| {
+            let name = package["name"].as_str().unwrap_or_default();
+            if !named.is_empty() {
+                named.contains(&name)
+            } else if workspace {
+                !excluded.contains(&name)
+            } else {
+                default_members.is_none_or(|members| members.contains(&package["id"]))
+            }
+        })
+        .any(|package| {
+            package["targets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|target| target["doctest"] == true)
+        })
+}
+
+/// One `NAME=value` line of `cargo llvm-cov show-env`, the value unquoted as a shell would.
+fn shown_variable(line: &str) -> Option<(&str, String)> {
+    let (name, value) = line.split_once('=')?;
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return None;
+    }
+    let value = match value
+        .strip_prefix('\'')
+        .and_then(|value| value.strip_suffix('\''))
+    {
+        Some(quoted) => quoted.replace("'\\''", "'"),
+        None => value.to_owned(),
+    };
+    Some((name, value))
+}
+
+/// The output of one tool command; a tool that fails here is missing or broken, so `Err`.
+fn tool_output(command: &[OsString], environment: &Environment, root: &Path) -> Result<String> {
+    let output = Command::new(&command[0])
+        .args(&command[1..])
+        .current_dir(root)
+        .env_clear()
+        .envs(environment)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .map_err(|error| failure(format!("cannot start {}: {error}", display(command))))?;
+    if !output.status.success() {
+        return Err(failure(format!("{} failed", display(command))));
+    }
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+/// The documentation examples, in the build the execution left in `target`: the same flags (as `cargo llvm-cov
+/// show-env` states them), so its crates are reused, and no profile written. `Ok(false)`: an example failed.
+fn doc_examples(
+    cargo: &Path,
+    config: &Config,
+    child: &Environment,
+    root: &Path,
+    target: &Path,
+) -> Result<bool> {
+    let arguments = config.llvm_cov_arguments();
+    let selection = doctest_selection(&arguments).map_err(failure)?;
+    let mut metadata = vec![cargo.as_os_str().to_owned()];
+    metadata
+        .extend(["metadata", "--no-deps", "--locked", "--format-version", "1"].map(OsString::from));
+    let metadata = serde_json::from_str(&tool_output(&metadata, child, root)?)?;
+    if !has_doctest_target(&metadata, &selection) {
+        eprintln!("ccid coverage run: no selected package has a library: no documentation examples to run");
+        return Ok(true);
+    }
+    let mut show = vec![cargo.as_os_str().to_owned()];
+    show.extend(["llvm-cov", "show-env"].map(OsString::from));
+    show.extend(
+        arguments
+            .iter()
+            .filter(|argument| {
+                matches!(
+                    argument.as_str(),
+                    "--branch" | "--mcdc" | "--no-cfg-coverage" | "--no-cfg-coverage-nightly"
+                )
+            })
+            .map(OsString::from),
+    );
+    for pair in selection.windows(2).filter(|pair| pair[0] == "--target") {
+        show.extend(pair.iter().map(OsString::from));
+    }
+    let mut environment = child.clone();
+    for (name, value) in tool_output(&show, child, root)?
+        .lines()
+        .filter_map(shown_variable)
+    {
+        environment.insert(name.into(), value.into());
+    }
+    // Where `cargo llvm-cov` built, and no profile: the examples must not change what the reports say.
+    environment.insert(
+        "CARGO_TARGET_DIR".into(),
+        target.join("llvm-cov-target").into_os_string(),
+    );
+    environment.insert("LLVM_PROFILE_FILE".into(), "/dev/null".into());
+    let mut command = vec![cargo.as_os_str().to_owned()];
+    command.extend(["test", "--locked", "--doc"].map(OsString::from));
+    command.extend(selection.iter().map(OsString::from));
+    execute(&command, &environment, root)
+}
+
 /// Whether a gate newer than 0.1.3 is named: only then are the required sources judged by the
 /// stricter rule of [`check_require_sources`].
 fn strict(gates: &[Gate]) -> bool {
@@ -2982,6 +3206,11 @@ fn produce(
                 break;
             }
         }
+    }
+    if config.doctests && matches!(outcome, Ok(0)) {
+        // After the reports: nothing the examples build or run can reach them.
+        outcome = doc_examples(&cargo, config, &child, root, directory.path())
+            .map(|passed| u8::from(!passed));
     }
     let mut plans: Vec<FloorPlan> = Vec::new();
     let mut measured: BTreeSet<String> = BTreeSet::new();

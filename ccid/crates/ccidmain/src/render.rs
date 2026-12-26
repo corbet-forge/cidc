@@ -953,16 +953,18 @@ pub(crate) fn render_in_with_stamp(
     if parsed.jobs.is_empty() {
         return Err(failure("Rendering requires at least one declared job"));
     }
-    let default_coverage = parsed
-        .coverage
-        .as_ref()
-        .is_none_or(|coverage| coverage.llvm_cov.is_none());
+    let coverage = parsed.coverage.as_ref();
+    let default_coverage = coverage.is_none_or(|coverage| coverage.llvm_cov.is_none());
+    let examples = coverage
+        .filter(|coverage| coverage.doctests)
+        .map(ccidc::coverage::Config::llvm_cov_arguments);
     for said in crate::own_scripts::notices(repo, &parsed.jobs)
         .into_iter()
         .chain(crate::duplicate_runs::notices(
             repo,
             &parsed.checks,
             default_coverage,
+            examples.as_deref(),
             environment,
         ))
     {

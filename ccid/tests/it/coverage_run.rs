@@ -72,7 +72,18 @@ esac
                 r#"#!/bin/sh
 echo "argv $*" >> {s}/log
 echo "env RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN CARGO_TARGET_DIR=$CARGO_TARGET_DIR RUSTC=$RUSTC CARGO=$CARGO LLVM_COV_TARGET=${{CARGO_LLVM_COV_TARGET_DIR-unset}} PATH=$PATH PWD=$(pwd)" >> {s}/log
+if [ "$1" = metadata ]; then cat {s}/metadata; exit; fi
+if [ "$1" = test ]; then
+  echo "doc LLVM_PROFILE_FILE=$LLVM_PROFILE_FILE CARGO_TARGET_DIR=$CARGO_TARGET_DIR RUSTC_WRAPPER=$RUSTC_WRAPPER FLAGS=$SHOWN_FLAGS" >> {s}/log
+  [ -e {s}/fail_doc ] && exit 101
+  exit 0
+fi
 [ "$1" = llvm-cov ] || exit 64
+if [ "$2" = show-env ]; then
+  [ -e {s}/no_show_env ] && exit 101
+  printf '%s\n' "LLVM_PROFILE_FILE='$CARGO_TARGET_DIR/p-%p.profraw'" "RUSTC_WRAPPER=/stub/wrapper" "SHOWN_FLAGS='-C instrument-coverage'"
+  exit 0
+fi
 if [ "$2" = --version ]; then
   [ -e {s}/no_llvm_cov ] && exit 101
   echo "cargo-llvm-cov 0.0.0-stub"
@@ -990,4 +1001,110 @@ fn run_ends_a_wasm_run_with_everything_it_started_on_a_signal() {
         !Path::new(target.trim()).exists(),
         "the private target stays"
     );
+}
+
+const DOCTESTS: &str = "schema = 1\nproject = \"p\"\n[coverage]\ndoctests = true\n";
+
+fn workspace_metadata(fixture: &Fixture, doctest: bool) {
+    let metadata = format!(
+        r#"{{"packages":[{{"id":"p","name":"p","targets":[{{"doctest":{doctest}}}]}}],"workspace_default_members":["p"]}}"#
+    );
+    fs::write(fixture.state_dir().join("metadata"), metadata).unwrap();
+}
+
+#[test]
+fn run_doctests_in_the_coverage_build_after_the_reports_without_a_profile() {
+    let fixture = Fixture::new(DOCTESTS);
+    workspace_metadata(&fixture, true);
+    let output = fixture.run();
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+    let argv = fixture.argv();
+    assert_eq!(
+        argv[4..],
+        [
+            "metadata --no-deps --locked --format-version 1",
+            "llvm-cov show-env --branch --no-cfg-coverage --no-cfg-coverage-nightly",
+            "test --locked --doc --workspace --all-features",
+        ]
+    );
+    assert!(argv[3].contains(" --text "), "{argv:?}");
+    let doc = fixture
+        .log()
+        .into_iter()
+        .find(|line| line.starts_with("doc "))
+        .unwrap();
+    assert_eq!(
+        doc,
+        format!(
+            "doc LLVM_PROFILE_FILE=/dev/null CARGO_TARGET_DIR={}/llvm-cov-target \
+             RUSTC_WRAPPER=/stub/wrapper FLAGS=-C instrument-coverage",
+            fixture.target().display()
+        )
+    );
+}
+
+#[test]
+fn run_is_red_for_a_failing_example_and_a_failing_tool() {
+    let fixture = Fixture::new(DOCTESTS);
+    workspace_metadata(&fixture, true);
+    fixture.touch("fail_doc");
+    let output = fixture.run();
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .contains("cargo test --locked --doc --workspace --all-features failed (exit 101)"));
+    assert!(
+        !fixture.target().join("built").exists(),
+        "the build is removed"
+    );
+    fixture.touch("no_show_env");
+    let output = fixture.run();
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output));
+}
+
+#[test]
+fn run_without_a_library_runs_no_example_and_stays_green() {
+    let fixture = Fixture::new(DOCTESTS);
+    workspace_metadata(&fixture, false);
+    let output = fixture.run();
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+    assert!(!fixture.argv().iter().any(|line| line.starts_with("test ")));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no documentation examples to run"));
+}
+
+#[test]
+fn run_leaves_a_package_spec_to_cargo() {
+    let fixture = Fixture::new(
+        "schema = 1\nproject = \"p\"\n[coverage]\ndoctests = true\nllvm_cov = [\"--branch\", \"-p\", \"p@0.1.0\", \"--\", \"--skip\", \"slow\"]\n",
+    );
+    workspace_metadata(&fixture, false);
+    let output = fixture.run();
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+    assert_eq!(
+        fixture.argv().last().unwrap(),
+        "test --locked --doc -p p@0.1.0"
+    );
+}
+
+#[test]
+fn run_refuses_doctests_beside_an_option_it_cannot_pass_on() {
+    for option in [
+        "-pone",
+        "-Fextra",
+        "--manifest-path=a/Cargo.toml",
+        "--config",
+        "-Zbuild-std",
+    ] {
+        let fixture = Fixture::new(&format!(
+            "schema = 1\nproject = \"p\"\n[coverage]\ndoctests = true\nllvm_cov = [\"{option}\"]\n"
+        ));
+        let output = fixture.run();
+        assert_eq!(output.status.code(), Some(2), "{}", text(&output));
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains(&format!("{option} is not known to doctests = true")),
+            "{}",
+            text(&output)
+        );
+        assert!(fixture.argv().is_empty());
+    }
 }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `[coverage] doctests = true` runs the documentation examples in the build of `ccid coverage run`, without measuring them. `ccid render` then names a separate doctests check as a duplicate. See `docs/coverage.md`.
+
 ## 0.1.6 — 2026-12-26
 
 - What a proving run built is removed before the target directory is used again, also after a proof that held: its programs could keep the path of the copy (`env!("CARGO_MANIFEST_DIR")`) and a later run failed on files that are there.

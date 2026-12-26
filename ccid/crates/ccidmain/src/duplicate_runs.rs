@@ -5,7 +5,8 @@
 //! action and a `cargo test` command of a `commands` check are read; anything this cannot read for certain is not
 //! compared. Two coverage runs are not compared: they judge what no plain run does. A `ccid coverage run` with the
 //! default arguments beside a plain test run of the whole workspace with all features does run those tests twice,
-//! and gets a notice of its own.
+//! and gets a notice of its own. Its documentation examples (`[coverage] doctests`) pass or fail and are not measured,
+//! so a check that runs the same ones is a duplicate like any other.
 use crate::{Check, Environment};
 use serde::Deserialize;
 use std::{
@@ -230,6 +231,14 @@ fn is_coverage_run(check: &Check) -> bool {
     })
 }
 
+/// A check that runs `ccid coverage run`, for whichever target: each of them runs the documentation examples.
+fn runs_examples(check: &Check) -> bool {
+    check.commands.iter().any(|command| {
+        let words: Vec<&str> = command.iter().map(String::as_str).collect();
+        words.starts_with(&["ccid", "coverage", "run"])
+    })
+}
+
 /// The workspace as Cargo sees it, without its dependencies: nothing is resolved, fetched or built.
 fn workspace(repo: &Path, environment: &Environment) -> Option<Workspace> {
     let output = Command::new("cargo")
@@ -262,11 +271,22 @@ fn differences(first: &Check, second: &Check) -> Vec<String> {
         .collect()
 }
 
+/// The documentation examples a coverage check runs, as a request: `[coverage] doctests` with the selection of its
+/// execution. The toolchain is left as a plain check's: the examples are the same ones.
+fn coverage_examples(arguments: &[String]) -> Option<Request> {
+    let mut command: Vec<String> = ["cargo", "test", "--doc"].map(str::to_owned).to_vec();
+    // An option the selection does not know: not compared.
+    command.extend(crate::coverage::doctest_selection(arguments).ok()?);
+    command_request(&command)
+}
+
 /// One line for every pair of checks that runs the same tests. Without Cargo or a workspace it says nothing.
+/// `examples`: the `llvm_cov` arguments, when the coverage run also runs the documentation examples.
 pub(crate) fn notices(
     repo: &Path,
     checks: &BTreeMap<String, Check>,
     default_coverage: bool,
+    examples: Option<&[String]>,
     environment: &Environment,
 ) -> Vec<String> {
     // Only the default coverage arguments are known to run every test of the workspace.
@@ -275,10 +295,17 @@ pub(crate) fn notices(
         .filter(|(_, check)| default_coverage && is_coverage_run(check))
         .map(|(name, _)| name)
         .collect();
-    let requests: Vec<(&String, Request)> = checks
+    let covered = checks
+        .iter()
+        .filter(|(_, check)| runs_examples(check))
+        .filter_map(|(name, _)| Some((name, coverage_examples(examples?)?)));
+    let mut requests: Vec<(&String, Request)> = checks
         .iter()
         .flat_map(|(name, check)| requests(check).into_iter().map(move |one| (name, one)))
+        .chain(covered)
         .collect();
+    // A pair is named in the order of its checks' names.
+    requests.sort_by(|first, second| first.0.cmp(second.0));
     let mut names = requests.iter().map(|(name, _)| *name);
     let first = names.next();
     if names.all(|name| Some(name) == first) && (coverage.is_empty() || first.is_none()) {
@@ -300,12 +327,16 @@ pub(crate) fn notices(
             ..Request::default()
         },
     );
+    let own_run = match examples {
+        Some(_) => "default-feature tests",
+        None => "documentation examples and default-feature tests",
+    };
     let repeated: Vec<String> = match (coverage.first(), &whole) {
         (Some(coverage), Some(whole)) => tests
             .iter()
             .filter(|(name, one)| name != coverage && one == whole)
             .map(|(name, _)| {
-                format!("check {name} runs tests that check {coverage} runs again, instrumented: give {name} actions = [\"fmt\", \"clippy\"] (keep a run for documentation examples and default-feature tests, and {coverage} in a job of [verdict] jobs)")
+                format!("check {name} runs tests that check {coverage} runs again, instrumented: give {name} actions = [\"fmt\", \"clippy\"] (keep a run for {own_run}, and {coverage} in a job of [verdict] jobs)")
             })
             .collect::<BTreeSet<_>>()
             .into_iter()

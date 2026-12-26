@@ -45,6 +45,7 @@ the shared verify scripts:
 | `llvm_cov` | `["--workspace", "--all-features", "--branch", "--no-cfg-coverage", "--no-cfg-coverage-nightly", "--ignore-filename-regex", "/tests/"]` | Arguments of the execution |
 | `report` | `["--branch", "--ignore-filename-regex", "/tests/"]` | Arguments of both reports |
 | `text` | `[]` | Extra arguments of the text report only (for example `["--show-instantiations"]`) |
+| `doctests` | `false` | Also run the documentation examples (README included where the library includes it), see [Documentation examples](#documentation-examples) |
 | `gates` | `["source"]` | Ordered subset of `"totals"`, `"source"`, `"floor"`, `"paths"`, `"diff"`; empty, unknown or repeated names are refused; `"source"` and `"floor"` cannot run together, and neither can `"source"` and `"diff"` |
 | `full` | none | The paths gate's files or folders that must be covered completely, relative to `--repo`; needs `"paths"` in `gates`, and `"paths"` needs `full` |
 | `require_sources` | none | Every `**/*.rs` below this directory (relative to `--repo`) must be measured, unless its syntax holds no code (see below); needs `"totals"`, `"floor"`, `"paths"` or `"diff"` in `gates`; holds next to exclusions, which the totals gate accounts for (see [Totals gate](#totals-gate) and [Floor gate](#floor-gate)) |
@@ -57,6 +58,16 @@ Arguments the run sets itself (`--json`, `--lcov`, `--text`, `--html`,
 Both gates of one repository read the reports of the one execution; there is
 never a second build for the second gate. A manifest without these keys keys
 and renders exactly as before.
+
+## Documentation examples
+
+With `doctests = true` the run also runs `cargo test --locked --doc` after its two reports, with the nightly of the run,
+the package and feature selection of `llvm_cov`, the flags `cargo llvm-cov show-env` states and the build folder of the
+execution, so the crates are not compiled again. `LLVM_PROFILE_FILE` is `/dev/null`: the examples pass or fail and are
+not measured, and the reports and gates say what they said without them. A failed example is exit 1, is named by
+`cargo test` and ends the run before the gates: they are not judged in that run. An option of `llvm_cov` that the
+examples cannot be given (`--manifest-path`, `--config`, `-Z`, an attached `-pname`) is refused with exit 2. A selection without a library runs nothing; a library without examples costs one pass of rustdoc over it.
+It is not the nightly `--doctests` of `cargo llvm-cov`, which counts the examples into the figures.
 
 A production source no report mentions is refused by `diff` (when changed or
 new), by `paths` (below a `full` folder) and by `require_sources` next to a

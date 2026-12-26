@@ -414,11 +414,12 @@ arguments; Cargo itself names the packages and their features (`cargo metadata -
 resolved or built). A command with an option ccid does not read is left alone, and without Cargo nothing is said.
 
 A coverage run is not counted: it builds another program (instrumented, for branches on nightly) and judges what a
-plain run does not, while the plain run judges the code as it ships. Neither replaces the other.
+plain run does not, while the plain run judges the code as it ships. Neither replaces the other. Its documentation
+examples are counted where `[coverage] doctests` is on: a separate check of the same examples is a duplicate.
 
 A test run of the whole workspace beside `ccid coverage run` with the default arguments runs the same tests twice; that
-is said too, with the change that ends it (`actions = ["fmt", "clippy"]`, and a run of their own for documentation
-examples and tests of the default features).
+is said too, with the change that ends it (`actions = ["fmt", "clippy"]`, and a run of their own for tests of the
+default features and, without `[coverage] doctests`, for documentation examples).
 
 ## A job with a script of its own
 
