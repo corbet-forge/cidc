@@ -1247,11 +1247,41 @@ mod tests {
         assert_eq!(budget(&env).unwrap().jobs, 2);
     }
 
+    /// The folder goes when the thread of the test that made it ends: after a pass and after a
+    /// failed assertion. libtest joins a test's thread before the test process exits.
+    fn gone_with_the_test(dir: &std::path::Path) {
+        struct Folders(std::cell::RefCell<Vec<std::path::PathBuf>>);
+        impl Drop for Folders {
+            fn drop(&mut self) {
+                for dir in self.0.get_mut() {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+            }
+        }
+        thread_local!(static FOLDERS: Folders = const { Folders(std::cell::RefCell::new(Vec::new())) });
+        FOLDERS.with(|folders| folders.0.borrow_mut().push(dir.to_path_buf()));
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("ccid-admission-test-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
+        gone_with_the_test(&dir);
         dir
+    }
+    #[test]
+    fn a_test_folder_goes_also_when_the_test_fails() {
+        let (made, folder) = std::sync::mpsc::channel();
+        let failed = std::thread::spawn(move || {
+            let dir = scratch("guard");
+            fs::create_dir_all(&dir).unwrap();
+            made.send(dir).unwrap();
+            panic!("a failed assertion");
+        })
+        .join();
+        let folder = folder.recv().unwrap();
+        assert!(failed.is_err());
+        assert!(!folder.exists(), "{folder:?}");
     }
     fn job_env() -> Environment {
         Environment::from([

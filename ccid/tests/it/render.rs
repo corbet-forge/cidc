@@ -618,19 +618,22 @@ fn the_rendered_sibling_step_stages_exact_checkouts_and_refuses_a_wrong_pin() {
                 &format!("file://{}", forge.path().display()),
             )
             .replace("${{ github.repository_owner }}", "owner");
-        let checkout = tempfile::tempdir().unwrap();
+        // the script stages the siblings beside the checkout: both lie in one folder of the test
+        let holder = tempfile::tempdir().unwrap();
+        let checkout = holder.path().join("checkout");
+        fs::create_dir(&checkout).unwrap();
         let tail = "\necho \"DIR=$CCID_SIBLINGS_DIR\"\necho \"REV=$CCID_SIBLINGS_REVISIONS\"\n";
         let output = Command::new("sh")
             .args(["-eu", "-c", &format!("{script}{tail}")])
-            .current_dir(checkout.path())
+            .current_dir(&checkout)
             .env("CCID_FORGE_TOKEN", "unused")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_SYSTEM", "/dev/null")
             .output()
             .unwrap();
-        (output, checkout)
+        (output, holder)
     };
-    let (output, checkout) = stage("main");
+    let (output, holder) = stage("main");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
@@ -638,15 +641,15 @@ fn the_rendered_sibling_step_stages_exact_checkouts_and_refuses_a_wrong_pin() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(stdout.contains(&format!("REV=cdate={second}")), "{stdout}");
-    let staged = PathBuf::from(format!("{}.siblings/cdate", checkout.path().display()));
+    let staged = holder.path().join("checkout.siblings/cdate");
     assert!(staged.join("typst.toml").is_file() && staged.join("more").is_file());
-    let (output, checkout) = stage(&first);
+    let (output, holder) = stage(&first);
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let staged = PathBuf::from(format!("{}.siblings/cdate", checkout.path().display()));
+    let staged = holder.path().join("checkout.siblings/cdate");
     assert!(staged.join("typst.toml").is_file() && !staged.join("more").exists());
 }
 

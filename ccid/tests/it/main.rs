@@ -96,18 +96,45 @@ const MACHINE_ADMISSION: [&str; 13] = [
     "CIDA_ADMIT_PRESSURE_AVG60_GATE",
 ];
 
+/// What the tests of this process share (heavy-eval lock, memory gate, cache root), outside every checkout. No single
+/// test may remove it: it goes when the last thread that uses it ends, and a later test makes it again. libtest joins
+/// a test's thread before the test process exits.
+fn process_folder() -> std::path::PathBuf {
+    static USERS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+    struct User(std::path::PathBuf);
+    impl Drop for User {
+        fn drop(&mut self) {
+            let mut users = USERS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *users -= 1;
+            if *users == 0 {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+    }
+    thread_local!(static USER: User = {
+        *USERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) += 1;
+        User(std::env::temp_dir().join(format!("ccid-it-{}", std::process::id())))
+    });
+    USER.with(|user| {
+        std::fs::create_dir_all(&user.0).expect("the test process's folder");
+        user.0.clone()
+    })
+}
+
 /// The heavy-eval lock of this test process: never the machine's (2026-12-19 a test run hung an hour
 /// behind other sessions' queued Nix jobs). `CCID_HEAVY_LOCK`, the name a runner slot uses
 /// (ccidz heavy_lock.rs: the `CCID_` prefix keeps the checks' cache keys free of the path).
 fn private_heavy_lock() -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("ccid-it-{}.heavy-eval.lock", std::process::id()))
+    process_folder().join("heavy-eval.lock")
 }
 
 /// The memory gate's seat and state directory of this test process: never the machine's, so a child never
 /// queues behind other sessions' jobs (2026-12-19 a test run hung an hour that way). Made here: cida
 /// never creates a seat directory it is given.
 fn private_gate() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("ccid-it-{}.gate", std::process::id()));
+    let dir = process_folder().join("gate");
     std::fs::create_dir_all(&dir).expect("the test's gate directory");
     dir
 }
@@ -175,7 +202,7 @@ fn isolate(command: &mut std::process::Command) {
 
 /// The cache root children of this test process derive their target directories under (see [`isolate`]).
 fn private_cache_root() -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("ccid-it-{}.cache", std::process::id()))
+    process_folder().join("cache")
 }
 
 impl std::ops::Deref for Command {

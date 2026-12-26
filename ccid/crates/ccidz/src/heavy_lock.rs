@@ -209,10 +209,8 @@ impl HeavyLock {
     /// tests (tests/it) run the binary and see the declared environment as any caller does.
     #[cfg(unix)]
     pub fn acquire_for_unit_tests(what: &str) -> crate::Result<HeavyLock> {
-        let path = std::env::temp_dir().join(format!(
-            "ccid-unit-test-{}.heavy-eval.lock",
-            std::process::id()
-        ));
+        // beside the test program, under one name: nothing of a run stays in the temp directory
+        let path = std::env::current_exe()?.with_file_name("ccid-unit-test.heavy-eval.lock");
         Self::acquire_on(path, what)
     }
 

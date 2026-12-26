@@ -688,10 +688,9 @@ mod tests {
         let path = guard.path().expect("the private lock is always taken");
         assert_eq!(
             path,
-            std::env::temp_dir().join(format!(
-                "ccid-unit-test-{}.heavy-eval.lock",
-                std::process::id()
-            ))
+            std::env::current_exe()
+                .unwrap()
+                .with_file_name("ccid-unit-test.heavy-eval.lock")
         );
     }
 }
