@@ -1187,7 +1187,8 @@ fn drifted_adapters_pass_when_the_previous_release_accepts_them_and_not_otherwis
 
     let setup = |script: &str, wrong_digest: bool| {
         let tools = tempfile::tempdir().unwrap();
-        let triple = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+        // The fixtures are named for one machine, on whichever the test runs.
+        let triple = "test-triple";
         let directory = tools.path().join("ccid").join(OLD).join(triple);
         fs::create_dir_all(&directory).unwrap();
         let binary = directory.join("ccid");
@@ -1214,6 +1215,7 @@ fn drifted_adapters_pass_when_the_previous_release_accepts_them_and_not_otherwis
             .args(["render", "--check", "--repo"])
             .arg(root.path())
             .env("CCID_CHANNEL_FILE", tools.path().join("channel.json"))
+            .env("CCID_TOOL_TRIPLE", "test-triple")
             .env("CCID_TOOL_ROOT", tools.path())
             .output()
             .unwrap()
@@ -1257,10 +1259,11 @@ fn a_repository_four_releases_back_passes_and_five_back_is_refused() {
     // each fake release accepts or refuses by its exit status; `accepting` names the one that renders this repository
     let run = |accepting: usize| {
         let tools = tempfile::tempdir().unwrap();
-        let triple = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+        // The fixtures are named for one machine, on whichever the test runs.
+        let triple = "test-triple";
         let mut list = Vec::new();
         for (index, revision) in revisions.iter().enumerate() {
-            let directory = tools.path().join("ccid").join(revision).join(&triple);
+            let directory = tools.path().join("ccid").join(revision).join(triple);
             fs::create_dir_all(&directory).unwrap();
             let binary = directory.join("ccid");
             let exit = if index == accepting { 0 } else { 2 };
@@ -1277,6 +1280,7 @@ fn a_repository_four_releases_back_passes_and_five_back_is_refused() {
             .args(["render", "--check", "--repo"])
             .arg(root.path())
             .env("CCID_CHANNEL_FILE", tools.path().join("channel.json"))
+            .env("CCID_TOOL_TRIPLE", "test-triple")
             .env("CCID_TOOL_ROOT", tools.path())
             .output()
             .unwrap();

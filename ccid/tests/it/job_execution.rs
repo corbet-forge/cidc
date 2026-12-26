@@ -1409,7 +1409,8 @@ fn pid_is_running(pid: i32) -> bool {
 /// program found on this process's `PATH`.
 fn supervised_kill(signal: &str, target: &str) {
     let status = Command::new(supervised_tool("kill"))
-        .args([signal, target])
+        // procps 4.0.4 exits 1 for a group it has killed unless `--` stands before it.
+        .args([signal, "--", target])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()

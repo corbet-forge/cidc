@@ -438,7 +438,7 @@ mod fixture_run {
         let mut child = command.spawn().unwrap();
         wait_for(&root.join("ready"), &mut child);
         assert!(Command::new("sh")
-            .args(["-c", "kill -KILL -\"$1\"", "sh"])
+            .args(["-c", "kill -s KILL -- -\"$1\"", "sh"])
             .arg(child.id().to_string())
             .status()
             .unwrap()

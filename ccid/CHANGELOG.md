@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- What a proving run built is removed also where it changed up to a second before the mark: stamps of two file systems are not ordered to the last tick, and such a product was kept.
+- A check that runs `sh` gets a verdict where `sh` is dash: a shell that answers no version question is keyed by its bytes. Admission runs on a machine without control groups, and names the file and the variable where `MemAvailable` is missing.\n- What a proving run built is removed also where it changed up to a second before the mark: stamps of two file systems are not ordered to the last tick, and such a product was kept.
 - `coverage run`: the wasm gates count what the native execution of the same run covered, line by line and arm by arm, so only what neither reaches is uncovered. What stands under `cfg` or `cfg_attr`, or on a line with `cfg!`, is not taken over. Exceptions for `wasm` that this makes unnecessary are named, not refused.
 - `job-run` takes `CCID_FETCH_TOKEN_*` and `CCID_FETCH_KEY_*` out of its environment before it starts anything, and on Linux closes itself to other processes of its account while it holds them: a `[runtime]` setup step inherited them, and a job could read them from `/proc/<pid>/environ` while `job-run` stayed alive (`portable-paths` folded into the job).
 - A `[[tools]]` entry may name a `fetch_token`, a registry read token as in a job's `fetch_tokens`, to fetch a file from the job's own forge that is not readable anonymously. `ccid render` refuses it where a job does not run on `linux` or `[release]` is declared. An older ccid refuses the key. See `docs/job-runtime.md`.

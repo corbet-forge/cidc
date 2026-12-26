@@ -365,7 +365,7 @@ The toolchain is identified by what a tool **is**, not by how it was installed:
 | any other declared `cache_tools` entry | the declared argv verbatim (`cache_tools` names the version query: `["go", "version"]`, `["pdfinfo", "-v"]`). A bare program name falls back from `--version` to `-v`, so tools that only answer `-v` (poppler's `pdfinfo`, `pdftotext`) still get an identity. |
 | `rustup` | **not part of the key.** It only dispatches to a selected toolchain and compiles nothing. The compiler rustup selects is keyed by its own semantic identity, so a rustup update that changes no compiler release changes nothing a build sees. A declared `rustup` probe is likewise not a build input. |
 
-An upstream rustup install, a distribution package and a Nix package whose binaries are
+A `sh` or `dash` that answers no version question is identified by its bytes: it is the `sh` of Debian and Ubuntu.\n\nAn upstream rustup install, a distribution package and a Nix package whose binaries are
 patchelf'd therefore agree when they are the same release with the same target. A different
 release, commit or target still changes the key.
 

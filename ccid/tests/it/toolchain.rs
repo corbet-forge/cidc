@@ -1124,7 +1124,7 @@ echo "path=$PATH"
             thread::sleep(Duration::from_millis(20));
         }
         assert!(std::process::Command::new("sh")
-            .args(["-c", "kill -KILL -\"$1\"", "sh"])
+            .args(["-c", "kill -s KILL -- -\"$1\"", "sh"])
             .arg(child.id().to_string())
             .status()
             .unwrap()

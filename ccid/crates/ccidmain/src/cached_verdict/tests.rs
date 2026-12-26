@@ -1378,6 +1378,31 @@ fn a_silent_dash_v_is_not_a_tool_identity() {
     );
 }
 
+/// dash has no version to tell, and a check that runs `sh` got no verdict on a Debian or Ubuntu host.
+#[test]
+fn a_shell_that_tells_no_version_is_identified_by_its_bytes() {
+    let fixture = fixture("silent-shell");
+    let root = fixture.path();
+    let tools = tempfile::tempdir().unwrap();
+    let dash = "#!/bin/sh\n[ \"$1\" = -v ] && exit 0\necho 'Illegal option --' >&2\nexit 2\n";
+    ccidl::testkit::write_program(&tools.path().join("sh"), dash);
+    let env = tool_path_env(&environment(), tools.path());
+    let commit_id = commit(root, None, &env).unwrap();
+    let mut shell = check();
+    shell.commands = vec![vec!["sh".into(), "-c".into(), "true".into()]];
+    shell.cache_tools = vec![vec!["sh".into(), "--version".into()]];
+    let identified = |env: &Environment| {
+        prepare(root, "verify", &shell, env, &commit_id, &[])
+            .unwrap()
+            .components
+            .toolchain["sh"]
+            .clone()
+    };
+    let first = identified(&env);
+    ccidl::testkit::write_program(&tools.path().join("sh"), &format!("{dash}# patched\n"));
+    assert_ne!(first, identified(&env), "another shell is another key");
+}
+
 #[test]
 fn systemd_unit_directories_never_enter_the_semantic_environment() {
     let fixture = fixture("unit-layout");

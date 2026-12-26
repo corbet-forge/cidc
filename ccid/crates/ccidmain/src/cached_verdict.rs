@@ -1193,6 +1193,12 @@ fn tool_identity(
     }
     let mut text = match text {
         Some(text) => text,
+        // dash, the `sh` of Debian and Ubuntu, answers no version question. Its bytes are its identity there: two
+        // builds of one release then share nothing, which costs a run and reuses nothing wrong.
+        None if matches!(program, "sh" | "dash") => {
+            let bytes = fs::read(path)?;
+            format!("{program} {:x}", Sha256::digest(&bytes))
+        }
         None => {
             return Err(
                 first_err.unwrap_or_else(|| failure("Verdict key found no tool to identify"))

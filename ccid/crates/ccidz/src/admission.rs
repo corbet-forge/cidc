@@ -60,9 +60,9 @@ fn available_mb(
     limit: Option<u64>,
     current: Option<u64>,
 ) -> Result<u64> {
-    let available = meminfo_mb(meminfo, "MemAvailable:")
-        .ok_or_else(|| failure("Cannot read MemAvailable for configured memory admission"))?
-        + reclaimable_arc_mb(arcstats);
+    let available = meminfo_mb(meminfo, "MemAvailable:").ok_or_else(|| {
+        failure("/proc/meminfo has no MemAvailable, which CI_MIN_AVAILABLE_MB needs")
+    })? + reclaimable_arc_mb(arcstats);
     Ok(match (limit, current) {
         (Some(limit), Some(current)) => {
             available.min(limit.saturating_sub(current) / (1024 * 1024))
@@ -319,7 +319,7 @@ fn admit_once(env: &mut Environment) -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         let mount = Path::new("/sys/fs/cgroup");
-        let group = fs::read_to_string("/proc/self/cgroup")?
+        let group = own_cgroup(Path::new("/proc/self/cgroup"))?
             .lines()
             .find_map(|line| line.strip_prefix("0::"))
             .map(str::to_owned);
@@ -358,6 +358,15 @@ fn admit_once(env: &mut Environment) -> Result<()> {
             Some(capacity) => admit_memory(env, available, reserve, capacity),
             None => apply(env, available, reserve, None),
         }
+    }
+}
+
+/// The text of `/proc/self/cgroup`; empty on a machine without control groups, which limits nothing.
+#[cfg(target_os = "linux")]
+fn own_cgroup(file: &Path) -> Result<String> {
+    match fs::read_to_string(file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        other => Ok(other?),
     }
 }
 
@@ -958,6 +967,15 @@ mod tests {
         let path = dir.join(".memory-gate");
         fs::write(&path, "").unwrap();
         path
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_machine_without_control_groups_limits_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        assert_eq!(own_cgroup(&folder.path().join("cgroup")).unwrap(), "");
+        // What is there and cannot be read stays an error.
+        assert!(own_cgroup(folder.path()).is_err());
     }
 
     #[test]
