@@ -8,9 +8,12 @@ sha256_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum 2>/dev/nul
 state="${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/ccid-channel"
 mkdir -p "$state" 2>/dev/null || true
 chan=
+CCID_FETCH
 channel_url="${CIDR_CHANNEL_URL:-${CCID_CHANNEL_URL:-}}"
 if [ -n "$channel_url" ]; then
-  chan=$(curl -q --fail --silent --show-error --location --max-time 30 --retry 3 -H "Authorization: token $CCID_FORGE_TOKEN" "$channel_url" 2>/dev/null || true)
+  answer=$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ccid-channel.XXXXXX")
+  if ccid_get "$answer" "$channel_url" --max-time 30 -H "Authorization: token $CCID_FORGE_TOKEN"; then chan=$(cat "$answer"); fi
+  rm -f "$answer"
   if [ -n "$chan" ] && part=$(mktemp "$state/last-good.json.XXXXXX" 2>/dev/null); then if printf '%s' "$chan" > "$part" 2>/dev/null; then mv -f "$part" "$state/last-good.json" 2>/dev/null || rm -f "$part" || true; else rm -f "$part" || true; fi; fi
 fi
 # A forge that does not answer must not stop a job: the last channel this runner saw is used.
@@ -52,7 +55,7 @@ fetch_tool() {
       [ -n "$base" ] || { echo "$name $revision is not provisioned and the runner names no package base to fetch it from" >&2; exit 2; }
       # mv -f below replaces even a 0555 stale copy atomically; removing it first would open a window where a concurrent job fails its digest check.
       part=$(mktemp "$tool.XXXXXX")
-      curl -q --fail --silent --show-error --location "$base/$revision/$name-$triple" --output "$part"
+      ccid_get "$part" "$base/$revision/$name-$triple"
       [ "$(sha256_of "$part")" = "$sha256" ] || { rm -f "$part"; echo "$name $revision from $base does not match sha256 $sha256" >&2; exit 2; }
       chmod 0555 "$part"
       mv -f "$part" "$tool"

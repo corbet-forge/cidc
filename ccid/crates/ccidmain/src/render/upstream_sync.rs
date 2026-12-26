@@ -109,7 +109,7 @@ fn read(repo: &Path) -> Result<Option<Declaration>> {
 }
 
 /// `template` with the line that holds only `marker` replaced by `body`, indented to match.
-fn splice(template: &str, marker: &str, body: &str) -> Result<String> {
+pub(super) fn splice(template: &str, marker: &str, body: &str) -> Result<String> {
     let mut out = String::new();
     let mut found = false;
     for line in template.split_inclusive('\n') {
@@ -138,8 +138,7 @@ fn splice(template: &str, marker: &str, body: &str) -> Result<String> {
 
 /// The check step: the shim that finds the centrally chosen ccid, handing over to `job-run` on the local merge.
 fn check_step(templates: &Templates, job: &str, class: &str) -> Result<String> {
-    let shim = templates
-        .forgejo_shim
+    let shim = super::with_fetch(templates.forgejo_shim)
         .replace("CCID_JOB", job)
         .replace("CCID_CLASS", class);
     let mut out = String::new();
@@ -200,11 +199,15 @@ pub(super) fn outputs(
         .replace("CCID_SYNC_URL", &declaration.url)
         .replace("CCID_SYNC_UPSTREAM_BRANCH", &declaration.branch);
     let workflow = splice(&workflow, "CCID_SYNC_CHECK", step.trim_end_matches('\n'))?;
-    let workflow = splice(&workflow, "CCID_SYNC_MERGE", templates.upstream_sync_merge)?;
+    let workflow = splice(
+        &workflow,
+        "CCID_SYNC_MERGE",
+        &super::with_fetch(templates.upstream_sync_merge),
+    )?;
     let workflow = splice(
         &workflow,
         "CCID_SYNC_PUBLISH",
-        templates.upstream_sync_publish,
+        &super::with_fetch(templates.upstream_sync_publish),
     )?;
     if !workflow.starts_with(MARKER) {
         return Err(failure("The upstream sync template lost its marker"));

@@ -10,6 +10,8 @@ use std::{
 };
 
 mod cached_fetch;
+#[cfg(all(test, unix))]
+mod fetch_tests;
 pub mod pipeline;
 mod release;
 mod retired;
@@ -145,6 +147,16 @@ impl Templates {
     }
 }
 
+/// `body` with `render/fetch.sh` where a line of it says `CCID_FETCH`. A previous body has no such line.
+fn with_fetch(body: &str) -> String {
+    upstream_sync::splice(
+        body,
+        "CCID_FETCH",
+        include_str!("render/fetch.sh").trim_end(),
+    )
+    .unwrap_or_else(|_| body.to_owned())
+}
+
 /// A declared template transition. A template change alters the committed
 /// adapters of every repository that renders it, and `render --check` (also
 /// inside `job-run`) compares them byte for byte, so a release with a changed
@@ -154,11 +166,10 @@ impl Templates {
 /// and reports it as transitional, and `render` writes the current body, so a
 /// repository moves at its next normal render.
 ///
-/// The window is bounded by generation, not by date: at most one previous
-/// body per template (the one the channel's release renders), and at most
-/// [`MAX_TRANSITIONS`] in all. A later change of the same template replaces
-/// `previous` with the then-released body, so a render two changes behind
-/// drifts. Remove a transition once the fleet has re-rendered.
+/// The window is bounded by generation, not by date: a previous body for what
+/// the channel's release renders, an older one only while repositories still
+/// carry it, and at most [`MAX_TRANSITIONS`] in all. Remove a transition once
+/// the fleet has re-rendered.
 struct Transition {
     template: Template,
     /// The release whose renders carry `previous`.
@@ -172,7 +183,7 @@ const TRANSITIONS: &[Transition] = &[
         since: "662542f5b4d1533ce432e8089235388410ecc659",
         previous: include_str!("render/previous/check-shell.nix"),
     },
-    // A cached ccid whose sha256 differs from the channel entry is fetched again, not fatal.
+    // A cached ccid whose sha256 differs from the channel entry is fetched again, not fatal. Most repositories still carry this one.
     Transition {
         template: Template::ForgejoShim,
         since: "064471ebaa4f2d9fe878621e264a7e107bab7014",
@@ -184,17 +195,37 @@ const TRANSITIONS: &[Transition] = &[
         since: "064471ebaa4f2d9fe878621e264a7e107bab7014",
         previous: include_str!("render/previous/tools.sh"),
     },
-    // R54: the merge commit of an upstream sync carries the `Upstream-Sync:` trailer.
+    // Downloads of the rendered shell texts are tried again after any failure (`render/fetch.sh`). The bodies 0.1.5 renders.
+    Transition {
+        template: Template::ForgejoShim,
+        since: "f33c6be523257d7a02b8a73755c082b4cdc07606",
+        previous: include_str!("render/previous/forgejo-shim-0.1.5.yml"),
+    },
+    Transition {
+        template: Template::PipelineTools,
+        since: "f33c6be523257d7a02b8a73755c082b4cdc07606",
+        previous: include_str!("render/previous/tools-0.1.5.sh"),
+    },
+    Transition {
+        template: Template::ForgejoSteps,
+        since: "f33c6be523257d7a02b8a73755c082b4cdc07606",
+        previous: include_str!("render/previous/forgejo-steps.yml"),
+    },
     Transition {
         template: Template::UpstreamSyncMerge,
-        since: "376f6066ac2e3e071cf110d39b43a6a75f425090",
+        since: "f33c6be523257d7a02b8a73755c082b4cdc07606",
         previous: include_str!("render/previous/upstream-sync-merge.sh"),
+    },
+    Transition {
+        template: Template::UpstreamSyncPublish,
+        since: "f33c6be523257d7a02b8a73755c082b4cdc07606",
+        previous: include_str!("render/previous/upstream-sync-publish.sh"),
     },
 ];
 
-/// Every combination of declared transitions is one render: the cap keeps
-/// `render --check` at most 2^4 renders.
-const MAX_TRANSITIONS: usize = 4;
+/// Every combination of declared transitions, at most one a template, is one
+/// render: the cap keeps `render --check` at most 2^8 renders.
+const MAX_TRANSITIONS: usize = 8;
 const _: () = assert!(TRANSITIONS.len() <= MAX_TRANSITIONS);
 
 /// `[check_shell]` opts a repository in. The table is intentionally empty:
@@ -558,7 +589,7 @@ fn render_outputs_with_stamp(
         repo,
         parsed,
         GENERATED_MARKER,
-        templates.pipeline_tools,
+        &with_fetch(templates.pipeline_tools),
     )?);
     // No workflow ccid writes maps a registry, provider or signing credential as an Actions secret (a fetch key named like one is refused
     // here too): those live in a host unit that a job only starts.
@@ -1309,6 +1340,14 @@ fn transitions(
             .filter(|(index, _)| mask & (1 << index) != 0)
             .map(|(_, transition)| transition)
             .collect();
+        // Two bodies of one template are alternatives, never combined.
+        if declared.iter().enumerate().any(|(index, one)| {
+            declared[..index]
+                .iter()
+                .any(|other| other.template == one.template)
+        }) {
+            continue;
+        }
         let templates = declared
             .iter()
             .fold(Templates::CURRENT, |templates, transition| {
@@ -1514,8 +1553,7 @@ fn forgejo_workflow(
         previous = Some(plan.job.as_str());
         out.push_str("    steps:\n");
         if central {
-            let mut shim = templates
-                .forgejo_shim
+            let mut shim = with_fetch(templates.forgejo_shim)
                 .replace("CCID_JOB", &plan.job)
                 .replace("CCID_CLASS", plan.runs_on.as_deref().unwrap_or("light"));
             if !plan.fetch_keys.is_empty() || !plan.fetch_tokens.is_empty() {
@@ -1544,8 +1582,7 @@ fn forgejo_workflow(
             continue;
         }
         out.push_str(
-            &templates
-                .forgejo_steps
+            &with_fetch(templates.forgejo_steps)
                 .replace("CCID_TOOL_REVISION", tool_revision)
                 .replace(
                     "CCID_TOOL_SHA_LINE",
@@ -1811,14 +1848,15 @@ mod tests {
     }
 
     #[test]
-    fn declared_transitions_are_bounded_to_one_previous_body_per_template() {
+    fn declared_transitions_are_bounded_and_each_names_its_own_body() {
         assert!(TRANSITIONS.len() <= MAX_TRANSITIONS);
         for (index, transition) in TRANSITIONS.iter().enumerate() {
             assert!(
                 TRANSITIONS[..index]
                     .iter()
-                    .all(|earlier| earlier.template != transition.template),
-                "{} declares two previous bodies",
+                    .all(|earlier| (earlier.template, earlier.previous)
+                        != (transition.template, transition.previous)),
+                "{} declares one previous body twice",
                 transition.template.file()
             );
             assert_ne!(

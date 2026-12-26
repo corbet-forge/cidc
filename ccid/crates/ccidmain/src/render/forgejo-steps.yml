@@ -66,6 +66,7 @@ CCID_TOOL_SHA_LINE        run: |
           fi
           git clean --quiet -ffdx
           : "${CCID_TOOL_ROOT:?the runner must provide CCID_TOOL_ROOT}"
+          CCID_FETCH
           triple="${CCID_TOOL_TRIPLE:-$(uname -m)-unknown-linux-gnu}"
           tool="$CCID_TOOL_ROOT/ccid/$CCID_REVISION/$triple/ccid"
           # A runner without the declared tool fetches the pinned release by hash: CCID_TOOL_URL (runner environment) is the package base, the digest comes from the manifest.
@@ -73,7 +74,7 @@ CCID_TOOL_SHA_LINE        run: |
             mkdir -p "$(dirname "$tool")"
             # Concurrent jobs fetch the same release: each into a temp file of its own, the rename is atomic and the content is the pinned digest either way.
             part=$(mktemp "$tool.XXXXXX")
-            curl --fail --silent --show-error --location "$CCID_TOOL_URL/$CCID_REVISION/ccid-$triple" --output "$part"
+            ccid_get "$part" "$CCID_TOOL_URL/$CCID_REVISION/ccid-$triple"
             echo "$CCID_TOOL_SHA256  $part" | sha256sum --check --strict
             chmod 0555 "$part"
             mv -f "$part" "$tool"

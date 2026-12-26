@@ -6,11 +6,11 @@ method=GET; out=; wfmt=; data=; url=; fail=0; auth=no
 while [ $# -gt 0 ]; do
   case "$1" in
     -X) method=$2; shift 2 ;;
-    -o) out=$2; shift 2 ;;
-    -w) wfmt=$2; shift 2 ;;
+    -o|--output) out=$2; shift 2 ;;
+    -w|--write-out) wfmt=$2; shift 2 ;;
     -H) case "$2" in Authorization:*) auth=yes ;; esac; shift 2 ;;
     --data-binary) data=$2; shift 2 ;;
-    --max-time|--retry) shift 2 ;;
+    --max-time|--connect-timeout|--retry) shift 2 ;;
     --fail) fail=1; shift ;;
     -*) shift ;;
     *) url=$1; shift ;;
@@ -39,7 +39,8 @@ case "$method $path" in
     status=201; reply=$data ;;
   *) status=404; reply='{"message":"unrouted"}' ;;
 esac
-if [ "$fail" = 1 ] && [ "$status" -ge 400 ]; then exit 22; fi
-if [ -n "$out" ]; then printf '%s' "$reply" > "$out"; else printf '%s' "$reply"; fi
+code=0
+if [ "$fail" = 1 ] && [ "$status" -ge 400 ]; then code=22
+elif [ -n "$out" ]; then printf '%s' "$reply" > "$out"; else printf '%s' "$reply"; fi
 [ -z "$wfmt" ] || printf '%s' "${wfmt//%\{http_code\}/$status}"
-exit 0
+exit "$code"

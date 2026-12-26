@@ -20,8 +20,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 /// One job of the workflow: its shim step. The release job's step has an id: the outputs are read from it.
 fn job(templates: &Templates, name: &str, label: &str, build: &str) -> String {
-    let step = templates
-        .forgejo_shim
+    let step = super::with_fetch(templates.forgejo_shim)
         .replace("CCID_JOB", name)
         .replace("CCID_CLASS", label);
     if name != build {

@@ -18,12 +18,16 @@ case "$SYNC_UPSTREAM_URL" in https://*/*/*.git) ;; *) fail "the declared upstrea
 up_slug=${SYNC_UPSTREAM_URL#https://*/}
 up_slug=${up_slug%.git}
 served="${SYNC_SERVER%/}/$up_slug.git"
-api() { # url: the body of a successful answer, from the repository this job runs for (the job token reaches this repository only)
-  curl --fail --silent --show-error --location --max-time 60 --retry 3 -H "Authorization: token $SYNC_TOKEN" "$1"
+CCID_FETCH
+ccid_read() { # url [curl options]: the body of a successful answer on stdout, whole or not at all
+  body_file=$(mktemp)
+  if ccid_get "$body_file" "$@" --max-time 60; then cat "$body_file"; rm -f "$body_file"; else rm -f "$body_file"; return 1; fi
+}
+api() { # url: from the repository this job runs for (the job token reaches this repository only)
+  ccid_read "$1" -H "Authorization: token $SYNC_TOKEN"
 }
 up_api() { # url: the same for the upstream, which is another repository: anonymously first (a public upstream), then with the job token
-  curl --fail --silent --location --max-time 60 --retry 3 "$1" 2>/dev/null \
-    || curl --fail --silent --show-error --location --max-time 60 --retry 3 -H "Authorization: token $SYNC_TOKEN" "$1"
+  ccid_read "$1" 2>/dev/null || ccid_read "$1" -H "Authorization: token $SYNC_TOKEN"
 }
 
 # 1. Only a commit whose own CI run is green may travel. The question goes to the forge that hosts the upstream.
