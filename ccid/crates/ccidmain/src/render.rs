@@ -45,11 +45,12 @@ enum Template {
     UpstreamSyncPublish,
     ReleaseWorkflow,
     PipelineTools,
+    ReleaseHistory,
 }
 
 impl Template {
     #[cfg(test)]
-    const ALL: [Template; 9] = [
+    const ALL: [Template; 10] = [
         Template::ForgejoSteps,
         Template::ForgejoShim,
         Template::ForgejoArchive,
@@ -59,6 +60,7 @@ impl Template {
         Template::UpstreamSyncPublish,
         Template::ReleaseWorkflow,
         Template::PipelineTools,
+        Template::ReleaseHistory,
     ];
 
     /// The template's file under `crates/ccidmain/src/render/`.
@@ -73,6 +75,7 @@ impl Template {
             Template::UpstreamSyncPublish => "upstream-sync-publish.sh",
             Template::ReleaseWorkflow => "release-workflow.yml",
             Template::PipelineTools => "pipeline/tools.sh",
+            Template::ReleaseHistory => "the release jobs' source step",
         }
     }
 }
@@ -90,6 +93,8 @@ struct Templates {
     upstream_sync_publish: &'static str,
     release_workflow: &'static str,
     pipeline_tools: &'static str,
+    /// Not empty: a release job fetches the whole history. Empty for the form before that, so a previous render is known.
+    release_history: &'static str,
     /// The inventory as releases before the retirement of `scheduler = "remote"` wrote it: remote jobs recorded.
     /// Only a check at schemas 1 and 2 renders it, to recognise a committed inventory of that kind.
     remote_inventory: bool,
@@ -106,6 +111,7 @@ impl Templates {
         upstream_sync_publish: include_str!("render/upstream-sync-publish.sh"),
         release_workflow: include_str!("render/release-workflow.yml"),
         pipeline_tools: include_str!("render/pipeline/tools.sh"),
+        release_history: "whole",
         remote_inventory: false,
     };
 
@@ -127,6 +133,7 @@ impl Templates {
             Template::UpstreamSyncPublish => self.upstream_sync_publish,
             Template::ReleaseWorkflow => self.release_workflow,
             Template::PipelineTools => self.pipeline_tools,
+            Template::ReleaseHistory => self.release_history,
         }
     }
 
@@ -141,6 +148,7 @@ impl Templates {
             Template::UpstreamSyncPublish => &mut self.upstream_sync_publish,
             Template::ReleaseWorkflow => &mut self.release_workflow,
             Template::PipelineTools => &mut self.pipeline_tools,
+            Template::ReleaseHistory => &mut self.release_history,
         };
         *slot = body;
         self
@@ -221,11 +229,17 @@ const TRANSITIONS: &[Transition] = &[
         since: "f33c6be523257d7a02b8a73755c082b4cdc07606",
         previous: include_str!("render/previous/upstream-sync-publish.sh"),
     },
+    // The jobs of a release fetch the whole history and the tags since 0.1.2, which declared no transition for it.
+    Transition {
+        template: Template::ReleaseHistory,
+        since: "f9911bb85275f0c3611f8c7a74c2b9901519fec7",
+        previous: "",
+    },
 ];
 
 /// Every combination of declared transitions, at most one a template, is one
-/// render: the cap keeps `render --check` at most 2^8 renders.
-const MAX_TRANSITIONS: usize = 8;
+/// render: the cap keeps `render --check` at most 2^9 renders.
+const MAX_TRANSITIONS: usize = 9;
 const _: () = assert!(TRANSITIONS.len() <= MAX_TRANSITIONS);
 
 /// `[check_shell]` opts a repository in. The table is intentionally empty:
@@ -590,6 +604,9 @@ fn render_outputs_with_stamp(
         parsed,
         GENERATED_MARKER,
         &with_fetch(templates.pipeline_tools),
+        pipeline::Generated {
+            whole_history: !templates.release_history.is_empty(),
+        },
     )?);
     // No workflow ccid writes maps a registry, provider or signing credential as an Actions secret (a fetch key named like one is refused
     // here too): those live in a host unit that a job only starts.

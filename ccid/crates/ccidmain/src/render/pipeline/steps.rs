@@ -29,8 +29,9 @@ pub(super) fn source_step() -> Step {
 /// [`source_step`] for a job of a release: the whole history of the commit and every tag. A repository may name or check its
 /// version from them, and a check that cannot see them is skipped or answers wrongly; the step fails instead when it cannot
 /// have them. The tags come from the forge itself: a runner's local copy can lag behind.
-pub(super) fn release_source_step() -> Step {
-    fetching_step(true)
+/// `whole_history` is false only for a previous render (see `render::Transition`).
+pub(super) fn release_source_step(whole_history: bool) -> Step {
+    fetching_step(whole_history)
 }
 
 fn fetching_step(history: bool) -> Step {

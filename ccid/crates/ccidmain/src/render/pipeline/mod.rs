@@ -247,11 +247,19 @@ pub(crate) fn is_pipeline_workflow(rendered: &str) -> bool {
 }
 
 /// The files the pipeline renders with the tools-step body `tools_body` (a declared previous body during a transition check); nothing for a repository without `[deliver]` and `[publish]`.
+/// The parts of the workflows that are written in Rust and have changed since the last release, so that a render
+/// check can still write them as they were.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Generated {
+    pub(crate) whole_history: bool,
+}
+
 pub(crate) fn outputs_with_tools_body(
     repo: &Path,
     parsed: &crate::Manifest,
     marker: &str,
     tools_body: &str,
+    generated: Generated,
 ) -> Result<BTreeMap<PathBuf, String>> {
     let mut outputs = BTreeMap::new();
     let programs = decl::release(repo)?;
@@ -309,6 +317,7 @@ pub(crate) fn outputs_with_tools_body(
                 config,
                 programs,
                 tools_body,
+                generated,
             )?);
         }
     }
