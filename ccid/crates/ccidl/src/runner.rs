@@ -844,6 +844,27 @@ mod tests {
         drop(waiting);
     }
 
+    /// The wait behind a gate ends when the command starts, not when it ends.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_admitted_command_that_stands_still_is_ended() {
+        let folder = tempfile::tempdir().unwrap();
+        let mark = folder.path().join("started");
+        let mut runner = Runner::new(
+            folder.path().into(),
+            Environment::from([("PATH".into(), std::env::var_os("PATH").unwrap())]),
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        runner.quiet = Duration::from_secs(3);
+        let gate = crate::wait::gate("admission", "admission", &mark);
+        let script = r#": >"$0"; sleep 30"#;
+        let command = ["sh", "-c", script, mark.to_str().unwrap()];
+        let error = runner.run(&crate::strings(&command), false).unwrap_err();
+        assert!(error.to_string().contains("ended as stuck"), "{error}");
+        drop(gate);
+    }
+
     #[test]
     fn a_cleanup_has_its_grace_from_the_interrupt_or_the_passed_limit() {
         let start = Instant::now();

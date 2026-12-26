@@ -364,6 +364,8 @@ fn gate_ended() -> Option<Duration> {
         let pending = gate.as_mut()?;
         if pending.mark.exists() {
             let pending = gate.take()?;
+            // The command runs: from here on it can stand still like any other.
+            stand(false);
             let waited = pending.since.elapsed();
             return pending.end(waited);
         }
@@ -377,8 +379,9 @@ fn gate_ended() -> Option<Duration> {
 
 impl Drop for Gate {
     fn drop(&mut self) {
-        stand(false);
+        // Still pending: the wait did not end while the command was polled.
         if let Some(pending) = GATE.with(|gate| gate.borrow_mut().take()) {
+            stand(false);
             // Nobody polled: the mark's time says when the wait ended, and without a mark it never did.
             let waited = std::fs::metadata(&pending.mark)
                 .and_then(|meta| meta.modified())
