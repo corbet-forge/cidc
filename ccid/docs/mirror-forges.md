@@ -1,7 +1,7 @@
 # Mirror forges run no CI
 
 A repository lives on one primary forge. Its copies on other forges (GitHub, GitLab, Bitbucket) are mirrors.
-The operating model (the ccid wiki page `Operating-model`) binds ccid to three rules about them:
+The [operating model](operating-model.md) binds ccid to three rules about them:
 
 | ID | Rule |
 |---|---|
