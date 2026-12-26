@@ -2,6 +2,8 @@ set -eu
 # Our tools are chosen centrally, as the check shim chooses ccid (CCID_CHANNEL_URL, CCID_TOOL_ROOT): `ccid` is the channel's own release, every other tool a member (`tools.<name>`).
 # A tool is fetched by the digest the channel names and checked on EVERY run. CIDR_* and CIDD_* names win over the CCID_* ones (read for one release cycle more).
 triple="${CCID_TOOL_TRIPLE:-$(uname -m)-unknown-linux-gnu}"
+# The aarch64 Linux releases are static musl binaries, and the channel names their digests under `systems`, never in `sha256`.
+[ "$triple" != aarch64-unknown-linux-gnu ] || triple=aarch64-unknown-linux-musl
 class='CCID_CLASS'
 # The sha256 of a file, with the tool the runner has: GNU sha256sum, or shasum on a BSD userland. An unreadable file gives an empty answer, which equals no digest.
 sha256_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum 2>/dev/null <"$1"; else shasum -a 256 2>/dev/null <"$1"; fi | cut -d' ' -f1; }
@@ -35,16 +37,16 @@ fetch_tool() {
   if [ -n "$chan" ]; then
     if [ "$name" = ccid ]; then
       revision=$(printf '%s' "$chan" | jq -r --arg c "$class" '(.classes[$c] // .default).revision')
-      sha256=$(printf '%s' "$chan" | jq -r --arg c "$class" '(.classes[$c] // .default).sha256')
+      sha256=$(printf '%s' "$chan" | jq -r --arg c "$class" --arg s "$triple" '(.classes[$c] // .default) | if $s == "aarch64-unknown-linux-musl" then .systems[$s] else .sha256 end')
     else
       revision=$(printf '%s' "$chan" | jq -r --arg c "$class" --arg t "$name" '(.tools[$t].classes[$c] // .tools[$t].default // {}).revision // empty')
-      sha256=$(printf '%s' "$chan" | jq -r --arg c "$class" --arg t "$name" '(.tools[$t].classes[$c] // .tools[$t].default // {}).sha256 // empty')
+      sha256=$(printf '%s' "$chan" | jq -r --arg c "$class" --arg t "$name" --arg s "$triple" '(.tools[$t].classes[$c] // .tools[$t].default // {}) | if $s == "aarch64-unknown-linux-musl" then .systems[$s] // empty else .sha256 // empty end')
     fi
   else
     revision=$pinned_revision; sha256=$pinned_sha
   fi
   { [ -n "$revision" ] && [ "$revision" != null ]; } || { echo "no $name release is selected (channel unreachable or without a $name entry, and no pinned revision)" >&2; exit 2; }
-  { [ -n "$sha256" ] && [ "$sha256" != null ]; } || { echo "the channel names no sha256 for $name $revision: refusing to run an unverified binary" >&2; exit 2; }
+  { [ -n "$sha256" ] && [ "$sha256" != null ]; } || { echo "the channel names no sha256 for $name $revision on the system $triple: refusing to run an unverified binary" >&2; exit 2; }
   tool="$root/$name/$revision/$triple/$name"
   # A cached copy whose digest has moved on (the release re-published under the same revision) is fetched again, not fatal: the download is verified as usual and renamed over it atomically below, so a fresh mismatch still refuses. Without a package base the check further down refuses it as before.
   if [ ! -x "$tool" ] || { [ "$(sha256_of "$tool")" != "$sha256" ] && [ -n "$base" ]; }; then

@@ -890,6 +890,53 @@ mod shim_runs {
             .contains("job-run --job verify"));
     }
 
+    /// A runner of another processor, as `uname -m` says it: the aarch64 binary is a musl one, and only the row's
+    /// `systems` entry names its digest.
+    #[test]
+    fn an_aarch64_runner_takes_its_own_digest_or_is_refused_naming_the_system() {
+        const ARM: &str = "aarch64-unknown-linux-musl";
+        let runner = Runner::new();
+        let bytes = fake_ccid("arm");
+        let tool = runner
+            .tool_root()
+            .join(format!("ccid/{REVISION}/{ARM}/ccid"));
+        write_tool(&tool, &bytes);
+        let stubs = runner.dir.path().join("stubs");
+        write_tool(&stubs.join("uname"), b"#!/bin/sh\necho aarch64\n");
+        let channel = runner.dir.path().join("channel.json");
+        let run = |row: String| {
+            fs::write(&channel, row).unwrap();
+            let mut command = runner.command();
+            let path = std::env::var_os("PATH").unwrap();
+            let path = std::env::join_paths(
+                std::iter::once(stubs.clone()).chain(std::env::split_paths(&path)),
+            )
+            .unwrap();
+            command
+                .env_remove("CCID_TOOL_TRIPLE")
+                .env("PATH", path)
+                .env("CCID_CHANNEL_URL", format!("file://{}", channel.display()));
+            command.output().unwrap()
+        };
+        // The row's `sha256` is the x86_64 binary's, even when the file here happens to have that digest.
+        let refused = run(channel_naming(REVISION, &bytes));
+        assert_eq!(refused.status.code(), Some(2), "{}", text(&refused));
+        assert!(
+            text(&refused).contains(&format!("on the system {ARM}"))
+                || text(&refused).contains(&format!("for the system {ARM}")),
+            "{}",
+            text(&refused)
+        );
+        assert_eq!(ran(&tool), None, "a binary without a digest ran");
+        let found = run(format!(
+            "{{\"default\":{{\"revision\":\"{REVISION}\",\"sha256\":\"{}\",\"systems\":{{\"{ARM}\":\"{}\"}}}}}}",
+            "0".repeat(64),
+            digest(&bytes)
+        ));
+        assert!(found.status.success(), "{}", text(&found));
+        assert!(ran(&tool).unwrap().contains("job-run --job verify"));
+    }
+
     const OTHER: &str = "1111111111111111111111111111111111111111";
 
     fn channel_naming(revision: &str, bytes: &[u8]) -> String {
