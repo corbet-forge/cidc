@@ -9,9 +9,26 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The programs the tests need lie where the caller has them: a runner holds none in /usr/bin.
+/// The programs these tests start, found where the caller has them (a runner holds none in /usr/bin) and linked into
+/// one folder: the caller's whole PATH would bring the machine's own `cida` into tests that count their waits.
 fn system_path() -> String {
-    std::env::var("PATH").unwrap()
+    static PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("waiting-tools");
+        fs::create_dir_all(&folder).unwrap();
+        let path = std::env::var_os("PATH").unwrap();
+        for tool in ["bash", "cat", "flock", "git", "sh", "sleep", "true"] {
+            let found = std::env::split_paths(&path)
+                .map(|directory| directory.join(tool))
+                .find(|program| program.is_file())
+                .unwrap_or_else(|| panic!("{tool} is not on PATH"));
+            let new = folder.join(format!(".{tool}-{}", std::process::id()));
+            std::os::unix::fs::symlink(found, &new).unwrap();
+            fs::rename(new, folder.join(tool)).unwrap();
+        }
+        format!("{}:/usr/bin:/bin", folder.display())
+    })
+    .clone()
 }
 
 #[test]
