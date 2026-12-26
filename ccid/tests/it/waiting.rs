@@ -82,7 +82,6 @@ fn check(repo: &std::path::Path, outside: &std::path::Path, name: &str, limit: u
         .env("PATH", format!("{}:{}", outside.display(), system_path()))
         .env("CI_TIMEOUT", limit.to_string())
         .env_remove("HEAVY_LOCK_HELD")
-        .env_remove("CIDA_ADMIT_SHARED_DIR")
         .env_remove("CIDA_ADMIT_HELD")
         .env_remove("CCID_TIMES");
     command
@@ -409,7 +408,6 @@ fn cached(
         .env("CI_TIMEOUT", LIMIT.to_string())
         .env("CCID_RESULT_CACHE", store)
         .env_remove("HEAVY_LOCK_HELD")
-        .env_remove("CIDA_ADMIT_SHARED_DIR")
         .env_remove("CIDA_ADMIT_HELD")
         .env_remove("CCID_TIMES");
     (repo, command)
