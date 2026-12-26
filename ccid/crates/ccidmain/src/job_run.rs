@@ -297,6 +297,7 @@ pub fn claim_slot(base: &Path, slots: usize, pid: u32, pace: &Pace) -> Result<Pa
     fs::create_dir_all(base)?;
     let deadline = Instant::now() + pace.slot_timeout;
     let host = Host::real();
+    let mut waiting = None;
     loop {
         for n in 1..=slots {
             let lock = base.join(format!("slot-{n}.lock"));
@@ -336,6 +337,13 @@ pub fn claim_slot(base: &Path, slots: usize, pid: u32, pace: &Pace) -> Result<Pa
                 base.display()
             )));
         }
+        waiting.get_or_insert_with(|| {
+            ccidl::wait::begin(
+                "source-slot",
+                format!("a free source slot under {}", base.display()),
+                None,
+            )
+        });
         sleep(pace.slot_poll);
     }
 }
@@ -1157,7 +1165,16 @@ fn bounded_fetch(command: &mut Command) -> Result<Fetched> {
             }
         })
     });
+    // Cargo says when it waits for a lock; its next line says that it has it.
+    let mut waiting = None;
     let status = loop {
+        if locked.load(std::sync::atomic::Ordering::SeqCst) {
+            waiting.get_or_insert_with(|| {
+                ccidl::wait::begin("cargo-lock", "the lock cargo's fetch waits for", None)
+            });
+        } else {
+            waiting = None;
+        }
         if let Some(status) = child.try_wait()? {
             break status;
         }
@@ -1944,6 +1961,7 @@ pub fn run(options: &Options, pace: &Pace) -> Result<ExitCode> {
     if token.is_none() && options.local.is_none() {
         return Err(failure("CCID_FORGE_TOKEN (the job token) is required"));
     }
+    let times = JobTimes::start(&options.job)?;
     let exe = std::env::current_exe()?;
     eprintln!(
         "ccid job-run: tool revision {} for {} at {}",
@@ -1997,6 +2015,7 @@ pub fn run(options: &Options, pace: &Pace) -> Result<ExitCode> {
                 .map(|(token, dir)| (token.as_str(), dir.as_path())),
             fetch_command,
             pace,
+            times.file.path(),
         );
     }
     // A Renovate pull request whose lock-file update failed carries a failing `renovate/artifacts` status on its head commit; its manifest and its lock disagree, so every check would fail
@@ -2094,7 +2113,47 @@ pub fn run(options: &Options, pace: &Pace) -> Result<ExitCode> {
         Some((&token, &dir)),
         fetch_command,
         pace,
+        times.file.path(),
     )
+}
+
+/// The job's one line about its time, when it ends: what it waited itself and what its checks told in the file.
+struct JobTimes {
+    job: String,
+    since: Instant,
+    file: tempfile::NamedTempFile,
+}
+
+impl JobTimes {
+    fn start(job: &str) -> Result<Self> {
+        Ok(Self {
+            job: job.to_owned(),
+            since: Instant::now(),
+            file: tempfile::Builder::new().prefix("ccid-times-").tempfile()?,
+        })
+    }
+}
+
+impl Drop for JobTimes {
+    fn drop(&mut self) {
+        for line in fs::read_to_string(self.file.path())
+            .unwrap_or_default()
+            .lines()
+        {
+            if let Ok(waits) = serde_json::from_str(line) {
+                ccidl::wait::add_seconds(&waits);
+            }
+        }
+        eprintln!(
+            "ccid job-run: job {}: {}",
+            self.job,
+            ccidl::wait::line(
+                self.since.elapsed(),
+                &ccidl::wait::ledger(),
+                ccidl::wait::cpu_seconds()
+            )
+        );
+    }
 }
 
 /// Run the declared job command after the source is staged. One definition for the scheduler
@@ -2106,9 +2165,11 @@ fn execute_job(
     push: Option<(&str, &Path)>,
     fetch_command: Option<String>,
     pace: &Pace,
+    times: &Path,
 ) -> Result<ExitCode> {
     let manifest = Path::new(".ci/ccid.toml");
     let mut extra = command_environment(&plan, options, exe);
+    extra.insert(ccidl::wait::TIMES_ENV.into(), times.display().to_string());
     // Fleet data rides on the release channel the shim fetched; only `fleet = true` checks need
     // it, and they fail closed without it, so a missing or invalid copy never stops the job here.
     if let Some(path) =

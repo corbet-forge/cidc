@@ -496,6 +496,45 @@ fn provide_release_fleet(environment: &mut Environment) {
     }
 }
 
+/// Since when the next check's time counts: what a run waited before its first check is that check's.
+struct CheckClock {
+    at: std::time::SystemTime,
+    since: Instant,
+    waits: ccidl::wait::Ledger,
+    cpu: Option<f64>,
+}
+
+impl CheckClock {
+    fn start() -> Self {
+        Self {
+            at: std::time::SystemTime::now(),
+            since: Instant::now(),
+            waits: ccidl::wait::ledger(),
+            cpu: ccidl::wait::cpu_seconds(),
+        }
+    }
+
+    /// The check's times, as an event: in its receipt, a caller reads them for the verdict record.
+    fn tell(&mut self, check: &str) {
+        let now = Self::start();
+        let waits = ccidl::wait::since(&self.waits);
+        let waiting: BTreeMap<&String, f64> = waits
+            .iter()
+            .map(|(cause, waited)| (cause, waited.as_secs_f64()))
+            .collect();
+        event(json!({
+            "event": "check-time",
+            "check": check,
+            "at": self.at.duration_since(std::time::UNIX_EPOCH).map_or(0, |at| at.as_secs()),
+            "total_seconds": self.since.elapsed().as_secs_f64(),
+            "waiting_seconds": ccidl::wait::total(&waits).as_secs_f64(),
+            "waiting": waiting,
+            "cpu_seconds": self.cpu.zip(now.cpu).map(|(from, to)| to - from),
+        }));
+        *self = now;
+    }
+}
+
 #[derive(Default)]
 struct CheckContext<'a> {
     verified_commit: Option<&'a str>,
@@ -518,6 +557,9 @@ fn run_checks_inner(
         stable_archive,
     } = context;
     let archive = verified_commit.is_some();
+    // The outermost run of an invocation reports what it waited (docs/execution.md, "Waiting").
+    let _report = (!plan).then(ccidl::wait::report);
+    let mut clock = CheckClock::start();
     let root = repo.canonicalize()?;
     let manifest_path = manifest;
     let (manifest, bytes) = load_manifest(&root, manifest)?;
@@ -554,8 +596,12 @@ fn run_checks_inner(
         "CCID_CACHE_CHILD",
         "CCID_CACHE_REPLAY_ONLY",
         skips::VARIABLE,
+        ccidl::wait::TIMES_ENV,
     ] {
         environment.remove(std::ffi::OsStr::new(key));
+    }
+    if cache_child {
+        cached::bound_work(&root, &mut environment);
     }
     // Never for the commands: what they start would announce itself in this run's place.
     let proving = proof_watch::take(&mut environment);
@@ -582,7 +628,8 @@ fn run_checks_inner(
         let requested = Instant::now()
             .checked_add(Duration::from_secs(budget(&environment)?.timeout))
             .ok_or_else(|| failure("Check deadline is out of range"))?;
-        let deadline = enclosing_deadline.map_or(requested, |limit| limit.min(requested));
+        let mut deadline = enclosing_deadline.map_or(requested, |limit| limit.min(requested));
+        let ceiling = ccidl::wait::ceiling(deadline);
         let mut measurements: Vec<serde_json::Value> = Vec::new();
         let mut bypassed = Vec::new();
         // All entrypoints (archive, manual jobs, push and direct checks) converge
@@ -594,6 +641,7 @@ fn run_checks_inner(
             }
             set(&mut environment, "CI_TIMEOUT", remaining.to_string());
             let check = &manifest.checks[name];
+            let before = ccidl::wait::ledger();
             if checks::cache_eligible(check) {
                 cached::run_cached_with_environment(
                     repo,
@@ -643,6 +691,11 @@ fn run_checks_inner(
                     },
                 )?;
             }
+            // What the run of this check waited is not taken from the checks after it.
+            let waited = ccidl::wait::total(&ccidl::wait::since(&before));
+            deadline = deadline
+                .checked_add(waited)
+                .map_or(deadline, |later| later.min(ceiling));
         }
         if !plan {
             let hits = measurements
@@ -667,9 +720,10 @@ fn run_checks_inner(
     let requested_deadline = Instant::now()
         .checked_add(Duration::from_secs(resources.timeout))
         .ok_or_else(|| failure("Check deadline is out of range"))?;
-    let deadline = enclosing_deadline.map_or(requested_deadline, |deadline| {
+    let mut deadline = enclosing_deadline.map_or(requested_deadline, |deadline| {
         deadline.min(requested_deadline)
     });
+    let ceiling = ccidl::wait::ceiling(deadline);
     let linker = value(&environment, "CI_LINKER").unwrap_or_else(|| "system".into());
     if !["system", "mold"].contains(&linker.as_str()) {
         return Err(failure("CI_LINKER must be system or mold"));
@@ -689,6 +743,7 @@ fn run_checks_inner(
     if cfg!(all(windows, not(feature = "windows-experimental"))) {
         return Err(failure("Windows check execution requires an experimental native build; process-tree cancellation remains unverified"));
     }
+    let before = ccidl::wait::ledger();
     // A target directory the caller named is that directory, waited for; the derived one is a pool, so
     // concurrent checks of one repository each get an instance instead of waiting for each other.
     let (target, lock) = if caller_target {
@@ -701,6 +756,11 @@ fn run_checks_inner(
         (target, lock)
     };
     admission::admit(&mut environment)?;
+    deadline = ccidl::wait::credit(
+        deadline,
+        ccidl::wait::total(&ccidl::wait::since(&before)),
+        ceiling,
+    );
     let resources = budget(&environment)?;
     set(
         &mut environment,
@@ -957,6 +1017,7 @@ fn run_checks_inner(
             runner.environment.remove(std::ffi::OsStr::new(&key));
         }
         let stopped = active.stop(&runner);
+        clock.tell(name);
         outcome.map_err(|error| failure(format!("check {name} failed: {error}")))?;
         stopped.map_err(|error| {
             failure(format!(

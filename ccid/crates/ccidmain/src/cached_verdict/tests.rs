@@ -408,6 +408,56 @@ fn nested_locks_are_read_and_keyed_by_their_path() {
         .starts_with("apps/cli/Cargo.lock:nested-dep:"));
 }
 
+/// The times in a record are told, never keyed: a record written before them reads as it was, under the same key.
+#[test]
+fn times_in_a_record_change_no_key_and_an_earlier_record_stays_a_record() {
+    let fixture = fixture("record-times");
+    let prepared = prepared(fixture.path(), &environment(), "verify");
+    let earlier = record_for(&prepared);
+    let written = serde_json::to_string(&earlier).unwrap();
+    assert!(!written.contains("\"time\""), "{written}");
+    let read: Record = serde_json::from_str(&written).unwrap();
+    read.validate(&prepared.key).unwrap();
+
+    let mut timed = earlier.clone();
+    timed.time = Some(Time {
+        total_seconds: 30,
+        waiting_seconds: 20,
+        waiting: BTreeMap::from([("heavy-eval".to_owned(), 20)]),
+        cpu_seconds: Some(8),
+    });
+    let read: Record = serde_json::from_slice(&serde_json::to_vec(&timed).unwrap()).unwrap();
+    assert_eq!(read, timed);
+    read.validate(&prepared.key).unwrap();
+    assert_eq!(read.key, earlier.key);
+    assert_eq!(
+        read.components.key_hex().unwrap(),
+        earlier.components.key_hex().unwrap()
+    );
+}
+
+/// Only the run that just happened tells its times: a receipt replayed from the result cache is an earlier run's.
+#[test]
+fn a_receipt_tells_the_times_of_a_run_begun_since() {
+    let folder = tempfile::tempdir().unwrap();
+    let results = folder.path().join(".ccid/results");
+    std::fs::create_dir_all(&results).unwrap();
+    std::fs::write(
+        results.join("verify.jsonl"),
+        "{\"event\":\"check-time\",\"check\":\"verify\",\"at\":100,\"total_seconds\":9.6,\"waiting_seconds\":4.2,\"waiting\":{\"heavy-eval\":4.2},\"cpu_seconds\":null}\n",
+    )
+    .unwrap();
+    let time = receipt_time(folder.path(), "verify", 100)
+        .unwrap()
+        .rounded();
+    assert_eq!(
+        (time.total_seconds, time.waiting_seconds, time.cpu_seconds),
+        (10, 4, None)
+    );
+    assert!(receipt_time(folder.path(), "verify", 101).is_none());
+    assert!(receipt_time(folder.path(), "other", 0).is_none());
+}
+
 #[test]
 fn a_record_round_trips_and_is_validated() {
     let fixture = fixture("record");
@@ -432,6 +482,7 @@ fn a_record_round_trips_and_is_validated() {
         started_at: 10,
         finished_at: 20,
         duration_seconds: 10,
+        time: None,
         proof: None,
     };
     let bytes = serde_json::to_vec(&record).unwrap();
@@ -488,6 +539,7 @@ fn a_hit_requires_every_component_and_a_channel_binary() {
         started_at: 10,
         finished_at: 20,
         duration_seconds: 10,
+        time: None,
         proof: None,
     };
     let directory = store.path().join(STORE_DIR);
@@ -565,6 +617,7 @@ fn a_failure_record_is_never_a_pass() {
         started_at: 10,
         finished_at: 20,
         duration_seconds: 10,
+        time: None,
         proof: None,
     };
     write_record(&store.path().join(STORE_DIR), &record).unwrap();
@@ -606,6 +659,7 @@ fn the_store_is_group_writable_when_the_root_is() {
         started_at: 10,
         finished_at: 20,
         duration_seconds: 10,
+        time: None,
         proof: None,
     };
     write_record(&directory, &record).unwrap();
@@ -701,6 +755,7 @@ fn a_stored_verdict_makes_the_cached_run_skip_the_check_entirely() {
             started_at: 10,
             finished_at: 20,
             duration_seconds: 10,
+            time: None,
             proof: None,
         },
     )
@@ -793,6 +848,7 @@ fn require_hit_plans_exit_zero_only_when_the_stored_verdict_hits() {
             started_at: 10,
             finished_at: 20,
             duration_seconds: 10,
+            time: None,
             proof: None,
         },
     )
@@ -897,6 +953,7 @@ fn a_pass_from_another_producing_binary_is_refreshed_not_kept_forever() {
             started_at: 10,
             finished_at: 20,
             duration_seconds: 10,
+            time: None,
             proof: None,
         },
     )
@@ -1454,6 +1511,7 @@ fn record_for(prepared: &Prepared) -> Record {
         started_at: 10,
         finished_at: 20,
         duration_seconds: 10,
+        time: None,
         proof: prepared.read_set_size().map(|(files, of)| Proof {
             method: crate::narrowing::PROOF.to_owned(),
             files,

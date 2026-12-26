@@ -467,6 +467,7 @@ fn a_verdict_is_published_only_after_every_declared_output_is_stored() {
             started_at: 1,
             finished_at: 2,
             duration_seconds: 1,
+            time: None,
             proof: None,
         },
     )

@@ -64,6 +64,8 @@ mod surface;
 mod toolchain;
 #[cfg(unix)]
 mod upstream_sync;
+#[cfg(unix)]
+mod waiting;
 
 /// The placement copy every test of this binary uses: the committed fixture, whatever the machine's own
 /// `CCID_PLACEMENT_FILE` names (or does not name, or names a file this sandbox cannot see).

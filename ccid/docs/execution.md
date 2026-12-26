@@ -13,7 +13,7 @@ An explicit `CI_MEMORY_MB` records the scheduler's memory allocation. An
 optional `CI_MEMORY_PER_JOB_MB` reduces parallel jobs to fit it. These are
 admission inputs, not a replacement for the worker's enclosing memory limit.
 `CI_TIMEOUT` is the total selected-check deadline in seconds, default 2700.
-Expired commands receive TERM then KILL as a process group.
+Waiting does not count against it (see "Waiting"). Expired commands receive TERM then KILL as a process group.
 
 `job-run` fetches a cargo workspace (a `Cargo.lock` at its root) with `cargo fetch --locked` before a job that
 declares checks. That fetch has a limit of its own, `CCID_FETCH_TIMEOUT` seconds (default 600); reaching it ends the
@@ -168,10 +168,41 @@ only when its variable is set, and both independent of the reservation above:
   check waits as above and, when the wait runs out, fails (`I/O admission refused`).
 
 The memory gate comes first, then the I/O gate and the reservation share what is left of
-`CI_ADMISSION_WAIT_SECONDS`. The time a check waits counts against its `CI_TIMEOUT`. The gate is per
+`CI_ADMISSION_WAIT_SECONDS`. That wait is told as `memory-pressure` or `admission` (see "Waiting"). The gate is per
 check, not per tool: every command the check runs (cargo, Nix builds, node, tests) starts after it.
 A check that runs in a cached task (`ccid cached`) passes the gate there, so the task receives the
 variables as forwarded runner plumbing.
+
+## Waiting
+
+A wait ccid knows is measured by cause, said in one line when it starts (with the holder where that is known) and
+in one when it ends:
+
+| cause | what is waited for | what bounds the wait |
+|---|---|---|
+| `heavy-eval` | the machine's heavy-eval lock | nothing in ccid; the forge's job timeout |
+| `admission` | `cida admit run`; the admission ledger and reservation | the check's time limit, cida's own wait, `CI_ADMISSION_WAIT_SECONDS` |
+| `memory-pressure` | the memory pressure gate | `CI_ADMISSION_WAIT_SECONDS` |
+| `target-lock` | a target directory the caller named | the check's time limit |
+| `toolchain-lock`, `runtime-state-lock` | the shared toolchain, the job state | `CI_TIMEOUT` |
+| `source-slot` | a free source slot | the slot timeout of `job-run` |
+| `cargo-lock` | a lock cargo reports while `job-run` fetches (not inside a check's own commands) | `CCID_FETCH_TIMEOUT` |
+| `push-lock`, `store-lock`, `typescript-lock` | coalescing, verdict and output stores, TypeScript state | their own limits, `typescript-lock` none |
+| `identical-run` | another run of the same result-cache key | twice the check's time limit |
+
+A wait that ends before the deadline it began under is added back to the check's deadline, so `CI_TIMEOUT` bounds
+the work. It bounds the waiting as before: a wait that runs past the deadline gets nothing back. All that is added
+back is at most as much again as there was time for. The result cache's executor has one clock for a task, which
+runs while the task waits: it gets twice `CI_TIMEOUT`, and the task's ccid holds the work to the limit itself
+(`.ccid/work-timeout`). The executor's own preparation therefore no longer counts against the work either. The wait
+for an identical run happens inside the executor: it is counted and said when it is over.
+
+Every check's receipt has a `check-time` event (`total_seconds`, `waiting_seconds`, `waiting` by cause,
+`cpu_seconds`), and a verdict record carries the same as `time`. CPU seconds are those of ccid and of the processes
+it waited for, read from `/proc` (Linux); a Nix build runs in the daemon and is not among them. A job ends with one
+line, `job NAME: total T s: work X s, waiting Y s (largest cause Z; ...), CPU C s`; a `ccid check` outside a job
+ends with the same for itself. `time` is never part of a key. A record without it is read as before. An earlier ccid
+does not read a record that has it and runs the check again.
 
 ## Pinned source and bootstrap
 

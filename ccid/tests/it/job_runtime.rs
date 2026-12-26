@@ -528,7 +528,9 @@ fn a_job_script_holding_the_state_still_makes_a_job_wait_and_time_out() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("waiting for the state lock")
-            && stderr.contains("held by a job of this repository that runs a job script"),
+            && stderr.contains("held by a job of this repository that runs a job script")
+            && stderr.contains("ccid job-run: job verify: total ")
+            && stderr.contains("(largest cause runtime-state-lock; "),
         "{}",
         text(&output)
     );

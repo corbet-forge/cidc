@@ -212,10 +212,14 @@ fn lock_file(path: &Path) -> Result<File> {
         }
     }
     let deadline = std::time::Instant::now() + LOCK_WAIT;
+    let mut waiting = None;
     loop {
         match lock.try_lock() {
             Ok(()) => return Ok(lock),
             Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                waiting.get_or_insert_with(|| {
+                    ccidl::wait::begin("store-lock", "the output store lock", None)
+                });
                 thread::sleep(Duration::from_millis(20))
             }
             Err(fs::TryLockError::WouldBlock) => {

@@ -222,10 +222,62 @@ pub struct Record {
     pub started_at: u64,
     pub finished_at: u64,
     pub duration_seconds: u64,
+    /// What the check's run took, waiting told apart; absent in a record of an earlier release. Never a key input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<Time>,
     /// Present exactly when the key is narrowed: how the run that stored this verdict proved, on
     /// that run, that the read-set suffices (see `narrowing`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proof: Option<Proof>,
+}
+
+/// The times of one check's run, in whole seconds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Time {
+    pub total_seconds: u64,
+    pub waiting_seconds: u64,
+    pub waiting: BTreeMap<String, u64>,
+    /// Of ccid and the processes it waited for (Linux).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_seconds: Option<u64>,
+}
+
+/// A `check-time` event of a receipt, as far as it is read.
+#[derive(Deserialize)]
+pub(crate) struct ReceiptTime {
+    event: String,
+    check: String,
+    at: u64,
+    total_seconds: f64,
+    waiting_seconds: f64,
+    pub(crate) waiting: BTreeMap<String, f64>,
+    cpu_seconds: Option<f64>,
+}
+
+impl ReceiptTime {
+    fn rounded(&self) -> Time {
+        let whole = |seconds: f64| seconds.round() as u64;
+        Time {
+            total_seconds: whole(self.total_seconds),
+            waiting_seconds: whole(self.waiting_seconds),
+            waiting: self
+                .waiting
+                .iter()
+                .map(|(cause, seconds)| (cause.clone(), whole(*seconds)))
+                .collect(),
+            cpu_seconds: self.cpu_seconds.map(whole),
+        }
+    }
+}
+
+/// The times the receipt of `check` in `root` holds for a run begun at `since` or later.
+pub(crate) fn receipt_time(root: &Path, check: &str, since: u64) -> Option<ReceiptTime> {
+    let text =
+        fs::read_to_string(root.join(".ccid/results").join(format!("{check}.jsonl"))).ok()?;
+    text.lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<ReceiptTime>(line).ok())
+        .find(|time| time.event == "check-time" && time.check == check && time.at >= since)
 }
 
 /// The evidence a narrowed verdict carries from the run that stored it: that run executed the
@@ -2126,10 +2178,14 @@ fn lock_key(directory: &Path, key: &str) -> Result<File> {
         }
     }
     let deadline = Instant::now() + LOCK_WAIT;
+    let mut waiting = None;
     loop {
         match lock.try_lock() {
             Ok(()) => return Ok(lock),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                waiting.get_or_insert_with(|| {
+                    ccidl::wait::begin("store-lock", "a verdict record lock", None)
+                });
                 thread::sleep(Duration::from_millis(20))
             }
             Err(TryLockError::WouldBlock) => return Err(failure("Verdict record lock timed out")),
@@ -2598,6 +2654,7 @@ pub fn record_success(
             started_at,
             finished_at,
             duration_seconds: finished_at.saturating_sub(started_at),
+            time: receipt_time(&entry.root, &entry.check, started_at).map(|time| time.rounded()),
             proof: entry.read_set_size().map(|(files, of)| Proof {
                 method: crate::narrowing::PROOF.to_owned(),
                 files,

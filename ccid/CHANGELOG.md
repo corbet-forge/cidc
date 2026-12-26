@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Waiting is told apart from work. Every wait ccid knows (the heavy-eval lock, `cida` admission, pressure gates, the state, toolchain, target and store locks, source slots) is measured by cause and said when it starts and ends. It no longer counts against the check's `CI_TIMEOUT`; what bounded a wait still does. A check's receipt has a `check-time` event, a verdict record has `time` (total, waiting by cause, CPU seconds; never keyed; an earlier ccid does not read such a record and runs the check again), and a job ends with one line of work and waiting. See `docs/execution.md`, "Waiting".
+
 ## 0.1.5 — 2026-12-26
 
 - A job in a reused checkout fetches a submodule from the address `.gitmodules` names now, at every level of nesting. It kept the address it was first set up with, so a renamed repository was "not found".

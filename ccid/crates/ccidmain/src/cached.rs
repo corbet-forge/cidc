@@ -17,13 +17,14 @@ use crate::{
         self,
         read_sets::{Marker, SetProof, SetRecord, Slot, State},
     },
-    checks, event, failure, load_manifest, select_checks, value, Environment, Result, Runner,
+    checks, event, failure, load_manifest, select_checks, set, value, Environment, Result, Runner,
     SOURCE_REVISION,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs,
     path::Path,
     time::Duration,
 };
@@ -275,6 +276,7 @@ pub(crate) fn run_cached_with_environment(
     require_hit: bool,
     environment: Environment,
 ) -> Result<()> {
+    let _report = (!plan_only).then(ccidl::wait::report);
     // A caller's file for skipped tests ([`crate::skips::VARIABLE`]) hears of every check, however it was answered.
     let caller = environment
         .get(std::ffi::OsStr::new(crate::skips::VARIABLE))
@@ -624,6 +626,10 @@ fn run_selection(
         if let Some(tracked) = crate::cache::tracked_digest(&root)? {
             tool_revision = format!("{tool_revision} tracked {tracked}");
         }
+        let mut bounded = environment.clone();
+        waiting_room(&root, &mut bounded)?;
+        let names = remaining.clone();
+        let asked = unix_now();
         let request = cmnp::executor::Request {
             repo: root.clone(),
             project,
@@ -634,12 +640,16 @@ fn run_selection(
             force,
             tool: "ccid".into(),
             tool_revision,
-            environment: environment
-                .clone()
-                .into_iter()
-                .collect::<cmnp::Environment>(),
+            environment: bounded.into_iter().collect::<cmnp::Environment>(),
         };
-        cmnp::executor::execute(&request).and_then(|()| run_doubtful_replays(&request))
+        let outcome =
+            cmnp::executor::execute(&request).and_then(|()| run_doubtful_replays(&request));
+        let _ = fs::remove_file(root.join(WORK_TIMEOUT));
+        for name in &names {
+            enter_waits(&root, name, asked);
+        }
+        enter_identical_run_waits(&root);
+        outcome
     };
     // Only the executor's run decides what ran uncached: without one, the metrics file in the
     // checkout is a previous invocation's.
@@ -669,6 +679,74 @@ fn run_selection(
         write_metrics(&root, &hit_metrics, &bypassed)?;
     }
     outcome
+}
+
+/// The executor has one clock for a task, and it runs while the task waits. So the task's ccid bounds the work,
+/// by this file, and the executor, at twice that, the work and the waiting together.
+const WORK_TIMEOUT: &str = ".ccid/work-timeout";
+
+/// Give the executor room for waiting: the time limit of the work is written down for the task's ccid.
+fn waiting_room(root: &Path, environment: &mut Environment) -> Result<()> {
+    let work: u64 = value(environment, "CI_TIMEOUT")
+        .and_then(|seconds| seconds.parse().ok())
+        .unwrap_or(2700);
+    fs::create_dir_all(root.join(".ccid"))?;
+    fs::write(root.join(WORK_TIMEOUT), work.to_string())?;
+    set(
+        environment,
+        "CI_TIMEOUT",
+        work.saturating_mul(2).to_string(),
+    );
+    Ok(())
+}
+
+/// In a task of the executor: the time limit is the work's, as its caller wrote it down.
+pub(crate) fn bound_work(root: &Path, environment: &mut Environment) {
+    let Some(work) = fs::read_to_string(root.join(WORK_TIMEOUT))
+        .ok()
+        .and_then(|text| text.trim().parse::<u64>().ok())
+    else {
+        return;
+    };
+    let given = value(environment, "CI_TIMEOUT").and_then(|seconds| seconds.parse().ok());
+    set(
+        environment,
+        "CI_TIMEOUT",
+        given.map_or(work, |given: u64| given.min(work)).to_string(),
+    );
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Enter what the run of `check` in `root` waited, as its receipt tells: a run begun before `since` is a result
+/// replayed from the cache, which waited for nothing now.
+fn enter_waits(root: &Path, check: &str, since: u64) {
+    if let Some(time) = cached_verdict::receipt_time(root, check, since) {
+        ccidl::wait::add_seconds(&time.waiting);
+    }
+}
+
+/// The executor's own wait for another run of the same key, which it reports in its metrics.
+fn enter_identical_run_waits(root: &Path) {
+    let Some(metrics) = fs::read(root.join(".ccid/cache-metrics.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    else {
+        return;
+    };
+    for check in metrics["checks"].as_array().into_iter().flatten() {
+        match check["wait_seconds"].as_f64() {
+            Some(waited) if waited >= 1.0 => {
+                eprintln!("ccid: waited {waited:.1} s for an identical run");
+                ccidl::wait::add_seconds(&BTreeMap::from([("identical-run".to_owned(), waited)]));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// What the proving runs of one invocation decided.
@@ -1060,6 +1138,11 @@ fn prove_narrowed(
         checkout: root,
         objects: &copy.objects,
     };
+    let tool_revision = executor_semantics(&proving);
+    if let Err(error) = waiting_room(copy.path(), &mut proving) {
+        return unproven(format!("no proving copy: {error}"), Proof::Unavailable);
+    }
+    let asked = unix_now();
     let (outcome, answer) = crate::proof_watch::watch(&watched, |folder| {
         proving.insert(
             crate::proof_watch::VARIABLE.into(),
@@ -1074,10 +1157,11 @@ fn prove_narrowed(
             plan: false,
             force: true,
             tool: "ccid".into(),
-            tool_revision: executor_semantics(&proving),
+            tool_revision,
             environment: proving.into_iter().collect::<cmnp::Environment>(),
         })
     });
+    enter_waits(copy.path(), &entry.check, asked);
     let answer = match (&outcome, answer) {
         (_, crate::proof_watch::Answer::EmptyFolder) => {
             return unproven("the build folder is empty".to_owned(), Proof::Unavailable);
@@ -1220,6 +1304,7 @@ fn measure_whole_tree(
         "status": "tracing",
         "since": marker.since,
     }));
+    let asked = unix_now();
     let outcome = trace_check(&Trace {
         exe: &exe,
         root,
@@ -1232,6 +1317,7 @@ fn measure_whole_tree(
         outputs: &declared.cache_outputs,
         scratch: scratch.path(),
     });
+    enter_waits(root, &entry.check, asked);
     match outcome {
         Err(error) => Measure::Unavailable(error.to_string()),
         Ok(Traced::Failed(status)) => {
@@ -1360,6 +1446,22 @@ fn executor_semantics(environment: &Environment) -> String {
 #[cfg(test)]
 mod epoch_tests {
     use super::*;
+
+    /// The executor gets twice the time limit, the task's ccid the limit itself again.
+    #[test]
+    fn the_executor_has_room_for_waiting_and_the_work_keeps_its_limit() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut environment = Environment::from([("CI_TIMEOUT".into(), "600".into())]);
+        waiting_room(folder.path(), &mut environment).unwrap();
+        assert_eq!(value(&environment, "CI_TIMEOUT").as_deref(), Some("1200"));
+        // What the executor hands on, less what it has used of it.
+        set(&mut environment, "CI_TIMEOUT", "1190");
+        bound_work(folder.path(), &mut environment);
+        assert_eq!(value(&environment, "CI_TIMEOUT").as_deref(), Some("600"));
+        set(&mut environment, "CI_TIMEOUT", "30");
+        bound_work(folder.path(), &mut environment);
+        assert_eq!(value(&environment, "CI_TIMEOUT").as_deref(), Some("30"));
+    }
 
     #[test]
     fn the_verdict_key_binds_the_epoch_and_never_the_build_revision() {

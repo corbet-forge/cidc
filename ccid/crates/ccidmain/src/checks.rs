@@ -147,6 +147,7 @@ fn heavy_step(
     command: Vec<String>,
 ) -> Result<()> {
     let outer = runner.environment.clone();
+    let before = ccidl::wait::ledger();
     if lock.declared() {
         runner
             .environment
@@ -176,6 +177,7 @@ fn heavy_step(
         })
     };
     runner.environment = outer;
+    runner.extend(ccidl::wait::total(&ccidl::wait::since(&before)));
     ran
 }
 pub(crate) fn nix_check(check: &Check, runner: &mut Runner) -> Result<()> {
@@ -186,7 +188,9 @@ pub(crate) fn nix_check(check: &Check, runner: &mut Runner) -> Result<()> {
     }
     let mode = nix_mode(check)?;
     // The inventory evaluation and the flake check are the heavy whole-flake steps: serialised per machine (heavy_lock.rs), held until this function returns.
+    let before = ccidl::wait::ledger();
     let lock = heavy_lock("nix flake check")?;
+    runner.credit(ccidl::wait::total(&ccidl::wait::since(&before)));
     let system = match &runner.nix_inventory {
         Some((system, _)) => system.clone(),
         None => runner.run(
