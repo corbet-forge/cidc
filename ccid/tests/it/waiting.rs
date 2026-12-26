@@ -383,3 +383,73 @@ fn a_compiler_of_the_same_check_that_works_is_no_wait() {
     );
     assert!(time["waiting"]["typescript-lock"].is_null(), "{time}");
 }
+
+/// Runs a commands check with a limit of `seconds`; returns whether it passed and what it said.
+fn check_that_waits_for_memory(seconds: &str, environment: &[(&str, &std::path::Path)]) -> (bool, String) {
+    let repo = tempfile::tempdir().unwrap();
+    fs::create_dir_all(repo.path().join(".ci")).unwrap();
+    fs::write(
+        repo.path().join(".ci/ccid.toml"),
+        "schema = 1\nproject = 'waiting'\n[checks.work]\nkind = 'commands'\ncommands = [['true']]\n",
+    )
+    .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ccid"));
+    command
+        .args(["check", "--repo", ".", "--check", "work"])
+        .current_dir(repo.path())
+        .env("PATH", "/usr/bin:/bin")
+        .env("CI_TIMEOUT", seconds)
+        .env_remove("CCID_TIMES");
+    for (key, value) in environment {
+        command.env(key, value);
+    }
+    let output = command.output().unwrap();
+    (
+        output.status.success(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ),
+    )
+}
+
+/// The runner's configured wait is longer than the job: the wait ends at half of what is left.
+#[test]
+fn a_wait_for_memory_takes_at_most_half_of_the_time_left() {
+    let folder = tempfile::tempdir().unwrap();
+    let started = Instant::now();
+    let (passed, said) = check_that_waits_for_memory(
+        "8",
+        &[
+            ("CI_MIN_AVAILABLE_MB", std::path::Path::new("999999999")),
+            ("CI_ADMISSION_WAIT_SECONDS", std::path::Path::new("60")),
+            ("CI_ADMISSION_DIR", folder.path()),
+        ],
+    );
+    assert!(!passed, "{said}");
+    assert!(started.elapsed() < Duration::from_secs(20), "{said}");
+    assert!(said.contains("admission-wait-limit"), "{said}");
+    assert!(said.contains("half of the"), "{said}");
+}
+
+#[test]
+fn a_job_whose_time_ran_out_while_waiting_for_memory_says_so() {
+    let folder = tempfile::tempdir().unwrap();
+    let ledger = folder.path().join("admission");
+    fs::create_dir_all(&ledger).unwrap();
+    let mut holder = hold(&ledger.join(".gate"), 6, folder.path());
+    let (passed, said) = check_that_waits_for_memory(
+        "3",
+        &[
+            ("CI_MIN_AVAILABLE_MB", std::path::Path::new("1")),
+            ("CI_ADMISSION_DIR", &ledger),
+        ],
+    );
+    holder.wait().unwrap();
+    assert!(!passed, "{said}");
+    assert!(
+        said.contains("job time over while waiting for memory"),
+        "{said}"
+    );
+}

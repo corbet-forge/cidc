@@ -218,6 +218,12 @@ fn admit_memory(env: &mut Environment, available: u64, reserve: u64, capacity: u
 /// instead of failing it. The memory-pressure gate comes first and never
 /// refuses; the I/O gate and the reservation share the rest of the wait.
 pub fn admit(env: &mut Environment) -> Result<()> {
+    admit_within(env, None)
+}
+
+/// As [`admit`], for a caller whose time ends: with `left` of it, the wait takes half at most, the share a locked
+/// heavy step gives its gate (`memory_gate.rs`). The job's own limit is not touched.
+pub fn admit_within(env: &mut Environment, left: Option<Duration>) -> Result<()> {
     let wait = value(env, "CI_ADMISSION_WAIT_SECONDS")
         .map(|v| {
             v.parse::<u64>()
@@ -225,7 +231,34 @@ pub fn admit(env: &mut Environment) -> Result<()> {
         })
         .transpose()?
         .unwrap_or(0);
-    let deadline = Instant::now() + Duration::from_secs(wait);
+    let (wait, cut) = admission_wait(wait, left);
+    let deadline = Instant::now() + wait;
+    let Some(left) = cut else {
+        return admit_until(env, deadline);
+    };
+    event(
+        json!({"event":"admission-wait-limit","seconds":wait.as_secs(),"job_seconds_left":left.as_secs(),
+        "reason":"the wait takes at most half of the time the job has left"}),
+    );
+    admit_until(env, deadline).map_err(|error| {
+        failure(format!(
+            "{error} (waiting was limited to {} s, half of the {} s the job had left)",
+            wait.as_secs(),
+            left.as_secs()
+        ))
+    })
+}
+
+/// How long to wait of the configured seconds; the second value is the time left where it cut them.
+fn admission_wait(configured: u64, left: Option<Duration>) -> (Duration, Option<Duration>) {
+    let configured = Duration::from_secs(configured);
+    match left {
+        Some(left) if left / 2 < configured => (left / 2, Some(left)),
+        _ => (configured, None),
+    }
+}
+
+fn admit_until(env: &mut Environment, deadline: Instant) -> Result<()> {
     if cida_gate_requested(env)? {
         #[cfg(target_os = "linux")]
         cida_memory_gate(env, deadline)?;

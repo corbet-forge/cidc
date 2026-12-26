@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A check waits for admission and memory for at most half of the time it has left, and a job whose time is over after such a wait says `job time over while waiting for memory` instead of failing like a check.
 - Waiting is told apart from work. Every wait ccid knows (the heavy-eval lock, `cida` admission, pressure gates, the state, toolchain, target and store locks, source slots) is measured by cause and said when it starts and ends. It no longer counts against the check's `CI_TIMEOUT`; what bounded a wait still does. A check's receipt has a `check-time` event, a verdict record has `time` (total, waiting by cause, CPU seconds; never keyed; an earlier ccid does not read such a record and runs the check again), and a job ends with one line of work and waiting. See `docs/execution.md`, "Waiting".
 - A nix check lists a flake's checks once per checkout: a later step takes the names from a record in the git directory, and a `list` step answered that way evaluates nothing and waits for no heavy-eval lock. A record that does not fit the tree, lock file, Nix version, system, arguments or `NIX_CONFIG` is not used, and one line says why.
 

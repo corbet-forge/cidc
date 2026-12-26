@@ -192,6 +192,10 @@ in one when it ends:
 | `typescript-lock` | the TypeScript state, inside a check's command | the check's time limit, which ends the command |
 | `identical-run` | another run of the same result-cache key | twice the check's time limit |
 
+A check's wait for admission and memory pressure takes at most half of the time the check has left, whatever
+`CI_ADMISSION_WAIT_SECONDS` says (event `admission-wait-limit`). Where the time is over after such a wait, the check
+fails with `job time over while waiting for memory`: the code was not judged.
+
 A wait that ends before the deadline it began under is added back to the check's deadline, so `CI_TIMEOUT` bounds
 the work. It bounds the waiting as before: a wait that runs past the deadline gets nothing back. All that is added
 back is at most as much again as there was time for. The result cache's executor has one clock for a task, which

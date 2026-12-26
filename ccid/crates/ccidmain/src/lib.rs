@@ -754,12 +754,23 @@ fn run_checks_inner(
         }
         (target, lock)
     };
-    admission::admit(&mut environment)?;
-    deadline = ccidl::wait::credit(
-        deadline,
-        ccidl::wait::total(&ccidl::wait::since(&before)),
-        ceiling,
-    );
+    admission::admit_within(
+        &mut environment,
+        Some(deadline.saturating_duration_since(Instant::now())),
+    )?;
+    let waits = ccidl::wait::since(&before);
+    deadline = ccidl::wait::credit(deadline, ccidl::wait::total(&waits), ceiling);
+    // A wait that ran past the deadline gets nothing back: say that the time is over, not that a command failed.
+    let memory: Duration = ["admission", "memory-pressure"]
+        .iter()
+        .filter_map(|cause| waits.get(*cause))
+        .sum();
+    if !memory.is_zero() && Instant::now() >= deadline {
+        return Err(failure(format!(
+            "job time over while waiting for memory: waited {} s, the check did not start and the code is not judged",
+            memory.as_secs()
+        )));
+    }
     let resources = budget(&environment)?;
     set(
         &mut environment,
