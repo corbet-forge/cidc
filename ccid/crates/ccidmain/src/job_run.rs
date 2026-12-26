@@ -539,8 +539,32 @@ fn fetch_auth_args(token: &str) -> Vec<String> {
 /// `fetch` with a chosen depth: `1` for the checkout, `2147483647` (git's "everything", it also converts a shallow copy
 /// into a complete one) for a check that declares `history = true`. Same routing: the near copy once, then the forge once.
 pub fn fetch_depth(dir: &Path, want: &str, token: &str, pace: &Pace, depth: &str) -> Result<()> {
+    // git offers a server what refs name, and a checkout leaves a detached HEAD only: without a name for it every fetch
+    // into a kept directory takes the whole tree or history again.
+    update_ref(dir, pace, &["--no-deref", HAVE, "HEAD"]);
+    let fetched = fetch_rounds(dir, want, token, pace, depth);
+    for name in [HAVE, NEAR] {
+        update_ref(dir, pace, &["-d", name]);
+    }
+    fetched
+}
+
+/// The names the objects already here have while a fetch runs. They do not stay: no check sees them.
+const HAVE: &str = "refs/ccid/have";
+const NEAR: &str = "refs/ccid/near";
+
+/// `git update-ref`, where there is nothing to name or to remove as well.
+fn update_ref(dir: &Path, pace: &Pace, args: &[&str]) {
+    let _ = git(pace, dir)
+        .arg("update-ref")
+        .args(args)
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn fetch_rounds(dir: &Path, want: &str, token: &str, pace: &Pace, depth: &str) -> Result<()> {
     let auth = fetch_auth_args(token);
-    let attempt = |forge_itself: bool| {
+    let attempt = |forge_itself: bool, want: &str| {
         let mut command = git(pace, dir);
         command.args(&auth);
         command.args(["fetch", "--quiet", "--depth", depth, "origin", want]);
@@ -565,18 +589,27 @@ pub fn fetch_depth(dir: &Path, want: &str, token: &str, pace: &Pace, depth: &str
         if round > 0 {
             std::thread::sleep(pace.fetch_wait * round as u32);
         }
-        if attempt(false) {
+        if attempt(false, want) {
             return Ok(());
         }
         if round == 0 {
             eprintln!("local copy lacks {want}, fetching from the forge");
+            // A copy that lags still holds nearly all of a history: take that from it, and the rest from the forge. A
+            // copy that is broken or gone changes nothing. Only for the whole history: a shallow tip taken here would
+            // leave the clone shallow for a check that reads history.
+            if depth == EVERYTHING && attempt(false, &format!("+HEAD:{NEAR}")) {
+                eprintln!("its history is taken from the local copy");
+            }
         }
-        if attempt(true) {
+        if attempt(true, want) {
             return Ok(());
         }
     }
     Err(failure(format!("cannot fetch {want}")))
 }
+
+/// git's depth for the whole history; it also makes a shallow clone complete.
+const EVERYTHING: &str = "2147483647";
 
 /// One fetch from the forge itself, past every near copy.
 pub(crate) fn fetch_from_forge(dir: &Path, want: &str, token: &str, pace: &Pace) -> Result<()> {
@@ -829,7 +862,6 @@ pub fn fetch_history(
     token: &str,
     pace: &Pace,
 ) -> Result<()> {
-    const EVERYTHING: &str = "2147483647";
     let before = event.and_then(|event| parse_push_before(event, sha));
     match before.as_deref().filter(|_| push_only) {
         Some(before) => fetch_push_range(dir, sha, before, token, pace)?,
@@ -3138,6 +3170,101 @@ mod tests {
         );
         assert!(fetch(&work, &pushed, "token", &pace).is_ok());
         assert_eq!(run(&work, &["rev-parse", "FETCH_HEAD"]), pushed);
+
+        // The whole history: what the copy holds comes from it, and no name of the fetch stays behind. A commit only the
+        // copy has shows that it was asked.
+        run(&source, &["checkout", "--quiet", "-b", "aside", &first]);
+        run(
+            &source,
+            &["commit", "--quiet", "--allow-empty", "-m", "aside"],
+        );
+        let aside = run(&source, &["rev-parse", "HEAD"]);
+        let bare = copy.to_str().unwrap();
+        run(&source, &["push", "--quiet", "--force", bare, "aside:main"]);
+        run(&copy, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        let history = root.join("history");
+        fs::create_dir_all(&history).unwrap();
+        run(&history, &["init", "--quiet"]);
+        let url = format!("file://{}", forge.display());
+        run(&history, &["remote", "add", "origin", &url]);
+        fetch_depth(&history, &pushed, "token", &pace, EVERYTHING).unwrap();
+        run(&history, &["cat-file", "-e", &aside]);
+        run(&history, &["cat-file", "-e", &pushed]);
+        assert_eq!(run(&history, &["for-each-ref"]), "");
+        assert_eq!(
+            run(&history, &["rev-parse", "--is-shallow-repository"]),
+            "false"
+        );
+        // A copy that is gone: all of it from the forge.
+        fs::remove_dir_all(&copy).unwrap();
+        let without = root.join("without");
+        fs::create_dir_all(&without).unwrap();
+        run(&without, &["init", "--quiet"]);
+        run(&without, &["remote", "add", "origin", &url]);
+        fetch_depth(&without, &pushed, "token", &pace, EVERYTHING).unwrap();
+        run(&without, &["cat-file", "-e", &pushed]);
+    }
+
+    /// A kept directory is offered to the server: the second commit brings what it changed, not the tree again.
+    #[cfg(unix)]
+    #[test]
+    fn a_fetch_into_a_kept_directory_takes_only_what_is_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let run = |dir: &Path, args: &[&str]| -> String {
+            let output = Command::new("git")
+                .current_dir(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        let source = root.join("source");
+        fs::create_dir_all(&source).unwrap();
+        run(&source, &["init", "--quiet", "-b", "main"]);
+        run(
+            &source,
+            &["config", "uploadpack.allowReachableSHA1InWant", "true"],
+        );
+        for file in 0..30 {
+            fs::write(source.join(format!("f{file}")), format!("{file}")).unwrap();
+        }
+        run(&source, &["add", "."]);
+        run(&source, &["commit", "--quiet", "-m", "one"]);
+        let first = run(&source, &["rev-parse", "HEAD"]);
+        fs::write(source.join("f0"), "changed").unwrap();
+        run(&source, &["commit", "--quiet", "-am", "two"]);
+        let second = run(&source, &["rev-parse", "HEAD"]);
+        let slot = root.join("slot");
+        fs::create_dir_all(&slot).unwrap();
+        run(&slot, &["init", "--quiet"]);
+        // every fetch keeps what it received as a pack of its own
+        run(&slot, &["config", "fetch.unpackLimit", "1"]);
+        let url = format!("file://{}", source.display());
+        run(&slot, &["remote", "add", "origin", &url]);
+        let pace = quick();
+        let received = || -> usize {
+            run(&slot, &["count-objects", "-v"])
+                .lines()
+                .find_map(|line| line.strip_prefix("in-pack: "))
+                .and_then(|count| count.parse().ok())
+                .unwrap()
+        };
+        fetch(&slot, &first, "", &pace).unwrap();
+        run(&slot, &["checkout", "--quiet", "--detach", "FETCH_HEAD"]);
+        let whole = received();
+        fetch(&slot, &second, "", &pace).unwrap();
+        let new = received() - whole;
+        assert!(new <= 5, "{new} of {whole} objects came again");
+        assert_eq!(run(&slot, &["for-each-ref"]), "");
     }
 
     /// A repository that tracks files with LFS gets the runner's shared object store configured before the pull, and none without one.

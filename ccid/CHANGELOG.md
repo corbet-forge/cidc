@@ -14,6 +14,9 @@
 - A run with skipped tests is still no verdict, but the same tree on the same machine is no longer tested a second
   time: the pass is kept as "passed, with skips", printed with its skip list, and read by no release, tag, plan or gate.
 - A check with `history = true` may name `history_whole_on`; it then gets `CCID_HISTORY_ANCHOR` and off the default branch verifies only what that branch does not hold yet. See `docs/verify.md`.
+- A checkout into a kept directory offers the server its last commit, so a fetch brings only what is new (before, every
+  fetch from the forge brought the whole tree or history). Where the runner's near copy lags and a whole history is
+  asked for, the history is taken from the copy first.
 
 ## 0.1.7 — 2026-12-27
 
