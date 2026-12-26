@@ -6,7 +6,7 @@ work=$(mktemp -d); trap 'rm -rf -- "$work"' EXIT
 # no ccid of this machine may answer: drop every PATH entry that holds one
 PATH=$(tr : '\n' <<< "$PATH" | while IFS= read -r d; do [ -x "$d/ccid" ] || printf '%s\n' "$d"; done | paste -sd: -)
 unset CCID_BIN CCID_TOOL_ROOT
-export CCID_FORGE_TOKEN=test   # a token, so no git credential helper is asked (file:// ignores the header)
+export CCID_FORGE_TOKEN=token-not-for-argv   # a token, so no git credential helper is asked (file:// ignores the header)
 export XDG_CACHE_HOME=$work/cache HOME=$work/home GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 mkdir -p "$HOME"
 triple=$(uname -m)-unknown-linux-gnu
@@ -16,6 +16,10 @@ sha=$(sha256sum < "$work/pkg/$rev/ccid-$triple" | cut -d' ' -f1)
 printf '{"default":{"revision":"%s","sha256":"%s"}}' "$rev" "$sha" > "$work/channel.json"
 export CCID_CHANNEL_URL=file://$work/channel.json CCID_TOOL_URL=file://$work/pkg
 fail() { echo "FAIL: $*"; exit 1; }
+# curl behind a recorder: what it is given as arguments is seen by every process of a machine
+mkdir "$work/bin"; real_curl=$(command -v curl)
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\nexec "%s" "$@"\n' "$work/curl.args" "$real_curl" > "$work/bin/curl"; chmod 755 "$work/bin/curl"
+PATH=$work/bin:$PATH
 # 1: download by digest into the cache, the path runs
 p=$(bash "$here/ccidbin") || fail "no ccid provisioned"
 [ "$p" = "$XDG_CACHE_HOME/ccid-channel/$rev/ccid" ] && [ "$("$p")" = fake-ccid ] || fail "wrong tool: $p"
@@ -43,4 +47,7 @@ if CCID_CHANNEL_URL=file://$work/missing.json bash "$here/ccidbin" 2> /dev/null;
 grep -q 'corbet-forge/ccid/raw/branch/main/channel.json' "$here/ccidbin" || fail "default channel URL does not use corbet-forge"
 grep -q 'corbet-forge/generic/ccid' "$here/ccidbin" || fail "default tool URL does not use corbet-forge"
 if grep -q 'corbet-cid' "$here/ccidbin"; then fail "retired corbet-cid slug still in ccidbin"; fi
+# 9: the token never is an argument
+[ -s "$work/curl.args" ] || fail "the recorder saw no curl"
+if grep -q token-not-for-argv "$work/curl.args"; then fail "the token was given to curl as an argument"; fi
 echo "ccidbin: all cases pass"

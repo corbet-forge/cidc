@@ -19,9 +19,10 @@ tool_url=${CCID_TOOL_URL:-$forge/api/packages/corbet-forge/generic/ccid}
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/ccid-channel
 token=${CCID_FORGE_TOKEN:-$(printf 'protocol=https\nhost=%s\n\n' "${forge#*://}" | GIT_TERMINAL_PROMPT=0 git credential fill 2> /dev/null | sed -n 's/^password=//p' || true)}
 # fetch URL [curl args...]: with the token when there is one, then anonymously. -q: no ~/.curlrc (a file every job of a runner can write).
+# The header goes in through a descriptor: an argument would be readable by every process of the machine.
 fetch() {
   local url=$1; shift
-  if [ -n "$token" ] && curl -q -fsSL --retry 2 -H "Authorization: token $token" "$@" "$url" 2> /dev/null; then return 0; fi
+  if [ -n "$token" ] && curl -q -fsSL --retry 2 -H @<(printf 'Authorization: token %s\n' "$token") "$@" "$url" 2> /dev/null; then return 0; fi
   curl -q -fsSL --retry 2 "$@" "$url" 2> /dev/null
 }
 sha_of() { sha256sum < "$1" | cut -d' ' -f1; }
