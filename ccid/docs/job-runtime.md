@@ -43,11 +43,28 @@ url = "https://downloads.example/yardcheck-1.2.3-x86_64-linux"
 sha256 = "<64 hex digits>"
 ```
 
-`job-run` fetches the file (with `curl`, without any token, so the address has to be readable anonymously), runs it only
+`job-run` fetches the file (with `curl`, anonymously unless the tool names a `fetch_token`), runs it only
 when its sha256 is the declared one and puts it on the job's `PATH` under `name`. It is the program itself, not an
 archive, and one file is for one platform. Nothing is built. Fetched files are kept by digest under `CCID_TOOL_ROOT`
 where the job may write there (else in the user's cache), and each job gets its own verified copy. `ccid check` on a workstation fetches nothing. An
 older ccid refuses the key, so a repository declares it only once the ccid its runners use knows it.
+
+A file that is not readable anonymously names a registry read token, as a job's `fetch_tokens` do
+([rendering.md](rendering.md)):
+
+```toml
+fetch_token = "example-crates"   # the Actions secret CARGO_REGISTRIES_EXAMPLE_CRATES_TOKEN
+```
+
+- The rendered workflow hands the secret to `job-run`, which gives it to `curl` on standard input as the `Authorization`
+  header (`token <value>`, or the value as it is when it starts with `token ` or `Bearer `). It is never an argument, and
+  the job's command and checks do not get it.
+- It is sent only when `url` is on the job's own forge host over `https`, written as the runner names the forge; `curl`
+  does not carry it to another host a redirect leads to. A missing secret fails the job, also when the file is already kept.
+- Every job gets every tool, so `ccid render` refuses such a tool unless each job runs on `linux`, and refuses it together
+  with `[release]`. It needs `render_schema = 2` or `3`.
+- The kept file is stored by digest like any other tool: the token guards the download, not the runner's disk.
+- An older ccid refuses the key `fetch_token`.
 
 ## Exact-version tools
 

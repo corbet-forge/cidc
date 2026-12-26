@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A `[[tools]]` entry may name a `fetch_token`, a registry read token as in a job's `fetch_tokens`, to fetch a file from the job's own forge that is not readable anonymously. `ccid render` refuses it where a job does not run on `linux` or `[release]` is declared. An older ccid refuses the key. See `docs/job-runtime.md`.
 - `ccid render` takes the floor file of each coverage target the manifest measures (`.ci/coverage-floor.native.tsv`, and `.wasm.tsv` with `[coverage.wasm]`) as its own when `[coverage] gates` holds `floor`; a repository need not list it in `[surface] keep`.
 
 ## 0.1.6 — 2026-12-27

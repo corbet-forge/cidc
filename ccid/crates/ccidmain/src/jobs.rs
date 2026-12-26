@@ -707,7 +707,7 @@ pub(crate) fn fetch_token_variable(registry: &str) -> String {
 }
 
 /// A cargo registry name: lowercase letters, digits, `-` and `_`, starting with a letter.
-fn validate_fetch_token_name(name: &str) -> Result<()> {
+pub(crate) fn validate_fetch_token_name(name: &str) -> Result<()> {
     let plain = !name.is_empty()
         && name.len() <= 32
         && name.as_bytes()[0].is_ascii_lowercase()

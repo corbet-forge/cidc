@@ -2233,7 +2233,13 @@ fn execute_job(
         argv.extend(plan.command.iter().map(Into::into));
     }
     // `[[tools]]`, in front of whatever PATH the job has by now. Held until the command has ended.
-    let tools = crate::declared_tools::provide(&plan.tools)?;
+    let tools = crate::declared_tools::provide(
+        &plan.tools,
+        &crate::declared_tools::Access {
+            server_url: &options.server_url,
+            lookup: &|name| std::env::var(name).ok(),
+        },
+    )?;
     if let Some(tools) = &tools {
         let path = extra
             .get("PATH")

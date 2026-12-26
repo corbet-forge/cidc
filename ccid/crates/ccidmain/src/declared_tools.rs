@@ -1,7 +1,8 @@
 //! `[[tools]]`: released programs a job needs, each one file named by version, address and sha256 (docs/job-runtime.md).
-//! `job-run` fetches them, verifies the digest and puts them on the job's `PATH`. Nothing is built and no token is sent.
+//! `job-run` fetches them, verifies the digest and puts them on the job's `PATH`. Nothing is built. A token is sent only for
+//! a tool that names a `fetch_token`, and only to the job's own forge.
 
-use crate::{failure, Result};
+use crate::{failure, jobs, Result};
 use serde::Deserialize;
 use std::{
     collections::BTreeSet,
@@ -20,6 +21,10 @@ pub struct Tool {
     pub url: String,
     /// Lower-case hex sha256 of that file.
     pub sha256: String,
+    /// A registry READ token to fetch with, named like an entry of a job's `fetch_tokens`: the Actions secret
+    /// `CARGO_REGISTRIES_<NAME>_TOKEN`, handed to `job-run` as `CCID_FETCH_TOKEN_<NAME>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_token: Option<String>,
 }
 
 /// Refuse a list that could not be fetched as written.
@@ -61,6 +66,9 @@ pub(crate) fn validate(tools: &[Tool]) -> Result<()> {
         {
             return refuse("sha256 must be 64 lower-case hex digits");
         }
+        if let Some(name) = &tool.fetch_token {
+            jobs::validate_fetch_token_name(name)?;
+        }
     }
     Ok(())
 }
@@ -85,8 +93,61 @@ fn digest(path: &Path) -> Option<String> {
     )
 }
 
+/// What a job may fetch with: its forge and the variables the shim handed to `job-run`.
+pub(crate) struct Access<'a> {
+    pub server_url: &'a str,
+    pub lookup: &'a dyn Fn(&str) -> Option<String>,
+}
+
+/// The curl configuration that sends `tool`'s token, `None` for a tool without one. Refused when the secret is missing, or
+/// when the address is not on the job's own forge over https. Errors name the variable, never the value.
+fn authorization(tool: &Tool, access: &Access<'_>) -> Result<Option<String>> {
+    let Some(registry) = &tool.fetch_token else {
+        return Ok(None);
+    };
+    let refuse = |why: String| failure(format!("tool {} {}: {why}", tool.name, tool.version));
+    let variable = format!("CCID_FETCH_TOKEN_{}", jobs::fetch_token_suffix(registry));
+    let host = |url: &str| {
+        url.strip_prefix("https://")
+            .map(|rest| rest.split(['/', '?', '#']).next().unwrap_or_default())
+            .map(str::to_ascii_lowercase)
+    };
+    let forge = host(access.server_url);
+    if forge.is_none() || host(&tool.url) != forge {
+        return Err(refuse(format!(
+            "it has fetch_token {registry}, which is sent only to the job's own forge over https ({}), not to {}",
+            access.server_url, tool.url
+        )));
+    }
+    let value = (access.lookup)(&variable)
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            refuse(format!(
+                "it declares fetch token {registry}, but {variable} is missing or empty (the Actions secret {})",
+                jobs::fetch_token_variable(registry)
+            ))
+        })?;
+    if value.contains(|c: char| c == '"' || c == '\\' || c.is_control()) {
+        return Err(refuse(format!(
+            "{variable} holds a quote, a backslash or a control character"
+        )));
+    }
+    // Cargo's secrets may carry the scheme; the forge's download addresses need one.
+    let scheme = if value.starts_with("Bearer ") || value.starts_with("token ") {
+        ""
+    } else {
+        "token "
+    };
+    Ok(Some(format!(
+        "header = \"Authorization: {scheme}{value}\"\n"
+    )))
+}
+
 /// The verified program of `tool` in `store`, fetched when it is not there or no longer matches.
-fn kept(tool: &Tool, store: &Path) -> Result<PathBuf> {
+fn kept(tool: &Tool, store: &Path, access: &Access<'_>) -> Result<PathBuf> {
+    // Asked for first: a job without the secret fails also where another job left the file in the store.
+    let config = authorization(tool, access)?;
     let directory = store.join(&tool.sha256);
     let file = directory.join(&tool.name);
     if digest(&file).as_deref() == Some(&tool.sha256) {
@@ -101,7 +162,7 @@ fn kept(tool: &Tool, store: &Path) -> Result<PathBuf> {
     };
     fs::create_dir_all(&directory).map_err(unwritable)?;
     let part = tempfile::NamedTempFile::new_in(&directory).map_err(unwritable)?;
-    ccidb::download::fetch(&ccidb::download::Get {
+    let get = ccidb::download::Get {
         url: &tool.url,
         output: part.path(),
         resume: true,
@@ -114,7 +175,11 @@ fn kept(tool: &Tool, store: &Path) -> Result<PathBuf> {
             "300",
         ],
         environment: None,
-    })
+    };
+    match &config {
+        Some(config) => ccidb::download::fetch_with_config(&get, config),
+        None => ccidb::download::fetch(&get),
+    }
     .map_err(|error| failure(format!("tool {} {}: {error}", tool.name, tool.version)))?;
     let found = digest(part.path()).unwrap_or_default();
     if found != tool.sha256 {
@@ -145,14 +210,14 @@ impl Provided {
 
 /// Fetch every declared tool. The job gets copies: nothing another job writes into the shared store lands on its `PATH`,
 /// and each copy is checked again after it is made.
-pub(crate) fn provide(tools: &[Tool]) -> Result<Option<Provided>> {
+pub(crate) fn provide(tools: &[Tool], access: &Access<'_>) -> Result<Option<Provided>> {
     if tools.is_empty() {
         return Ok(None);
     }
     let store = store();
     let directory = tempfile::Builder::new().prefix("ccid-tools-").tempdir()?;
     for tool in tools {
-        let source = kept(tool, &store)?;
+        let source = kept(tool, &store, access)?;
         let copy = directory.path().join(&tool.name);
         fs::copy(&source, &copy)?;
         if digest(&copy).as_deref() != Some(&tool.sha256) {
@@ -169,4 +234,98 @@ pub(crate) fn provide(tools: &[Tool]) -> Result<Option<Provided>> {
         eprintln!("ccid job-run: tool {} {}", tool.name, tool.version);
     }
     Ok(Some(Provided { directory }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool(url: &str) -> Tool {
+        Tool {
+            name: "yardcheck".into(),
+            version: "1.2.3".into(),
+            url: url.into(),
+            sha256: "0".repeat(64),
+            fetch_token: Some("example-crates".into()),
+        }
+    }
+
+    fn ask(url: &str, server: &str, value: Option<&str>) -> Result<Option<String>> {
+        authorization(
+            &tool(url),
+            &Access {
+                server_url: server,
+                lookup: &|name| {
+                    (name == "CCID_FETCH_TOKEN_EXAMPLE_CRATES")
+                        .then(|| value.map(str::to_owned))
+                        .flatten()
+                },
+            },
+        )
+    }
+
+    #[test]
+    fn a_token_goes_as_a_header_to_the_jobs_own_forge_alone() {
+        let forge = "https://forge.example";
+        let url = "https://forge.example/o/r/releases/download/v1/yardcheck";
+        for (value, header) in [
+            ("abc", "token abc"),
+            (" Bearer abc\n", "Bearer abc"),
+            ("token abc", "token abc"),
+        ] {
+            assert_eq!(
+                ask(url, forge, Some(value)).unwrap().unwrap(),
+                format!("header = \"Authorization: {header}\"\n")
+            );
+        }
+        for (url, server) in [
+            ("https://other.example/yardcheck", forge),
+            ("https://forge.example.other.example/yardcheck", forge),
+            ("https://forge.example:8443/yardcheck", forge),
+            (url, "http://forge.example"),
+            (url, ""),
+        ] {
+            let error = ask(url, server, Some("secretvalue"))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("own forge"), "{error}");
+            assert!(!error.contains("secretvalue"), "{error}");
+        }
+        for value in [None, Some("  ")] {
+            let error = ask(url, forge, value).unwrap_err().to_string();
+            assert!(
+                error.contains("CCID_FETCH_TOKEN_EXAMPLE_CRATES")
+                    && error.contains("CARGO_REGISTRIES_EXAMPLE_CRATES_TOKEN"),
+                "{error}"
+            );
+        }
+        let error = ask(url, forge, Some("a\"b")).unwrap_err().to_string();
+        assert!(!error.contains("a\"b"), "{error}");
+    }
+
+    #[test]
+    fn a_missing_secret_fails_also_where_the_file_is_already_kept() {
+        let store = tempfile::tempdir().unwrap();
+        let mut tool = tool("https://forge.example/yardcheck");
+        // The digest of the empty file, which is what the store holds.
+        tool.sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into();
+        let directory = store.path().join(&tool.sha256);
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join(&tool.name), b"").unwrap();
+        let access = Access {
+            server_url: "https://forge.example",
+            lookup: &|_| None,
+        };
+        assert!(kept(&tool, store.path(), &access).is_err());
+        tool.fetch_token = None;
+        kept(&tool, store.path(), &access).unwrap();
+    }
+
+    #[test]
+    fn a_fetch_token_names_a_registry() {
+        let mut tool = tool("https://forge.example/yardcheck");
+        validate(std::slice::from_ref(&tool)).unwrap();
+        tool.fetch_token = Some("secrets.OTHER".into());
+        assert!(validate(&[tool]).is_err());
+    }
 }

@@ -129,3 +129,57 @@ fn a_busy_server_is_asked_again_until_the_attempts_end() {
     );
     assert_eq!(ranges.try_iter().count(), 5);
 }
+
+/// One server that answers every request with `answer` and reports the `Authorization` header it got.
+fn headers(host: &str, answer: Vec<u8>) -> (String, mpsc::Receiver<Option<String>>) {
+    let listener = TcpListener::bind((host, 0)).unwrap();
+    let url = format!(
+        "http://{host}:{}/file",
+        listener.local_addr().unwrap().port()
+    );
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut authorization = None;
+        for line in BufReader::new(stream.try_clone().unwrap()).lines() {
+            let line = line.unwrap();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(value) = line.strip_prefix("Authorization: ") {
+                authorization = Some(value.to_owned());
+            }
+        }
+        send.send(authorization).unwrap();
+        stream.write_all(&answer).unwrap();
+    });
+    (url, receive)
+}
+
+#[test]
+fn a_credential_of_the_configuration_stays_with_the_host_it_was_given_for() {
+    let (elsewhere, second) = headers("127.0.0.1", answer("200 OK", 4, "file"));
+    let redirect = format!(
+        "HTTP/1.1 302 Found\r\nLocation: {elsewhere}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let (url, first) = headers("localhost", redirect.into_bytes());
+    let folder = tempfile::tempdir().unwrap();
+    let output = folder.path().join("file");
+    let environment: Environment = [("PATH".into(), std::env::var_os("PATH").unwrap())]
+        .into_iter()
+        .collect();
+    fetch_with_config(
+        &Get {
+            url: &url,
+            output: &output,
+            resume: false,
+            args: &["--noproxy", "*"],
+            environment: Some(&environment),
+        },
+        "header = \"Authorization: token abc\"\n",
+    )
+    .unwrap();
+    assert_eq!(first.recv().unwrap().as_deref(), Some("token abc"));
+    assert_eq!(second.recv().unwrap(), None);
+    assert_eq!(fs::read_to_string(output).unwrap(), "file");
+}

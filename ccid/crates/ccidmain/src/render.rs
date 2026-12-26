@@ -346,6 +346,45 @@ fn validate_config(config: &Config, schema: Schema) -> Result<()> {
     Ok(())
 }
 
+/// A `[[tools]]` entry with a `fetch_token` puts a secret on every job, as every job gets every tool: only where the
+/// workflow hands it over (the job-run shim of a declared job) and only on the label `linux`, which stays on srv.
+fn refuse_tool_tokens(
+    parsed: &crate::Manifest,
+    central: bool,
+    planned: &BTreeMap<String, jobs::Plan>,
+) -> Result<()> {
+    let Some(tool) = parsed.tools.iter().find(|tool| tool.fetch_token.is_some()) else {
+        return Ok(());
+    };
+    let refuse = |why: String| {
+        Err(failure(format!(
+            "[[tools]] {:?} has a fetch_token, {why}",
+            tool.name
+        )))
+    };
+    if !central {
+        return refuse("which requires render_schema = 2 or 3: only the ccid job-run shim hands the token to the fetch".to_owned());
+    }
+    if parsed.release.is_some() {
+        return refuse(
+            "which cannot be used with [release]: the jobs of the release workflow get no secret"
+                .to_owned(),
+        );
+    }
+    for (name, plan) in planned {
+        if plan.scheduler == jobs::Scheduler::Remote {
+            continue;
+        }
+        let label = plan.runs_on.as_deref().unwrap_or("light");
+        if plan.scheduler != jobs::Scheduler::Forgejo || label != "linux" {
+            return refuse(format!(
+                "and every job gets every tool, but [jobs.{name}] runs on {label}: only linux may hold it"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// A job's schema-3 form: Forgejo only, a known label (default `linux`), a verdict job on every commit, every
 /// other job by hand unless it names its events.
 fn surface_job(plan: &mut jobs::Plan, verdict: bool) -> Result<()> {
@@ -613,6 +652,7 @@ fn render_outputs_with_stamp(
     // `[release]`: the jobs of the release workflow are planned, not declared; they belong to the inventory
     // and their workflow is rendered by `release`, not by the generic grouping above.
     inventory.jobs.extend(release::plans(parsed)?);
+    refuse_tool_tokens(parsed, central, &inventory.jobs)?;
     outputs.extend(release::outputs(parsed, templates)?);
     // The pipeline workflows (`.ci/delivery.toml`): native Forgejo jobs that run our own tools; none without their tables.
     if parsed.deliver.is_some() && !central {
@@ -1616,7 +1656,20 @@ fn forgejo_workflow(
             let mut shim = with_fetch(templates.forgejo_shim)
                 .replace("CCID_JOB", &plan.job)
                 .replace("CCID_CLASS", plan.runs_on.as_deref().unwrap_or("light"));
-            if !plan.fetch_keys.is_empty() || !plan.fetch_tokens.is_empty() {
+            // The registries of the job's own `fetch_tokens`, then those only a tool names.
+            let mut registries: Vec<&str> = plan.fetch_tokens.iter().map(String::as_str).collect();
+            for registry in plan
+                .tools
+                .iter()
+                .filter_map(|tool| tool.fetch_token.as_deref())
+            {
+                if !registries.iter().any(|held| {
+                    jobs::fetch_token_suffix(held) == jobs::fetch_token_suffix(registry)
+                }) {
+                    registries.push(registry);
+                }
+            }
+            if !plan.fetch_keys.is_empty() || !registries.is_empty() {
                 let anchor = "          CCID_FORGE_TOKEN: ${{ github.token }}\n";
                 let mut env = String::new();
                 for name in &plan.fetch_keys {
@@ -1624,7 +1677,7 @@ fn forgejo_workflow(
                         "          CCID_FETCH_KEY_{name}: ${{{{ secrets.{name} }}}}\n"
                     ));
                 }
-                for registry in &plan.fetch_tokens {
+                for registry in registries {
                     env.push_str(&format!(
                         "          CCID_FETCH_TOKEN_{}: ${{{{ secrets.{} }}}}\n",
                         jobs::fetch_token_suffix(registry),
@@ -1908,6 +1961,51 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_tool_with_a_fetch_token_is_handed_the_secret_on_linux_only() {
+        let manifest = |runs_on: &str, job: &str| {
+            format!(
+                "schema=1\nproject='fixture'\n[render]\nrender_schema=2\n[checks.test]\nkind='commands'\ncommands=[['true']]\n\
+                [jobs.verify]\nscheduler='forgejo'\n{runs_on}checks=['test']\nworkflow='ci'\ncommand=['ccid:run-declared-checks']\n{job}\
+                [[tools]]\nname='yardcheck'\nversion='1'\nurl='https://forge.example/y'\nsha256='{}'\nfetch_token='example-crates'\n",
+                "0".repeat(64)
+            )
+        };
+        let render = |manifest: &str| {
+            let root = tempfile::tempdir().unwrap();
+            fs::create_dir(root.path().join(".ci")).unwrap();
+            fs::write(root.path().join(".ci/ccid.toml"), manifest).unwrap();
+            let path = Path::new(".ci/ccid.toml");
+            let (parsed, bytes) = load_manifest(root.path(), path).unwrap();
+            let config = parsed.render.as_ref().unwrap();
+            let schema = Schema::of(config).unwrap();
+            render_outputs(
+                root.path(),
+                path,
+                &parsed,
+                &bytes,
+                config,
+                schema,
+                &Templates::CURRENT,
+            )
+        };
+        let secret =
+            "CCID_FETCH_TOKEN_EXAMPLE_CRATES: ${{ secrets.CARGO_REGISTRIES_EXAMPLE_CRATES_TOKEN }}";
+        // Alone, and beside a job's own token of the same registry: once each time.
+        for job in ["", "fetch_tokens=['example-crates']\n"] {
+            let files = render(&manifest("runs_on='linux'\n", job)).unwrap();
+            let workflow = &files[Path::new(".forgejo/workflows/ci.yml")];
+            assert_eq!(workflow.matches(secret).count(), 1, "{workflow}");
+        }
+        for runs_on in ["", "runs_on='heavy'\n", "runs_on='linux-arm64'\n"] {
+            let error = render(&manifest(runs_on, "")).unwrap_err().to_string();
+            assert!(
+                error.contains("yardcheck") && error.contains("[jobs.verify]"),
+                "{runs_on}: {error}"
+            );
         }
     }
 

@@ -5,8 +5,9 @@
 use std::{
     ffi::OsString,
     fs,
+    io::Write as _,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     time::Duration,
 };
 
@@ -58,6 +59,32 @@ fn pause(environment: Option<&Environment>) -> Duration {
 /// Read `get.url` into `get.output`. Every failure is tried again with a growing pause, except an HTTP answer 4xx other
 /// than 408 and 429. The error is one line naming the address, never a header or a credential.
 pub fn fetch(get: &Get<'_>) -> Result<(), String> {
+    transfer(get, None)
+}
+
+/// [`fetch`] with a curl configuration that curl reads on its standard input: how a credential reaches it without being an
+/// argument. curl does not send an `Authorization` header of the configuration to another host a redirect leads to.
+pub fn fetch_with_config(get: &Get<'_>, config: &str) -> Result<(), String> {
+    transfer(get, Some(config))
+}
+
+fn run(mut command: Command, config: Option<&str>) -> std::io::Result<std::process::Output> {
+    let Some(config) = config else {
+        return command.output();
+    };
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // A curl that ended without reading says why itself.
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(config.as_bytes());
+    }
+    child.wait_with_output()
+}
+
+fn transfer(get: &Get<'_>, config: Option<&str>) -> Result<(), String> {
     let step = pause(get.environment);
     let mut attempt = 1;
     loop {
@@ -68,6 +95,9 @@ pub fn fetch(get: &Get<'_>) -> Result<(), String> {
         command.args(["-q", "--silent", "--show-error", "--fail", "--location"]);
         command.args(["--connect-timeout", "30", "--write-out", "%{http_code}"]);
         command.args(get.args);
+        if config.is_some() {
+            command.args(["--config", "-"]);
+        }
         let resumed = get.resume && fs::metadata(get.output).is_ok_and(|data| data.len() > 0);
         if resumed {
             command.args(["--continue-at", "-"]);
@@ -77,8 +107,7 @@ pub fn fetch(get: &Get<'_>) -> Result<(), String> {
             .arg(get.output)
             .arg("--")
             .arg(get.url);
-        let result = command
-            .output()
+        let result = run(command, config)
             .map_err(|error| format!("cannot run curl for {}: {error}", printable(get.url)))?;
         if result.status.success() {
             return Ok(());
