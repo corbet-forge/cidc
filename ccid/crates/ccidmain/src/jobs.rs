@@ -214,6 +214,7 @@ pub struct Plan {
     pub history_diff: bool,
     /// The paths of `history_whole_on`, where every check of the job that reads history names some: `job-run` then
     /// hands out `CCID_HISTORY_ANCHOR`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_whole_on: Option<Vec<String>>,
     /// The `portable-paths` standard check runs inside this job after its own command, in this mode; skipped when absent (the check is then a declared check of the job, or a job of its own).
     #[serde(default, skip_serializing_if = "Option::is_none")]

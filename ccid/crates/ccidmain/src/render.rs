@@ -2377,6 +2377,17 @@ mod tests {
         assert!(lock.join("owner").exists());
     }
 
+    /// The committed job inventory is compared byte for byte: a field a job does not use is not written, or every
+    /// repository drifts at the release that introduces it.
+    #[test]
+    fn a_job_without_history_checks_writes_no_history_field() {
+        for (name, root) in transition_fixtures() {
+            let inventory =
+                rendered(root.path(), &Templates::CURRENT)[Path::new(INVENTORY)].clone();
+            assert!(!inventory.contains("history"), "{name}: {inventory}");
+        }
+    }
+
     #[test]
     fn every_declared_previous_body_at_once_passes_check() {
         let all = TRANSITIONS
