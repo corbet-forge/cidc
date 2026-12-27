@@ -129,7 +129,7 @@ dependencies = [
  "hex",
  "serde_json",
  "sha2",
- "signal-hook",
+ "signal-hook 0.3.18",
  "tempfile",
  "toml",
 ]
@@ -215,7 +215,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "signal-hook",
+ "signal-hook 0.3.18",
  "tempfile",
  "tokio",
  "toml",
@@ -350,8 +350,8 @@ dependencies = [
 
 [[package]]
 name = "ccmp"
-version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidb.git?rev=290fab526d7f534efbfe3575ef43ffe5e1db88ee#290fab526d7f534efbfe3575ef43ffe5e1db88ee"
+version = "0.1.1"
+source = "git+https://git.corbet.ch/corbet-forge/cidb.git?rev=2c2aec96bfa23dc036552797173733fd9c61c115#2c2aec96bfa23dc036552797173733fd9c61c115"
 dependencies = [
  "flate2",
  "rustix",
@@ -360,6 +360,16 @@ dependencies = [
  "sha2",
  "tar",
  "toml",
+]
+
+[[package]]
+name = "cevt"
+version = "0.1.0"
+source = "git+https://git.corbet.ch/corbet-infra/chqe.git?rev=cb534725b1967dc24abfeb85eb84f3c8ee319c1b#cb534725b1967dc24abfeb85eb84f3c8ee319c1b"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -376,12 +386,18 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "cida"
-version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cida.git?rev=1f083d9acd515d2f6f9436c12be40d4bd61a0655#1f083d9acd515d2f6f9436c12be40d4bd61a0655"
+version = "0.5.0"
+source = "git+https://git.corbet.ch/corbet-forge/cida.git?rev=2cfc14637815b2a98249326e665acc8e0102991f#2cfc14637815b2a98249326e665acc8e0102991f"
 dependencies = [
  "base64 0.23.1",
+ "cevt",
+ "crc32fast",
+ "nix",
  "rustix",
+ "serde",
  "serde_json",
+ "signal-hook 0.4.6",
+ "toml",
 ]
 
 [[package]]
@@ -491,7 +507,7 @@ dependencies = [
 [[package]]
 name = "cqlt"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidc.git?rev=1d2be343d2002477111f6708c6847dc32f95ecc9#1d2be343d2002477111f6708c6847dc32f95ecc9"
+source = "git+https://git.corbet.ch/corbet-forge/cidc.git?rev=cb2917946574943c39b8bdb4ab421e66754b54a1#cb2917946574943c39b8bdb4ab421e66754b54a1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1142,7 +1158,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 [[package]]
 name = "pinfile"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidl?rev=62d265fa90668009700210efd3bd5f34da8f7f52#62d265fa90668009700210efd3bd5f34da8f7f52"
+source = "git+https://git.corbet.ch/corbet-forge/cidl?rev=6dc321a4e40aaee84ab7554cfe0f92f7e60abbcd#6dc321a4e40aaee84ab7554cfe0f92f7e60abbcd"
 
 [[package]]
 name = "potential_utf"
@@ -1308,6 +1324,16 @@ name = "signal-hook"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d881a16cf4426aa584979d30bd82cb33429027e42122b169753d6ef1085ed6e2"
+dependencies = [
+ "libc",
+ "signal-hook-registry",
+]
+
+[[package]]
+name = "signal-hook"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49f7447afd772ca79ad17ae0a3972a6b0df0cb4b80990fd82707593e9e012a74"
 dependencies = [
  "libc",
  "signal-hook-registry",

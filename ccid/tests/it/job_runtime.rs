@@ -616,8 +616,10 @@ fn the_cida_memory_gate_reports_its_passage_and_refuses_bogus_configuration() {
                 ("CI_MIN_AVAILABLE_MB", ""),
                 ("CI_MEMORY_GATE", "cida"),
                 ("CI_ADMISSION_WAIT_SECONDS", "5"),
-                // Permissive overrides: pressure gates far above any host reading
-                // and a zero reserve, so the budget never refuses on this host.
+                // Permissive overrides: the full-stall gate far above any host
+                // reading, so a busy or swapping test machine is not waited for.
+                ("CIDA_ADMIT_PRESSURE_FULL_GATE", "1000000"),
+                ("CIDA_ADMIT_SWAPIN_GATE_PER_S", "1000000000000"),
                 ("CIDA_ADMIT_PRESSURE_AVG60_GATE", "100"),
                 ("CIDA_ADMIT_PRESSURE_AVG10_GATE", "100"),
                 ("CIDA_ADMIT_RESERVE_MIB", "0"),

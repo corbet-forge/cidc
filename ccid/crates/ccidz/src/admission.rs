@@ -656,6 +656,14 @@ fn cida_settings(env: &Environment) -> Result<cida::admit::Settings> {
         &mut settings.pressure_avg10_gate,
     )?;
     take_f64(
+        "CIDA_ADMIT_SWAPIN_GATE_PER_S",
+        &mut settings.swapin_gate_per_s,
+    )?;
+    take_f64(
+        "CIDA_ADMIT_PRESSURE_FULL_GATE",
+        &mut settings.pressure_full_gate,
+    )?;
+    take_f64(
         "CIDA_ADMIT_REFAULT_GATE_PER_S",
         &mut settings.refault_gate_per_s,
     )?;
@@ -739,6 +747,12 @@ fn validate_cida_settings(settings: &cida::admit::Settings) -> Result<()> {
     if settings.arc_credit_percent > 100 {
         return Err(bad("arc_credit_percent"));
     }
+    if !settings.swapin_gate_per_s.is_finite() || settings.swapin_gate_per_s < 0.0 {
+        return Err(bad("swapin_gate_per_s"));
+    }
+    if !settings.pressure_full_gate.is_finite() || settings.pressure_full_gate < 0.0 {
+        return Err(bad("pressure_full_gate"));
+    }
     if !settings.pressure_avg60_gate.is_finite() || settings.pressure_avg60_gate < 0.0 {
         return Err(bad("pressure_avg60_gate"));
     }
@@ -802,6 +816,10 @@ fn cida_request(
             .clone()
             .unwrap_or_else(|| std::path::PathBuf::from("")),
         json: false,
+        // cida learns peaks per (class, repository) where it is told; the job's environment names it
+        repo: value(env, "CI_REPO").or_else(|| value(env, "GITHUB_REPOSITORY")),
+        // ccid gives a check no identifier cida's requeue marks could know
+        work_id: None,
         reserved_kib,
     };
     let peak = if peak_mib.is_some() {
@@ -1459,12 +1477,24 @@ mod tests {
                 arc_c_min: None,
                 psi_some_avg10: avg10,
                 psi_some_avg60: avg60,
+                psi_full_avg10: 0.0,
+                psi_full_avg60: 0.0,
                 refaults_per_s: None,
+                refault_anon_per_s: None,
                 swapout_per_s: None,
+                swapin_per_s: None,
                 caller_current: None,
                 caller_limit: None,
                 caller_cgroup_path: None,
             }
+        }
+
+        /// Active swap: what cida refuses on beside space, a caller limit and a cooldown.
+        fn swapping() -> Snapshot {
+            let mut now = snapshot(6.0, 2.0);
+            now.swapin_per_s = Some(1.0e6);
+            now.refault_anon_per_s = Some(900.0);
+            now
         }
 
         fn gate(
@@ -1482,6 +1512,8 @@ mod tests {
                 cgroup: None,
                 state_dir: PathBuf::new(),
                 json: false,
+                repo: None,
+                work_id: None,
                 reserved_kib: 0,
             };
             let peak =
@@ -1514,16 +1546,25 @@ mod tests {
         }
 
         #[test]
-        fn avg60_refusal_waits_and_releases_below_it() {
+        fn pressure_alone_refuses_nothing() {
             let settings = cida::admit::Settings::default();
-            // avg60 at the gate refuses even with avg10 below its gate; then drops.
-            let probe = SeqProbe::new(vec![
-                snapshot(0.0, 2.0),
-                snapshot(0.0, 2.0),
-                snapshot(0.0, 0.5),
-                snapshot(0.0, 0.5),
-            ]);
-            let gate_path = gate_file("cida-avg60-wait");
+            let probe = SeqProbe::new(vec![snapshot(9.0, 9.0)]);
+            let gate_path = gate_file("cida-pressure");
+            let passed = gate(
+                &probe,
+                &settings,
+                Instant::now() + Duration::from_secs(60),
+                Some(&gate_path),
+            )
+            .unwrap();
+            assert_eq!(passed.passage, Passage::Clear);
+        }
+
+        #[test]
+        fn active_swap_waits_and_releases_when_it_is_quiet() {
+            let settings = cida::admit::Settings::default();
+            let probe = SeqProbe::new(vec![swapping(), swapping(), snapshot(0.0, 0.0)]);
+            let gate_path = gate_file("cida-swap-wait");
             let passed = gate(
                 &probe,
                 &settings,
@@ -1533,9 +1574,9 @@ mod tests {
             .unwrap();
             assert_eq!(passed.passage, Passage::Released);
             // The refusal that released the check is over, so `reasons` is
-            // empty at release; the first reading still refused on pressure.
+            // empty at release; the first reading still saw active swap.
             assert!(passed.reasons.is_empty(), "{:?}", passed.reasons);
-            assert_eq!(passed.first.psi_some_avg60, 2.0);
+            assert_eq!(passed.first.swapin_per_s, Some(1.0e6));
             assert!(
                 passed.waited >= Duration::from_millis(20),
                 "{:?}",
@@ -1546,15 +1587,12 @@ mod tests {
         #[test]
         fn recheck_inside_the_gate_keeps_waiting_when_refused_again() {
             let settings = cida::admit::Settings::default();
-            let mut swapping = snapshot(6.0, 0.0);
-            swapping.refaults_per_s = Some(900.0);
-            swapping.swapout_per_s = Some(2000.0);
-            // Refused on avg10 (with refaults/swapping), allowed outside the
-            // gate, refused again inside it, then allowed for good.
+            // Refused, allowed outside the gate, refused again inside it, then
+            // allowed for good.
             let probe = SeqProbe::new(vec![
-                swapping.clone(),
+                swapping(),
                 snapshot(0.0, 0.0),
-                swapping.clone(),
+                swapping(),
                 snapshot(0.0, 0.0),
                 snapshot(0.0, 0.0),
             ]);
@@ -1567,13 +1605,13 @@ mod tests {
             )
             .unwrap();
             assert_eq!(passed.passage, Passage::Released);
-            assert_eq!(passed.last.psi_some_avg10, 0.0);
+            assert_eq!(passed.last.swapin_per_s, None);
         }
 
         #[test]
         fn wait_expiry_starts_anyway() {
             let settings = cida::admit::Settings::default();
-            let probe = SeqProbe::new(vec![snapshot(9.0, 9.0)]);
+            let probe = SeqProbe::new(vec![swapping()]);
             let gate_path = gate_file("cida-expired");
             let passed = gate(
                 &probe,
@@ -1583,7 +1621,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(passed.passage, Passage::Expired);
-            assert!(passed.reasons.contains(&"pressure".to_string()));
+            assert!(passed.reasons.contains(&"swapin".to_string()));
         }
 
         #[test]
