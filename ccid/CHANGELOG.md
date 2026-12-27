@@ -9,6 +9,7 @@
 - An empty or `uninitialized` `/etc/machine-id` counts as none: nothing about a tool set is remembered there.
 - A tool download which breaks off is continued where it stood, and its checksum decides.
 - A repository may declare `[queue]`, with `after_land = [...]` for the workflows a landing starts: ccid renders `.forgejo/workflows/queue.yml`, which runs the cidq release the channel names.
+- The rendered step that archives the flake inputs no longer sends the tree of the commit itself, which every job of every commit uploaded again.
 
 ## 0.1.10 — 2026-12-27
 

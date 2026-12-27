@@ -3105,4 +3105,13 @@ mod tests {
                 .contains("transitional"));
         }
     }
+
+    /// The step sends what the lock names. The tree of the commit itself (the root `path` of `nix flake archive`) is new with
+    /// every commit, and every job of the commit uploaded it again.
+    #[test]
+    fn the_archive_step_sends_the_inputs_and_not_the_commits_own_tree() {
+        assert!(Templates::CURRENT
+            .forgejo_archive
+            .contains("jq -r '[.inputs | .. | .path? // empty] | unique | .[]'"));
+    }
 }
