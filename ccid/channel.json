@@ -18,13 +18,6 @@
     "macos": {
       "revision": "bb8a27785d51f10dbe354256111044c094e19665",
       "sha256": "fcdbcc9fa2512f46f659d792c4eaf894fd118c99ed491cd43b1c2e3cf9c3c7df"
-    },
-    "linux-arm64": {
-      "revision": "3838a7cebda63868ad6bd552946048c9245f0f3a",
-      "sha256": "e831ecf509c5bf2a3e1a87144c3c4ffdc84e7bb97ece4accf8ccb56ffada46bf",
-      "systems": {
-        "aarch64-unknown-linux-musl": "ee9088b6faae92704a3ea673906f0ec7213be5600cc2836238432e7d8a1b6017"
-      }
     }
   },
   "trusted": [],
