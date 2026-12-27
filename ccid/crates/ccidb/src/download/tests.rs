@@ -71,7 +71,7 @@ fn a_server_that_is_not_there_is_waited_for_when_the_job_needs_it() {
         // Longer than all the attempts of a caller that does not wait.
         std::thread::sleep(Duration::from_millis(1500));
         let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
-        // The forge's version may be asked too: every request is answered, until the file was.
+        // The forge's health may be asked too: every request is answered, until the file was.
         loop {
             let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());

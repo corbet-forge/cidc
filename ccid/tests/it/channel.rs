@@ -1182,9 +1182,9 @@ fn channel_json_systems_are_system_names_and_digests() {
     fn walk(value: &Value) {
         if let Some(systems) = value.get("systems") {
             for (name, digest) in systems.as_object().expect("`systems` is an object") {
-                assert_eq!(
-                    name, "aarch64-unknown-linux-musl",
-                    "no ccid is released for this system"
+                assert!(
+                    ["aarch64-unknown-linux-musl", "aarch64-apple-darwin"].contains(&name.as_str()),
+                    "{name}: no ccid is released for this system"
                 );
                 assert!(
                     is_hex(digest.as_str().unwrap_or_default(), 64),

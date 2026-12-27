@@ -40,10 +40,10 @@ fetch_tool() {
   if [ -n "$chan" ]; then
     if [ "$name" = ccid ]; then
       revision=$(printf '%s' "$chan" | jq -r --arg c "$class" '(.classes[$c] // .default).revision')
-      sha256=$(printf '%s' "$chan" | jq -r --arg c "$class" --arg s "$triple" '(.classes[$c] // .default) | if $s == "aarch64-unknown-linux-musl" then .systems[$s] else .sha256 end')
+      sha256=$(printf '%s' "$chan" | jq -r --arg c "$class" --arg s "$triple" '(.classes[$c] // .default) | if ($s | startswith("aarch64-")) then .systems[$s] else .sha256 end')
     else
       revision=$(printf '%s' "$chan" | jq -r --arg c "$class" --arg t "$name" '(.tools[$t].classes[$c] // .tools[$t].default // {}).revision // empty')
-      sha256=$(printf '%s' "$chan" | jq -r --arg c "$class" --arg t "$name" --arg s "$triple" '(.tools[$t].classes[$c] // .tools[$t].default // {}) | if $s == "aarch64-unknown-linux-musl" then .systems[$s] // empty else .sha256 // empty end')
+      sha256=$(printf '%s' "$chan" | jq -r --arg c "$class" --arg t "$name" --arg s "$triple" '(.tools[$t].classes[$c] // .tools[$t].default // {}) | if ($s | startswith("aarch64-")) then .systems[$s] // empty else .sha256 // empty end')
     fi
   else
     revision=$pinned_revision; sha256=$pinned_sha

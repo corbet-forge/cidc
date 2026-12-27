@@ -1,4 +1,4 @@
-# Every read over the network of this step goes through ccid_get: an HTTP answer 408, 429 or 5xx is tried again with a growing pause, up to 5 times, another 4xx never. OUR forge being away is not an answer: its hosts (the job's forge, CCID_FORGE_HOSTS, the fleet's forge_hosts) are waited for, without a total limit, when they say nothing or their edge says 502, 503 or 504 and /api/v1/version gives no proper answer either; unless the caller has something else to go on (`ccid_fallback`). The last line names the address, never a header. `-q` first: curl reads no ~/.curlrc, a file every job of the runner can write.
+# Every read over the network of this step goes through ccid_get: an HTTP answer 408, 429 or 5xx is tried again with a growing pause, up to 5 times, another 4xx never. OUR forge being away is not an answer: its hosts (the job's forge, CCID_FORGE_HOSTS, the fleet's forge_hosts) are waited for, without a total limit, when they say nothing or their edge says 502, 503 or 504 and /api/healthz gives no proper answer either; unless the caller has something else to go on (`ccid_fallback`). The last line names the address, never a header. `-q` first: curl reads no ~/.curlrc, a file every job of the runner can write.
 exec 3>&2 # the waiting line goes here: a caller that silences the errors of one request must not silence a wait without end
 ccid_host() { printf '%s' "$1" | sed -n -e 's#^https\{0,1\}://\([^/?#]*\).*#\1#p' | sed -e 's#.*@##' -e 's#:[0-9]*$##'; }
 ccid_ours() { # <address>: whether it names our own forge
@@ -11,8 +11,8 @@ ccid_ours() { # <address>: whether it names our own forge
   } | grep -xF -- "$ccid_h" >/dev/null
 }
 ccid_answers() { # <address>: whether its forge answers for itself
-  ccid_version=$(curl -q --silent --fail --location --connect-timeout 30 --max-time 60 "$(printf '%s' "$1" | sed -e 's#^\([^/]*//[^/?#]*\).*#\1#' -e 's#//[^/]*@#//#')/api/v1/version" </dev/null 2>/dev/null) || return 1
-  case "$ccid_version" in *'"version"'*) return 0 ;; esac
+  ccid_version=$(curl -q --silent --fail --location --connect-timeout 30 --max-time 60 "$(printf '%s' "$1" | sed -e 's#^\([^/]*//[^/?#]*\).*#\1#' -e 's#//[^/]*@#//#')/api/healthz" </dev/null 2>/dev/null) || return 1
+  case "$ccid_version" in *'"status"'*) return 0 ;; esac
   return 1
 }
 ccid_get() { # <output file> <address> [curl options]; a token in ccid_token goes to curl on stdin, never as an argument

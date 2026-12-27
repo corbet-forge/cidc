@@ -145,10 +145,10 @@ fn own_system() -> String {
 }
 
 /// The digest a channel row names for `system`. A row's `sha256` is the binary of its class's own system (x86_64 Linux,
-/// darwin for the `macos` class); an aarch64 Linux binary of the same revision is named under `systems` alone, and a row
+/// darwin x86_64 for the `macos` class); an aarch64 binary of the same revision is named under `systems` alone, and a row
 /// without that entry has none for it: the other digest is never taken in its place.
 fn digest_of<'a>(row: &'a Value, system: &str) -> Option<&'a str> {
-    if system.starts_with("aarch64-") && system.contains("-linux-") {
+    if system.starts_with("aarch64-") {
         row.get("systems")?.get(system)?.as_str()
     } else {
         row.get("sha256")?.as_str()

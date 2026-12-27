@@ -55,7 +55,7 @@ fn printable(url: &str) -> String {
 }
 
 /// Whether the failure to read `url` means that our own forge is away: the address is ours ([`ccidl::fleet::own_forge`])
-/// and the forge gives no proper answer to `/api/v1/version` either. With such an answer the fault is the one request's.
+/// and the forge gives no proper answer to `/api/healthz` either (`/api/v1/version` wants a login at our edge). With such an answer the fault is the one request's.
 pub fn forge_away(url: &str, environment: Option<&Environment>) -> bool {
     let own_environment;
     let environment = match environment {
@@ -78,11 +78,11 @@ pub fn forge_away(url: &str, environment: Option<&Environment>) -> bool {
         .envs(environment)
         .args(["-q", "--silent", "--fail", "--location"])
         .args(["--connect-timeout", "30", "--max-time", "60", "--"])
-        .arg(format!("{scheme}://{host}/api/v1/version"))
+        .arg(format!("{scheme}://{host}/api/healthz"))
         .output()
         .is_ok_and(|output| {
             output.status.success()
-                && String::from_utf8_lossy(&output.stdout).contains("\"version\"")
+                && String::from_utf8_lossy(&output.stdout).contains("\"status\"")
         });
     !answered
 }
