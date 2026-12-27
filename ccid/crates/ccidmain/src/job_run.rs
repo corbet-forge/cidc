@@ -151,6 +151,8 @@ struct Host {
     boot_seconds: Option<u64>,
     start_time: fn(u32) -> Option<String>,
     pid_exists: fn(u32) -> bool,
+    /// For a lock without an owner: see [`maker_may_live`].
+    maker_may_live: fn(u64, Option<u64>) -> bool,
 }
 
 impl Host {
@@ -160,6 +162,7 @@ impl Host {
             boot_seconds: boot_seconds(),
             start_time,
             pid_exists,
+            maker_may_live,
         }
     }
 }
@@ -206,6 +209,38 @@ fn owner_gone(held: &str, lock_mtime: Option<u64>, host: &Host) -> bool {
             _ => false,
         },
     }
+}
+
+/// Whether whoever made a lock at `made` (seconds since the epoch) without yet writing its owner may still live. A ccid
+/// before 0.1.8 claims in those two steps; this one does not. The maker was running when it made the lock, so it is one of
+/// the ccid processes that had started by then; where none of them is left, nobody is between the two steps.
+#[cfg(target_os = "linux")]
+fn maker_may_live(made: u64, boot: Option<u64>) -> bool {
+    // The unit of the start time in /proc/<pid>/stat: USER_HZ, 100 on every Linux architecture we build for.
+    const TICKS: u64 = 100;
+    let Some(boot) = boot else {
+        return true;
+    };
+    let Ok(processes) = fs::read_dir("/proc") else {
+        return true;
+    };
+    processes
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| *pid != std::process::id())
+        .any(|pid| {
+            fs::read_to_string(format!("/proc/{pid}/comm"))
+                .is_ok_and(|name| name.starts_with("ccid"))
+                && start_time(pid)
+                    .and_then(|ticks| ticks.parse::<u64>().ok())
+                    .is_some_and(|ticks| boot + ticks / TICKS <= made + 1)
+        })
+}
+
+/// Without /proc only the boot tells: a lock older than it has no maker left.
+#[cfg(not(target_os = "linux"))]
+fn maker_may_live(made: u64, boot: Option<u64>) -> bool {
+    boot.is_none_or(|boot| made + 2 >= boot)
 }
 
 /// The lock files git leaves behind when it is killed mid-operation (a cancelled run, a job timeout). A lock is stale when no process holds it: git keeps
@@ -294,44 +329,58 @@ fn clear_stale_git_locks(dir: &Path, me: u32) {
 
 /// Claim one of `slots` source directories below `base`; returns the claimed `slot-N` directory.
 pub fn claim_slot(base: &Path, slots: usize, pid: u32, pace: &Pace) -> Result<PathBuf> {
+    claim_slot_on(base, slots, pid, pace, &Host::real())
+}
+
+/// A lock is a directory that holds its owner from the start: the owner is written into a directory of this process, which
+/// is then renamed onto the lock name. A process killed at any point leaves no lock without an owner.
+fn claim_slot_on(base: &Path, slots: usize, pid: u32, pace: &Pace, host: &Host) -> Result<PathBuf> {
     fs::create_dir_all(base)?;
+    let new = base.join(format!("slot.new.{pid}"));
+    fs::create_dir_all(&new)?;
+    fs::write(new.join("owner"), owner_line(pid, host))?;
     let deadline = Instant::now() + pace.slot_timeout;
-    let host = Host::real();
     let mut waiting = None;
     loop {
         for n in 1..=slots {
             let lock = base.join(format!("slot-{n}.lock"));
             loop {
-                match fs::create_dir(&lock) {
-                    Ok(()) => {
-                        fs::write(lock.join("owner"), owner_line(pid, &host))?;
-                        let dir = base.join(format!("slot-{n}"));
-                        fs::create_dir_all(&dir)?;
-                        clear_stale_git_locks(&dir, pid);
-                        return Ok(dir);
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                        let held = fs::read_to_string(lock.join("owner")).unwrap_or_default();
-                        let made = fs::metadata(&lock)
-                            .and_then(|meta| meta.modified())
-                            .ok()
-                            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                            .map(|elapsed| elapsed.as_secs());
-                        let gone = owner_gone(&held, made, &host);
-                        if !gone {
-                            break;
-                        }
-                        // The owner crashed or was killed: one process wins the rename and reclaims, the others retry.
-                        let dead = base.join(format!("slot-{n}.dead.{pid}"));
-                        if fs::rename(&lock, &dead).is_ok() {
-                            let _ = fs::remove_dir_all(&dead);
+                let made = match fs::metadata(&lock) {
+                    Ok(meta) => meta
+                        .modified()
+                        .ok()
+                        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|elapsed| elapsed.as_secs()),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        match fs::rename(&new, &lock) {
+                            Ok(()) => {
+                                let dir = base.join(format!("slot-{n}"));
+                                fs::create_dir_all(&dir)?;
+                                clear_stale_git_locks(&dir, pid);
+                                return Ok(dir);
+                            }
+                            // Another claim came first: look at it.
+                            Err(_) if lock.exists() => continue,
+                            Err(error) => return Err(error.into()),
                         }
                     }
                     Err(error) => return Err(error.into()),
+                };
+                let held = fs::read_to_string(lock.join("owner")).unwrap_or_default();
+                let ownerless = held.trim().is_empty()
+                    && made.is_some_and(|made| !(host.maker_may_live)(made, host.boot_seconds));
+                if !(ownerless || owner_gone(&held, made, host)) {
+                    break;
+                }
+                // The owner crashed or was killed: one process wins the rename and reclaims, the others retry.
+                let dead = base.join(format!("slot-{n}.dead.{pid}"));
+                if fs::rename(&lock, &dead).is_ok() {
+                    let _ = fs::remove_dir_all(&dead);
                 }
             }
         }
         if Instant::now() >= deadline {
+            let _ = fs::remove_dir_all(&new);
             return Err(failure(format!(
                 "no free source slot under {}",
                 base.display()
@@ -2977,10 +3026,48 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_owner_file_is_a_claim_in_progress_not_a_dead_one() {
+    fn a_lock_without_an_owner_is_held_only_while_its_maker_may_live() {
         let base = tempfile::tempdir().unwrap();
-        fs::create_dir_all(base.path().join("slot-1.lock")).unwrap();
-        assert!(claim_slot(base.path(), 1, std::process::id(), &quick()).is_err());
+        let me = std::process::id();
+        let lock = base.path().join("slot-1.lock");
+        let host = |maker: fn(u64, Option<u64>) -> bool| Host {
+            maker_may_live: maker,
+            ..Host::real()
+        };
+        for owner in [None, Some("")] {
+            fs::create_dir_all(&lock).unwrap();
+            if let Some(text) = owner {
+                fs::write(lock.join("owner"), text).unwrap();
+            }
+            let alive = host(|_, _| true);
+            assert!(claim_slot_on(base.path(), 1, me, &quick(), &alive).is_err());
+            assert!(lock.exists());
+            let gone = host(|_, _| false);
+            claim_slot_on(base.path(), 1, me, &quick(), &gone).unwrap();
+            assert!(!fs::read_to_string(lock.join("owner")).unwrap().is_empty());
+            fs::remove_dir_all(&lock).unwrap();
+        }
+    }
+
+    /// A claim killed before its rename leaves only its own prepared directory, which holds no slot; a claim that gives up
+    /// leaves not even that.
+    #[test]
+    fn a_claim_killed_before_the_rename_holds_no_slot() {
+        let base = tempfile::tempdir().unwrap();
+        let me = std::process::id();
+        let left = base.path().join("slot.new.4294967295");
+        fs::create_dir_all(&left).unwrap();
+        fs::write(left.join("owner"), "v2 4294967295 1 -").unwrap();
+        claim_slot(base.path(), 1, me, &quick()).unwrap();
+        assert!(claim_slot(base.path(), 1, me, &quick()).is_err());
+        assert!(!base.path().join(format!("slot.new.{me}")).exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_process_can_have_made_a_lock_from_before_the_boot() {
+        assert!(!maker_may_live(0, boot_seconds()));
+        assert!(maker_may_live(0, None));
     }
 
     /// A fake `git` records the git configuration each call runs with; its `fetch` succeeds only when the routing rules are switched off
@@ -3414,6 +3501,7 @@ mod tests {
             None
         }
         Host {
+            maker_may_live: |_, _| true,
             boot: boot.map(str::to_owned),
             boot_seconds: Some(1_000),
             start_time: match start {
