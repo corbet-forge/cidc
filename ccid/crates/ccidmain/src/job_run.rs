@@ -564,10 +564,11 @@ fn update_ref(dir: &Path, pace: &Pace, args: &[&str]) {
 
 fn fetch_rounds(dir: &Path, want: &str, token: &str, pace: &Pace, depth: &str) -> Result<()> {
     let auth = fetch_auth_args(token);
-    let attempt = |forge_itself: bool, want: &str| {
+    let attempt = |forge_itself: bool, want: &str, options: &[&str]| {
         let mut command = git(pace, dir);
         command.args(&auth);
-        command.args(["fetch", "--quiet", "--depth", depth, "origin", want]);
+        command.args(["fetch", "--quiet", "--depth", depth]);
+        command.args(options).args(["origin", want]);
         if token.is_empty() {
             // A `--local` fetch never prompts: the credential comes from the configured helper or it fails.
             command.env("GIT_TERMINAL_PROMPT", "0");
@@ -589,7 +590,7 @@ fn fetch_rounds(dir: &Path, want: &str, token: &str, pace: &Pace, depth: &str) -
         if round > 0 {
             std::thread::sleep(pace.fetch_wait * round as u32);
         }
-        if attempt(false, want) {
+        if attempt(false, want, &[]) {
             return Ok(());
         }
         if round == 0 {
@@ -597,12 +598,19 @@ fn fetch_rounds(dir: &Path, want: &str, token: &str, pace: &Pace, depth: &str) -
             // A copy that lags still holds nearly all of a history: take that from it, and the rest from the forge. A
             // copy that is broken or gone changes nothing. Only for the whole history: a shallow tip taken here would
             // leave the clone shallow for a check that reads history.
-            if depth == EVERYTHING && attempt(false, &format!("+HEAD:{NEAR}")) {
+            if depth == EVERYTHING && attempt(false, &format!("+HEAD:{NEAR}"), &["--no-tags"]) {
                 eprintln!("its history is taken from the local copy");
             }
         }
-        if attempt(true, want) {
+        if attempt(true, want, &[]) {
             return Ok(());
+        }
+        // A kept directory that lost an object is offered as whole all the same, and the server leaves that object out:
+        // without the names everything comes again, which also repairs it.
+        if round == 0 {
+            for name in [HAVE, NEAR] {
+                update_ref(dir, pace, &["-d", name]);
+            }
         }
     }
     Err(failure(format!("cannot fetch {want}")))
@@ -3181,6 +3189,8 @@ mod tests {
         let aside = run(&source, &["rev-parse", "HEAD"]);
         let bare = copy.to_str().unwrap();
         run(&source, &["push", "--quiet", "--force", bare, "aside:main"]);
+        run(&source, &["tag", "kept-out", &aside]);
+        run(&source, &["push", "--quiet", bare, "kept-out"]);
         run(&copy, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         let history = root.join("history");
         fs::create_dir_all(&history).unwrap();
@@ -3265,6 +3275,27 @@ mod tests {
         let new = received() - whole;
         assert!(new <= 5, "{new} of {whole} objects came again");
         assert_eq!(run(&slot, &["for-each-ref"]), "");
+        // A directory that lost an object the next commit still has: the fetch gets it again.
+        let lost = run(&slot, &["rev-parse", "HEAD:f1"]);
+        run(&slot, &["checkout", "--quiet", "--detach", &second]);
+        for entry in fs::read_dir(slot.join(".git/objects/pack")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|end| end == "pack") {
+                let kept = root.join("kept.pack");
+                fs::rename(&path, &kept).unwrap();
+                fs::remove_file(path.with_extension("idx")).unwrap();
+                let mut unpack = Command::new("git");
+                unpack.current_dir(&slot).args(["unpack-objects", "-q"]);
+                let status = unpack.stdin(fs::File::open(&kept).unwrap()).status();
+                assert!(status.unwrap().success());
+            }
+        }
+        fs::remove_file(slot.join(".git/objects").join(&lost[..2]).join(&lost[2..])).unwrap();
+        fs::write(source.join("f0"), "again").unwrap();
+        run(&source, &["commit", "--quiet", "-am", "three"]);
+        let third = run(&source, &["rev-parse", "HEAD"]);
+        fetch(&slot, &third, "", &pace).unwrap();
+        run(&slot, &["cat-file", "-e", &lost]);
     }
 
     /// A repository that tracks files with LFS gets the runner's shared object store configured before the pull, and none without one.
