@@ -18,6 +18,7 @@
 
 use crate::batch_verdict::compare_says_contained;
 use crate::{failure, jobs, Result};
+use std::io::Write as _;
 use std::{
     collections::BTreeMap,
     fs, io,
@@ -1063,6 +1064,70 @@ pub fn stage_siblings(
 /// the replaced tip of a forced push (the forge may not hand it out any more: the gate then refuses by its name), or,
 /// where the event names no previous tip, the default branch as `origin/HEAD`.
 pub fn fetch_history(
+    dir: &Path,
+    sha: &str,
+    event: Option<&serde_json::Value>,
+    push_only: bool,
+    diff: bool,
+    token: &str,
+    pace: &Pace,
+) -> Result<()> {
+    fetch_history_commits(dir, sha, event, push_only, diff, token, pace)?;
+    write_commit_graph(dir, sha, pace);
+    Ok(())
+}
+
+/// Git's commit graph with the paths each commit changed: a `log` or `rev-list` limited to a path then skips the commits
+/// that did not touch it (a gate that asks once per file read every commit once per file). It is git's cache of what the
+/// objects say, and git ignores it in a shallow clone, so a write that fails only leaves the job slower.
+fn write_commit_graph(dir: &Path, sha: &str, pace: &Pace) {
+    // A graph the clone already holds goes first: an earlier job's code could write it, git would copy its parents and
+    // filters into the new one, and it would stay if the write failed.
+    for name in ["objects/info/commit-graph", "objects/info/commit-graphs"] {
+        if let Err(error) = remove_from_git_dir(dir, name, pace) {
+            eprintln!("the earlier {name} stays: {error}");
+        }
+    }
+    // From the commit itself: `--reachable` starts at the refs, and a checkout fetched by commit id has none.
+    let written = git(pace, dir)
+        .args([
+            "commit-graph",
+            "write",
+            "--stdin-commits",
+            "--changed-paths",
+            "--no-progress",
+        ])
+        .stdin(Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            if let Some(mut input) = child.stdin.take() {
+                writeln!(input, "{sha}")?;
+            }
+            child.wait()
+        });
+    if !written.is_ok_and(|status| status.success()) {
+        eprintln!("no commit graph written: the job reads the history without it");
+    }
+}
+
+/// Remove the file or directory `name` of the git directory, where it is.
+fn remove_from_git_dir(dir: &Path, name: &str, pace: &Pace) -> std::io::Result<()> {
+    let output = git(pace, dir)
+        .args(["rev-parse", "--git-path", name])
+        .output()?;
+    if !output.status.success() {
+        return Err(std::io::Error::other("git names no git directory"));
+    }
+    let path = dir.join(String::from_utf8_lossy(&output.stdout).trim_end_matches('\n'));
+    match fs::symlink_metadata(&path) {
+        Ok(found) if found.is_dir() => fs::remove_dir_all(&path),
+        Ok(_) => fs::remove_file(&path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn fetch_history_commits(
     dir: &Path,
     sha: &str,
     event: Option<&serde_json::Value>,
@@ -3857,6 +3922,11 @@ mod tests {
                 run(&checkout, &["remote", "add", "origin", &url]);
                 fetch_depth(&checkout, &tip, "t", &quick(), "1").unwrap();
                 run(&checkout, &["checkout", "--quiet", "--detach", &tip]);
+                // Graphs an earlier job left in the clone.
+                let info = checkout.join(".git/objects/info");
+                fs::create_dir_all(info.join("commit-graphs")).unwrap();
+                fs::write(info.join("commit-graphs/commit-graph-chain"), "old").unwrap();
+                fs::write(info.join("commit-graph"), "old").unwrap();
                 fetch_history(
                     &checkout,
                     &tip,
@@ -3873,6 +3943,13 @@ mod tests {
                 };
                 let found = run(&checkout, &["merge-base", "HEAD", named]);
                 assert_eq!(&found, *base, "{name}, push only {push_only}");
+                // The whole history comes with its commit graph.
+                if !push_only {
+                    let graph = checkout.join(".git/objects/info/commit-graph");
+                    let graph = fs::read(&graph).unwrap();
+                    assert!(graph.windows(4).any(|chunk| chunk == b"BIDX"), "{name}");
+                    assert!(!info.join("commit-graphs").exists(), "{name}");
+                }
                 // A job whose checks run no diff gate gets no further fetch.
                 let plain = root.join(format!("plain-{push_only}-{number}"));
                 fs::create_dir_all(&plain).unwrap();

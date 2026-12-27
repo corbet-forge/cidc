@@ -234,7 +234,8 @@ commands = [
 A check such as a push-range or signature gate judges commits, not the tree. Declare `history = true` (or the
 explicit `history = "full"`) on it, or `history = "push"` when it needs only the commits of the push (below). It must
 also declare `cache_commit = true` or `cache = false` (a range is not a property of the tree; the manifest is refused
-otherwise). `ccid job-run` then fetches the full history of the commit instead of the depth-1 checkout, and exports
+otherwise). `ccid job-run` then fetches the full history of the commit instead of the depth-1 checkout, writes git's
+commit graph with changed paths (a walk limited to a path then skips the commits that did not touch it), and exports
 `CCID_PUSH_BEFORE` (the previous tip of the push, from the event payload `GITHUB_EVENT_PATH`; absent for a new branch,
 a manual run or `--local`, except that a job whose check runs the `diff` coverage gate gets all zeros for a new
 branch). The variable is never part of a key. For a job whose check runs the diff gate, `job-run` also fetches the default branch as
