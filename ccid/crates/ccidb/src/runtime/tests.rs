@@ -212,6 +212,42 @@ mod unix {
     }
 
     #[test]
+    fn a_machine_without_nix_uses_its_own_path() {
+        let root = tempfile::tempdir().unwrap();
+        let text = |path: &Path| path.to_str().unwrap().to_owned();
+        let empty = root.path().join("bin");
+        std::fs::create_dir(&empty).unwrap();
+        let runtime = super::super::Runtime {
+            config: super::config(&["nodejs_24"]),
+            toolchain: None,
+        };
+        let env = environment(&[
+            ("CI_CACHE_ROOT", &text(root.path())),
+            ("PATH", &text(&empty)),
+        ]);
+        let exe = root.path().join("ccid/ccid");
+        let setup = super::super::setup::prepare(
+            &runtime,
+            &env,
+            "https://forge.example/o/r",
+            &exe,
+            std::ffi::OsStr::new("git"),
+            &[],
+        )
+        .unwrap();
+        let super::super::setup::Setup::Ready(prepared) = setup else {
+            panic!("the runtime refused");
+        };
+        // Nothing of a tool's is put in front: only proto's directories and ccid's own.
+        assert!(
+            prepared.environment["PATH"].ends_with(&text(&empty)),
+            "{}",
+            prepared.environment["PATH"]
+        );
+        assert!(!prepared.environment["PATH"].contains("/nix/store"));
+    }
+
+    #[test]
     fn a_state_the_file_system_refuses_is_named() {
         let state = tempfile::tempdir().unwrap();
         let lock = state.path().join("lock");

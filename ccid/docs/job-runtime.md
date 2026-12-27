@@ -209,6 +209,13 @@ The release flow wraps its build (and a leg's) command this way when the reposit
 tool is provisioned for the release exactly as for verify and is never re-declared in a release
 script. The channel's ccid must carry `runtime-run` before a channel release tool that wraps does.
 
+## A machine without nix
+
+Where `nix` is not on `PATH` and nothing was provisioned, the runtime builds no tool: the job runs on the machine's `PATH`,
+and one line names what ccid does not provide (moon, proto and the `tools` entries). Nothing is looked for beforehand; the
+entries are nixpkgs attributes, not program names. The state directories, locks and `[toolchain]` work as elsewhere, except
+the FreeBSD cross target, which needs nix and is refused.
+
 ## A host without the nix daemon: `ccid runtime-provision` and `CCID_RUNTIME_PROVISIONED`
 
 A host that must not reach the nix daemon (the release publish host's build unit runs repository code with no

@@ -1171,7 +1171,23 @@ mod setup {
                 Ok(paths) => paths,
                 Err(message) => return Ok(Setup::Refused(message)),
             },
-            None => build_tools(&tools, environment, None)?,
+            None if crate::compile_cache::executable(environment, "nix").is_some() => {
+                build_tools(&tools, environment, None)?
+            }
+            // A machine without nix brings its own programs. They are not looked for: an attribute name is not a
+            // program name, and a check that misses one fails with that program's own name.
+            None if freebsd => {
+                return Ok(Setup::Refused(format!(
+                    "[runtime] the FreeBSD cross compiler ({FREEBSD_CC}) is built with nix, and this machine has none"
+                )))
+            }
+            None => {
+                eprintln!(
+                    "[runtime] no nix on this machine: ccid does not provide {}; the machine's PATH is used",
+                    all_tools(&tools).join(", ")
+                );
+                Vec::new()
+            }
         };
         // A provisioned exact toolchain, when the prep step recorded one: its nix entries' bins
         // go in front of the [runtime] tools on PATH, and its rustup entry selects the toolchain
