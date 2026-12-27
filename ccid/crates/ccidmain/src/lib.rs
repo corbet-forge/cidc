@@ -17,10 +17,11 @@ pub const DEV_PROFILE: &str = include_str!("../../../profiles/dev.toml");
 /// The one line of [`DEV_PROFILE`] that names a program the machine has to have.
 const DEV_PROFILE_LINKER: &str = "linker = \"wild-cc\"\n";
 
-/// The shared profile for a cargo run in `environment`: [`DEV_PROFILE`] as it is where `wild-cc` is on `PATH`, else
-/// without the linker line, so that rustc's own default links. The verdict key of a cargo check hashes what this gives.
+/// The shared profile for a cargo run in `environment`. On Linux without `wild-cc` on `PATH` it is [`DEV_PROFILE`]
+/// without the linker line, so that rustc's own default links; else, and on every other host, where the line never
+/// applied, [`DEV_PROFILE`] as it is. The verdict key of a cargo check hashes what this gives.
 pub(crate) fn dev_profile_for(environment: &Environment) -> std::borrow::Cow<'static, str> {
-    if compile_cache::executable(environment, "wild-cc").is_some() {
+    if !cfg!(target_os = "linux") || compile_cache::executable(environment, "wild-cc").is_some() {
         DEV_PROFILE.into()
     } else {
         DEV_PROFILE.replace(DEV_PROFILE_LINKER, "").into()

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- A cargo check names `wild-cc` as the linker only where it is on the `PATH` cargo gets; elsewhere rustc's default links and the log says so, and its verdict is keyed apart.
+- On Linux a cargo check names `wild-cc` as the linker only where it is on the `PATH` cargo gets; without it rustc's default links, the log says so and the verdict is keyed apart. macOS and Windows are unchanged.
 
 ## 0.1.10 — 2026-12-27
 

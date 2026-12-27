@@ -4676,7 +4676,7 @@ fn a_pass_with_skips_answers_only_the_same_tree_on_the_same_class_of_runner() {
 }
 
 /// `PATH` of `environment` without any `wild-cc`: a directory that holds one is replaced by links to all else in it.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn path_without_wild(environment: &std::ffi::OsStr, spare: &Path) -> std::ffi::OsString {
     let directories = std::env::split_paths(environment)
         .enumerate()
@@ -4700,7 +4700,7 @@ fn path_without_wild(environment: &std::ffi::OsStr, spare: &Path) -> std::ffi::O
 
 /// A pass linked without `wild-cc` and one linked with it never answer for each other; with it, and for a check that
 /// ccid hands no profile to, the key is what it was.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn a_cargo_key_says_whether_wild_cc_linked() {
     let fixture = fixture("linker");

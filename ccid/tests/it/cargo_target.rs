@@ -198,7 +198,7 @@ fn find_library(directory: &std::path::Path) -> Option<std::path::PathBuf> {
 }
 
 /// `PATH` of `environment` without any `wild-cc`: a directory that holds one is replaced by links to all else in it.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn path_without_wild(environment: &std::ffi::OsStr, spare: &std::path::Path) -> std::ffi::OsString {
     let directories = std::env::split_paths(environment)
         .enumerate()
