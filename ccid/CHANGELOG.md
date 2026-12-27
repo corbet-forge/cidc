@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.8 — 2026-12-27
 
 - `runs-on` gets the labels `nix`, `signing` and `waits` where a job needs them and the release channel lists them in `runner_labels` (`docs/rendering.md`); `--check` accepts any of them left out.
 - `.ci/mac-cross.toml`: `mac-cross build` makes ccid for both macOS processors on Linux.
