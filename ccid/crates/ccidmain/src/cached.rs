@@ -241,7 +241,7 @@ fn run_doubtful_replays(request: &cmnp::executor::Request) -> cmnp::Result<()> {
         .filter(|one| !replaced(one))
         .cloned()
         .collect();
-    checks.extend(second["checks"].as_array().into_iter().flatten().cloned());
+    checks.extend(with_earlier_waits(&first, &second));
     let mut bypassed: Vec<serde_json::Value> =
         first["bypassed"].as_array().cloned().unwrap_or_default();
     bypassed.extend(second["bypassed"].as_array().into_iter().flatten().cloned());
@@ -256,6 +256,28 @@ fn run_doubtful_replays(request: &cmnp::executor::Request) -> cmnp::Result<()> {
     first["bypassed"] = json!(bypassed);
     std::fs::write(&path, serde_json::to_vec_pretty(&first)?)?;
     Ok(())
+}
+
+/// The lines of the second run, each with what its check waited in the first one too: a run that waited for an identical
+/// one and then refused what it got has waited all the same, and without this the time counted as work.
+fn with_earlier_waits(
+    first: &serde_json::Value,
+    second: &serde_json::Value,
+) -> Vec<serde_json::Value> {
+    let lines = |metrics: &serde_json::Value| metrics["checks"].as_array().cloned();
+    let earlier = lines(first).unwrap_or_default();
+    let mut again = lines(second).unwrap_or_default();
+    for line in &mut again {
+        let waited: f64 = earlier
+            .iter()
+            .filter(|one| one["check"] == line["check"])
+            .filter_map(|one| one["wait_seconds"].as_f64())
+            .sum();
+        if waited > 0.0 {
+            line["wait_seconds"] = json!(waited + line["wait_seconds"].as_f64().unwrap_or(0.0));
+        }
+    }
+    again
 }
 
 /// Merge the verdict hits in front of the ordinary cache measurements, so both `ccid cached`
@@ -1665,6 +1687,16 @@ mod epoch_tests {
         assert_eq!(
             ccidl::wait::since(&before),
             ccidl::wait::Ledger::from([("identical-run".to_owned(), Duration::from_secs(5))])
+        );
+    }
+
+    #[test]
+    fn a_wait_before_a_refused_replay_stays_waiting() {
+        let first = json!({"checks": [{"check": "test", "computed": 0, "wait_seconds": 242.0}]});
+        let second = json!({"checks": [{"check": "test", "computed": 1, "wait_seconds": 1.5}]});
+        assert_eq!(
+            with_earlier_waits(&first, &second),
+            vec![json!({"check": "test", "computed": 1, "wait_seconds": 243.5})]
         );
     }
 
