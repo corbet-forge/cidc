@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.13 — 2026-12-27
 
 - A job room which starts empty accepts a repository rendered by a previous channel release: a named release which the machine does not hold is fetched from `CCID_TOOL_URL`, newest first, and used only when its digest matches the channel's.
 
