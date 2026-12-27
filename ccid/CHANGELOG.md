@@ -9,6 +9,7 @@
 - A job with `history` checks gets git's commit graph with changed paths after its history fetch, so a `log` or
   `rev-list` limited to a path skips the commits that did not touch it. A write that fails is said and nothing more.
 - A job says how long each step of its preparation took, one line per step on stderr: `ccid step: <name>: <seconds> s`.
+- What `nix-store` says about the store paths of a tool set is remembered below the result cache (`toolsets/`): cargo jobs after the first ask nothing (1.6 to 6.8 s of each before). Result keys are unchanged.
 
 ## 0.1.9 — 2026-12-27
 
