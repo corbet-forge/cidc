@@ -2259,6 +2259,7 @@ enum CommandEnd {
 fn folded_exit(
     job: &str,
     command: CommandEnd,
+    check: &str,
     mode: &str,
     check_ok: bool,
 ) -> (i32, Option<String>) {
@@ -2277,10 +2278,9 @@ fn folded_exit(
         ),
         CommandEnd::Code(_) if mode == "enforce" && !check_ok => (
             1,
-            Some(
-                "ccid job-run: the job's command passed; the portable-paths check failed in enforce mode"
-                    .to_owned(),
-            ),
+            Some(format!(
+                "ccid job-run: the job's command passed; the {check} check failed in enforce mode"
+            )),
         ),
         _ => (0, None),
     }
@@ -2824,8 +2824,25 @@ fn execute_job(
         if !check_ok && mode == "report" {
             eprintln!("portable-paths: not run or failed (report mode never fails the job)");
         }
+        // `safe-rust` rides with it (see `add_standard_checks`), in the manifest's own mode for it.
+        let safe_mode =
+            crate::safe_rust_mode(&crate::load_manifest(Path::new("."), manifest)?.0)?.to_owned();
+        let safe_ok = Command::new(exe)
+            .args(["safe-rust", "--mode", &safe_mode])
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        if !safe_ok && safe_mode == "report" {
+            eprintln!("safe-rust: not run or failed (report mode never fails the job)");
+        }
         drop(runtime);
-        let (code, reason) = folded_exit(&options.job, command_end, mode, check_ok);
+        // The check to name when the job's command passed: the first one which failed and may fail the job.
+        let (check, mode, check_ok) = if !check_ok && mode == "enforce" {
+            ("portable-paths", mode, false)
+        } else {
+            ("safe-rust", safe_mode.as_str(), safe_ok)
+        };
+        let (code, reason) = folded_exit(&options.job, command_end, check, mode, check_ok);
         if let Some(reason) = reason {
             eprintln!("{reason}");
         }
@@ -4223,14 +4240,27 @@ mod tests {
         // A crash on Windows: STATUS_ACCESS_VIOLATION as status.code() reports it.
         let crashed = 0xC000_0005_u32 as i32;
         assert_eq!(
-            folded_exit("verify", CommandEnd::Code(crashed), "report", true).0,
+            folded_exit(
+                "verify",
+                CommandEnd::Code(crashed),
+                "safe-rust",
+                "report",
+                true
+            )
+            .0,
             crashed
         );
         assert_eq!(exit_byte(crashed), 1);
         assert_eq!(exit_byte(-1), 1);
         assert_eq!(exit_byte(256), 1);
         // A signal past 127 gives a code past 255.
-        let (code, reason) = folded_exit("verify", CommandEnd::Signal(200), "report", true);
+        let (code, reason) = folded_exit(
+            "verify",
+            CommandEnd::Signal(200),
+            "safe-rust",
+            "report",
+            true,
+        );
         assert_eq!(exit_byte(code), 1);
         assert!(reason.is_some());
     }
@@ -4283,7 +4313,8 @@ mod tests {
             ),
         ];
         for (command, mode, check_ok, code, reason) in cases {
-            let (got_code, got_reason) = folded_exit(job, *command, mode, *check_ok);
+            let (got_code, got_reason) =
+                folded_exit(job, *command, "portable-paths", mode, *check_ok);
             assert_eq!(got_code, *code, "{command:?} in {mode} mode");
             assert_eq!(got_reason.as_deref(), *reason, "{command:?} in {mode} mode");
             assert!(

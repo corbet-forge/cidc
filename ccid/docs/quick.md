@@ -25,12 +25,12 @@ A command of a `commands` check is quick when it is one of these:
 |---|---|
 | `cargo fmt`, `rustfmt` | with `--check`; without it they rewrite the sources |
 | `cargo deny` | `check` (advisories, licences, bans, sources) |
-| `ccid first-party`, `ccid portable-paths`, `ccid content-pins` | |
+| `ccid first-party`, `ccid portable-paths`, `ccid content-pins`, `ccid safe-rust` | |
 | `ccid render` | with `--check` |
 | `ccid advisories`, `ccid first-party --metadata` | only when no earlier command of the check was left out: they read a file such a command may write |
 | `bash -c`, `sh -c` | the script is only quick commands, one per line or joined by `&&` or `;`, with no pipe, redirection, variable, substitution or `cd` |
 
-The standard [`portable-paths`](portable-paths.md) check that ccid adds itself is taken whole.
+The standard [`portable-paths`](portable-paths.md) check that ccid adds itself (with [`safe-rust`](safe-rust.md) in it) is taken whole.
 
 A package outside the workspace is reached when a check declares its formatting, for example
 `["cargo", "fmt", "--manifest-path", "tools/x/Cargo.toml", "--check"]` or `["rustfmt", "--check", ...]`: `cargo fmt --all`

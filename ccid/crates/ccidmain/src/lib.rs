@@ -88,6 +88,7 @@ pub use ccidc::coverage;
 pub use ccidc::first_party;
 pub use ccidc::fixtures;
 pub use ccidc::portable_paths;
+pub use ccidc::safe_rust;
 pub use ccidc::wasm_runner;
 pub use ccidf::resolver;
 use ccidm::kache_metrics;
@@ -164,6 +165,9 @@ struct Manifest {
     /// `[portable_paths]`: the standard file-name check every repository's `verify` job runs (`mode`, default report).
     #[serde(default)]
     portable_paths: Option<portable_paths::Config>,
+    /// `[safe_rust]`: the mode of the standard safe-Rust check, which runs beside the file-name check (default report).
+    #[serde(default)]
+    safe_rust: Option<safe_rust::Config>,
     /// The release flow (`render_schema = 3`): `ccid release` and the rendered `release.yml`.
     #[serde(default)]
     release: Option<release::Releases>,
@@ -321,9 +325,13 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest> {
     Ok(parsed)
 }
 
-/// The standard checks every repository runs without declaring them: today `portable-paths`, joined to the `verify` job
-/// (when it runs the declared checks). A check of the same name the repository declares itself wins; `[portable_paths]
-/// mode = "enforce"` makes it fail the job, the default `report` never does.
+/// The standard checks every repository runs without declaring them: `portable-paths` and `safe-rust`, both under the
+/// one name `portable-paths`, joined to the `verify` job (when it runs the declared checks). A check of that name the
+/// repository declares itself wins; `mode = "enforce"` in `[portable_paths]` or `[safe_rust]` makes that half fail the
+/// job, the default `report` never does.
+///
+/// `safe-rust` has no check name of its own on purpose: a new name would change the job inventory and rendered
+/// workflows of every repository of the fleet at once, and a job with its own command would need a second checkout.
 fn add_standard_checks(manifest: &mut Manifest) -> Result<()> {
     // Only the repositories on the central channel (`render_schema` 2 and 3) get a check they did not declare;
     // a repository that pins its own ccid (no schema) keeps rendering byte for byte as before.
@@ -351,6 +359,7 @@ fn add_standard_checks(manifest: &mut Manifest) -> Result<()> {
             "[portable_paths] mode is \"report\" or \"enforce\"",
         ));
     }
+    let safe_rust = safe_rust_mode(manifest)?;
     // This very binary runs the check: the job's environment names it in CCID_BIN (a PATH need not hold a ccid), and the
     // command stays the same text for every binary, so the rendered adapters do not depend on where ccid lives.
     // Report mode never fails the job, not even when ccid cannot be started (a job without CCID_BIN or a PATH ccid).
@@ -359,8 +368,13 @@ fn add_standard_checks(manifest: &mut Manifest) -> Result<()> {
     } else {
         "exec \\\"${CCID_BIN:-ccid}\\\" portable-paths --mode enforce"
     };
+    let safe_script = if safe_rust == "report" {
+        "\\\"${CCID_BIN:-ccid}\\\" safe-rust --mode report || echo \\\"safe-rust: not run (report mode never fails the job)\\\" >&2; exit 0"
+    } else {
+        "exec \\\"${CCID_BIN:-ccid}\\\" safe-rust --mode enforce"
+    };
     let check: Check = toml::from_str(&format!(
-        "kind = \"commands\"\ncache = false\ncommands = [[\"/bin/sh\", \"-c\", \"{script}\"]]\n"
+        "kind = \"commands\"\ncache = false\ncommands = [[\"/bin/sh\", \"-c\", \"{script}\"], [\"/bin/sh\", \"-c\", \"{safe_script}\"]]\n"
     ))?;
     manifest
         .checks
@@ -383,6 +397,18 @@ fn add_standard_checks(manifest: &mut Manifest) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `[safe_rust] mode` of the manifest, `report` when it says nothing.
+fn safe_rust_mode(manifest: &Manifest) -> Result<&str> {
+    let mode = manifest
+        .safe_rust
+        .as_ref()
+        .map_or("report", |config| config.mode.as_str());
+    if !matches!(mode, "report" | "enforce") {
+        return Err(failure("[safe_rust] mode is \"report\" or \"enforce\""));
+    }
+    Ok(mode)
 }
 
 /// Resolve comma-separated selectors to declared check names and validate the

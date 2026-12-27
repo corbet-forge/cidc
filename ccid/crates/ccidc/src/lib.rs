@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! ccid letter c: policy checks (advisory exposure, content pins, coverage, first-party, declared fixtures,
-//! portable paths).
+//! portable paths, safe Rust).
 
 use ccidl::fleet;
 use ccidl::runner;
@@ -12,4 +12,5 @@ pub mod coverage;
 pub mod first_party;
 pub mod fixtures;
 pub mod portable_paths;
+pub mod safe_rust;
 pub mod wasm_runner;

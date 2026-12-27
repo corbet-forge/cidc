@@ -21,6 +21,8 @@ fails CI. A repository switches to enforce with one line, once its report is emp
 mode = "enforce"      # default "report"
 ```
 
+The same standard check runs [`ccid safe-rust`](safe-rust.md) after it.
+
 A repository that declares its own `[checks.portable-paths]` keeps it (it wins); a repository that pins its own ccid
 (no `render_schema`) declares the command check itself: `commands = [["ccid", "portable-paths", "--mode", "report"]]`.
 Adding the check changes the rendered adapters, so the release that brings it lists the previous releases in the

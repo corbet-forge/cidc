@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.16 — 2026-12-29
+
+- A release of `kind = "image"` is rendered: the same jobs as a library, the channel `image`, and the publish unit `cidrpublish`, which alone can push an image (`docs/pipeline.md`).
+- A checkout whose earlier job left directories without the write bit (the module cache of Go) is opened and cleaned; before, every later job in that directory ended at `git clean`.
+- The release channel selects `cidr` 0.1.14.
+- New check `ccid safe-rust` (`docs/safe-rust.md`): every Rust package of a repository forbids `unsafe_code` in its manifest and on every crate root; exceptions are one entry per file in `.ci/safe-rust.toml`. It runs beside `portable-paths` in every repository on the central channel, in report mode (it never fails a job) until a repository says `[safe_rust] mode = "enforce"`. No rendered file changes.
+
 ## 0.1.15 — 2026-12-28
 
 - `ccid render --check` (also inside a job) on a stale generated file ends: a previous channel release that is asked whether the file is its own gets a channel that names no further release. Before, two releases which the machine held asked each other without end, one process inside the other.

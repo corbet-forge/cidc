@@ -163,6 +163,7 @@ const TABLE: &[Family] = &[
             ".ci/archives.toml",
             ".ci/live-inputs.toml",
             ".ci/portable-paths.toml",
+            ".ci/safe-rust.toml",
             // The declarations of the release and delivery tools: the pipeline workflows are rendered from them.
             ".ci/release.toml",
             ".ci/delivery.toml",

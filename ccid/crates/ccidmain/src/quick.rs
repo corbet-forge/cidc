@@ -49,7 +49,9 @@ fn need(command: &[String]) -> Need {
         ["rustfmt", ..] => quick(has("--check")),
         ["ccid", "advisories", ..] => Need::Earlier,
         ["ccid", "first-party", ..] if has("--metadata") => Need::Earlier,
-        ["ccid", "first-party" | "portable-paths" | "content-pins", ..] => Need::Nothing,
+        ["ccid", "first-party" | "portable-paths" | "content-pins" | "safe-rust", ..] => {
+            Need::Nothing
+        }
         ["ccid", "render", ..] => quick(has("--check")),
         ["bash" | "sh", flags, script] if flags.starts_with('-') && flags.ends_with('c') => {
             script_need(script)
@@ -107,7 +109,7 @@ fn view(name: &str, check: &Check, synthesized: bool) -> Result<View> {
         run: Vec::new(),
         left_out: Vec::new(),
     };
-    // The standard check ccid adds itself: a shell line around `ccid portable-paths`.
+    // The standard check ccid adds itself: shell lines around `ccid portable-paths` and `ccid safe-rust`.
     if synthesized && name == portable_paths::CHECK {
         view.run = check.commands.clone();
         return Ok(view);

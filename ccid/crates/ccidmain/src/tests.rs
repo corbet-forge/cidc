@@ -609,6 +609,19 @@ fn the_standard_check_joins_the_verify_job_in_the_mode_of_the_manifest() {
     assert!(format!("{:?}", m.checks[crate::portable_paths::CHECK]).contains("enforce"));
     let bad = format!("{base}\n[portable_paths]\nmode = \"x\"\n");
     assert!(crate::parse_manifest(bad.as_bytes()).is_err());
+    // safe-rust runs under the same name, in its own mode
+    let commands = |text: &str| {
+        format!(
+            "{:?}",
+            crate::parse_manifest(text.as_bytes()).unwrap().checks[crate::portable_paths::CHECK]
+        )
+    };
+    assert!(commands(base).contains("safe-rust --mode report"));
+    let safe = commands(&format!("{base}\n[safe_rust]\nmode = \"enforce\"\n"));
+    assert!(safe.contains("safe-rust --mode enforce"));
+    assert!(safe.contains("portable-paths --mode report"));
+    let bad_safe = format!("{base}\n[safe_rust]\nmode = \"x\"\n");
+    assert!(crate::parse_manifest(bad_safe.as_bytes()).is_err());
     // a repository's own check of that name wins; a job of another kind is left alone
     let own =
         format!("{base}\n[checks.portable-paths]\nkind = \"commands\"\ncommands = [[\"true\"]]\n");

@@ -277,6 +277,8 @@ enum Action {
     Retained(ccid::retained::Options),
     /// Tracked file names that work on every system (characters, case, Windows device names, lengths, symlinks).
     PortablePaths(ccid::portable_paths::Options),
+    /// No `unsafe` in the repository's Rust: the lint in every package, the attribute on every crate root.
+    SafeRust(ccid::safe_rust::Options),
     /// Require main declarations and one resolved revision per first-party crate.
     FirstParty(ccid::first_party::Options),
     /// Float the first-party branch-tracking git dependencies outside the repository: resolve
@@ -989,6 +991,15 @@ fn main() -> ExitCode {
                 Ok(code) => ExitCode::from(code),
                 Err(error) => {
                     eprintln!("ccid portable-paths: {error}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+        Action::SafeRust(options) => {
+            return match ccid::safe_rust::run(&options) {
+                Ok(code) => ExitCode::from(code),
+                Err(error) => {
+                    eprintln!("ccid safe-rust: {error}");
                     ExitCode::from(2)
                 }
             };
