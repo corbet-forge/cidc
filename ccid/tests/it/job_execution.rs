@@ -1550,7 +1550,8 @@ fn batch_forge(sha: String, batch: std::sync::Arc<std::sync::Mutex<String>>) -> 
             } else {
                 format!(
                     "{{\"total_count\":1,\"workflow_runs\":[{{\"id\":7,\"workflow_id\":\"ci.yml\",\"commit_sha\":\"{sha}\",\
-                     \"trigger_event\":\"workflow_dispatch\",\"prettyref\":\"queue-batch/1-1\",\"status\":\"{status}\"}}]}}"
+                     \"trigger_event\":\"workflow_dispatch\",\"prettyref\":\"queue-batch/1-1\",\"status\":\"{status}\",\
+                     \"html_url\":\"https://forge.example/o/r/actions/runs/70\",\"stopped\":\"2026-12-27T03:06:26Z\"}}]}}"
                 )
             };
             write!(
@@ -1652,9 +1653,7 @@ fn a_push_of_a_commit_the_queue_checked_green_ends_without_the_command() {
 
     let said = run("success");
     assert!(
-        said.contains(&format!(
-            "{server}/o/r/actions/runs/7 checked this very commit"
-        )),
+        said.contains("https://forge.example/o/r/actions/runs/70 (ended 2026-12-27T03:06:26Z) checked this very commit"),
         "{said}"
     );
     assert!(!out.exists(), "{said}");

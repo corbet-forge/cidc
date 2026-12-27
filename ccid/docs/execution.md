@@ -187,7 +187,7 @@ A landing queue dispatches the workflows on `queue-batch/<...>` and lands that v
 starts workflows again (a deploy key, not the job token), every workflow computes the same commit twice. A Forgejo job may
 declare `reuse_batch_verdict = true`: its run for a `push` to the default branch ends at once, before the dependency fetch,
 when the newest `workflow_dispatch` run of the same workflow on a `queue-batch/` branch for exactly this commit succeeded,
-with this job in it and every job of it successful. It prints one line naming that run. Only the forge's runs and jobs
+with this job in it and every job of it successful. It prints one line with that run's web address and end time. Only the forge's runs and jobs
 record is read, never a commit status. Anything else computes: no such run, another commit or workflow, red, cancelled,
 skipped or still running, a longer run list than one answer holds, a forge that does not answer. Declare it only for a job
 that does nothing but check, whose answer depends on the commit alone: a job that publishes or deploys, or that reads a

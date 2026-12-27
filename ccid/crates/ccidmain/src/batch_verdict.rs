@@ -20,9 +20,18 @@ pub(crate) struct Push<'a> {
     pub job: &'a str,
 }
 
-/// The id of the queue's run whose green verdict stands for `push`, or `None`: compute. `get` answers a path below the
-/// repository's API (`actions/...`), `None` when the forge cannot be asked.
-pub(crate) fn green_batch_run(push: &Push, get: impl Fn(&str) -> Option<String>) -> Option<u64> {
+/// The queue's run a person can open: the forge's own address of it (its web address counts per repository, not by the
+/// run's id) and when it ended.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Green {
+    pub url: String,
+    pub ended: String,
+}
+
+/// The queue's run whose green verdict stands for `push`, or `None`: compute. `get` answers a path below the repository's
+/// API (`actions/...`), `None` when the forge cannot be asked. The same commit holds the same workflow files, so a run of
+/// the same file name on the same commit ran the same workflow.
+pub(crate) fn green_batch_run(push: &Push, get: impl Fn(&str) -> Option<String>) -> Option<Green> {
     let branch = push.git_ref.strip_prefix("refs/heads/")?;
     if push.event != "push" || Some(branch) != push.default_branch {
         return None;
@@ -53,6 +62,10 @@ pub(crate) fn green_batch_run(push: &Push, get: impl Fn(&str) -> Option<String>)
         return None;
     }
     let id = newest.get("id")?.as_u64()?;
+    let found = Green {
+        url: field(newest, "html_url")?,
+        ended: field(newest, "stopped")?,
+    };
     // A run is also "success" when its job was skipped: the job itself must have succeeded, and no other job of it failed.
     let jobs: Value = serde_json::from_str(&get(&format!("actions/runs/{id}/jobs"))?).ok()?;
     let jobs = jobs.as_array()?;
@@ -61,7 +74,7 @@ pub(crate) fn green_batch_run(push: &Push, get: impl Fn(&str) -> Option<String>)
         && jobs
             .iter()
             .any(|job| field(job, "name").as_deref() == Some(push.job)))
-    .then_some(id)
+    .then_some(found)
 }
 
 #[cfg(test)]
@@ -84,10 +97,11 @@ mod tests {
 
     fn run(id: u64, status: &str) -> Value {
         json!({"id": id, "workflow_id": "verify.yml", "commit_sha": SHA, "trigger_event": "workflow_dispatch",
-               "prettyref": "queue-batch/10683900-1", "status": status})
+               "prettyref": "queue-batch/10683900-1", "status": status,
+               "html_url": format!("https://forge.example/o/r/actions/runs/{id}0"), "stopped": "2026-12-27T03:06:26Z"})
     }
 
-    fn ask(push: &Push, runs: &[Value], jobs: Value) -> Option<u64> {
+    fn ask(push: &Push, runs: &[Value], jobs: Value) -> Option<Green> {
         let list = json!({"total_count": runs.len(), "workflow_runs": runs}).to_string();
         green_batch_run(push, |path| {
             Some(if path.ends_with("/jobs") {
@@ -102,9 +116,39 @@ mod tests {
         json!([{"name": "verify", "status": status}])
     }
 
+    fn found(id: u64) -> Option<Green> {
+        Some(Green {
+            url: format!("https://forge.example/o/r/actions/runs/{id}0"),
+            ended: "2026-12-27T03:06:26Z".into(),
+        })
+    }
+
     #[test]
     fn the_queues_green_run_of_this_commit_and_workflow_stands_for_the_push() {
-        assert_eq!(ask(&push(), &[run(7, "success")], jobs("success")), Some(7));
+        assert_eq!(
+            ask(&push(), &[run(7, "success")], jobs("success")),
+            found(7)
+        );
+    }
+
+    /// What `cidq` 0.2.7 starts: `workflow_dispatch` on `queue-batch/<queue run>-<sequence>`, one run per workflow of
+    /// `QUEUE_CI_WORKFLOWS`. The `queue-push` script before it used the same form.
+    #[test]
+    fn the_batch_runs_of_cidq_are_recognized() {
+        for name in ["queue-batch/10683900-5", "queue-batch/cidq-20261227T0306-1"] {
+            let mut batch = run(7, "success");
+            batch["prettyref"] = json!(name);
+            assert_eq!(ask(&push(), &[batch], jobs("success")), found(7), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_run_without_an_address_or_an_end_computes() {
+        for name in ["html_url", "stopped"] {
+            let mut unclear = run(7, "success");
+            unclear.as_object_mut().unwrap().remove(name);
+            assert_eq!(ask(&push(), &[unclear], jobs("success")), None, "{name}");
+        }
     }
 
     #[test]
@@ -140,6 +184,7 @@ mod tests {
         }
     }
 
+    /// Another workflow file on the batch than on main is another check, also on the same commit.
     #[test]
     fn another_commit_workflow_event_or_branch_computes() {
         for (name, value) in [
@@ -157,6 +202,7 @@ mod tests {
 
     #[test]
     fn a_run_or_job_that_is_not_green_computes() {
+        // "running" and "waiting" are also what a rerun of a green run shows while it is under way.
         for status in ["failure", "cancelled", "skipped", "running", "waiting"] {
             assert_eq!(
                 ask(&push(), &[run(7, status)], jobs("success")),
@@ -185,7 +231,7 @@ mod tests {
         let runs = [run(9, "failure"), run(7, "success")];
         assert_eq!(ask(&push(), &runs, jobs("success")), None);
         let runs = [run(7, "failure"), run(9, "success")];
-        assert_eq!(ask(&push(), &runs, jobs("success")), Some(9));
+        assert_eq!(ask(&push(), &runs, jobs("success")), found(9));
     }
 
     #[test]

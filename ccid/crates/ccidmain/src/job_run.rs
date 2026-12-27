@@ -489,7 +489,7 @@ fn tip_has_workflow_run(options: &Options, tip: &str, file: &str, token: &str) -
 }
 
 /// The queue's green run that stands for this run (`reuse_batch_verdict`), asked of the forge API.
-fn batch_run_of(options: &Options, job: &str, token: &str) -> Option<u64> {
+fn batch_run_of(options: &Options, job: &str, token: &str) -> Option<crate::batch_verdict::Green> {
     let event = std::env::var("GITHUB_EVENT_NAME").ok()?;
     let git_ref = std::env::var("GITHUB_REF").ok()?;
     let workflow = std::env::var("GITHUB_WORKFLOW_REF")
@@ -2397,7 +2397,7 @@ pub fn run(options: &Options, pace: &Pace) -> Result<ExitCode> {
     }
     if plan.reuse_batch_verdict {
         if let Some(run) = batch_run_of(options, &plan.job, &token) {
-            eprintln!("ccid job-run: {} of {} is already green: the landing queue's run {}/{}/actions/runs/{run} checked this very commit; nothing to compute", plan.job, options.sha, options.server_url.trim_end_matches('/'), options.repository);
+            eprintln!("ccid job-run: {} of {} is already green: the landing queue's run {} (ended {}) checked this very commit; nothing to compute", plan.job, options.sha, run.url, run.ended);
             // The workflow's later step archives the flake inputs; the queue's run did that for this commit.
             if let Some(env_file) = std::env::var_os("GITHUB_ENV") {
                 use io::Write;
