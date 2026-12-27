@@ -2014,7 +2014,22 @@ mod tests {
         {
             let open = make_dir(&top, &format!("open{index}"), 0o755);
             let root = make_dir(&open, "s", 0o700);
-            fs::set_permissions(&open, fs::Permissions::from_mode(mode)).unwrap();
+            match fs::set_permissions(&open, fs::Permissions::from_mode(mode)) {
+                // FreeBSD refuses setgid on a folder of a group the user is not in: that one mode cannot be made there.
+                // Written to the process's stderr, which the test harness does not capture.
+                Err(error)
+                    if mode == 0o2777 && error.kind() == std::io::ErrorKind::PermissionDenied =>
+                {
+                    use std::io::Write;
+                    writeln!(
+                        std::io::stderr(),
+                        "mode {mode:o} left out: the system refuses to set it here ({error})"
+                    )
+                    .unwrap();
+                    continue;
+                }
+                set => set.unwrap(),
+            }
             let mut environment =
                 platform_environment(&[(SCRATCH_ROOT_ENV, &root), ("XDG_RUNTIME_DIR", &runtime)]);
             let (scratch, choice) =
