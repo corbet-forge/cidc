@@ -2,6 +2,7 @@
 use crate::{failure, jobs, load_manifest, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::btree_map::Entry;
 use std::{
     collections::BTreeMap,
     fs,
@@ -188,8 +189,7 @@ fn with_fetch(body: &str) -> String {
 ///
 /// The window is bounded by generation, not by date: a previous body for what
 /// the channel's release renders, an older one only while repositories still
-/// carry it, and at most [`MAX_TRANSITIONS`] in all. Remove a transition once
-/// the fleet has re-rendered.
+/// carry it. Remove a transition once the fleet has re-rendered.
 struct Transition {
     template: Template,
     /// The release whose renders carry `previous`.
@@ -254,11 +254,6 @@ const TRANSITIONS: &[Transition] = &[
         previous: "",
     },
 ];
-
-/// Every combination of declared transitions, at most one a template, is one
-/// render: the cap keeps `render --check` at most 2^10 renders.
-const MAX_TRANSITIONS: usize = 10;
-const _: () = assert!(TRANSITIONS.len() <= MAX_TRANSITIONS);
 
 /// `[check_shell]` opts a repository in. The table is intentionally empty:
 /// the shell's content is the release's template, so the pin cannot drift
@@ -1410,47 +1405,97 @@ pub fn surface_plan(repo: &Path, manifest: &Path) -> surface::Plan {
 }
 
 /// The committed files that equal a render with some combination of declared
-/// transitions in place, each with the transitions of its first match.
+/// transitions in place, each with the transitions of its first match. A file
+/// is compared only with the combinations of the transitions that occur in it,
+/// so the number of renders grows with what one file holds, not with the list.
 fn transitions(
     committed: &BTreeMap<PathBuf, String>,
     render: impl Fn(&Templates) -> Result<BTreeMap<PathBuf, String>>,
 ) -> Result<BTreeMap<PathBuf, Vec<&'static Transition>>> {
+    let mut renders = BTreeMap::new();
+    let occurring = occurring(&mut renders, &render)?;
     let mut accepted: BTreeMap<PathBuf, Vec<&'static Transition>> = BTreeMap::new();
-    for mask in 1u32..(1 << TRANSITIONS.len()) {
-        if accepted.len() == committed.len() {
-            break;
-        }
-        let declared: Vec<&'static Transition> = TRANSITIONS
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| mask & (1 << index) != 0)
-            .map(|(_, transition)| transition)
-            .collect();
-        // Two bodies of one template are alternatives, never combined.
-        if declared.iter().enumerate().any(|(index, one)| {
-            declared[..index]
-                .iter()
-                .any(|other| other.template == one.template)
-        }) {
-            continue;
-        }
-        let templates = declared
-            .iter()
-            .fold(Templates::CURRENT, |templates, transition| {
-                templates.with(transition.template, transition.previous)
-            });
-        let rendered = render(&templates)?;
-        for (relative, actual) in committed {
-            if !accepted.contains_key(relative)
-                && rendered
-                    .get(relative)
-                    .is_some_and(|body| same_body(actual, body))
+    for (relative, actual) in committed {
+        let mask = occurring.get(relative).copied().unwrap_or(0);
+        for part in combinations(mask) {
+            let rendered = rendered_with(&mut renders, part, &render)?;
+            if rendered
+                .get(relative)
+                .is_some_and(|body| same_body(actual, body))
             {
-                accepted.insert(relative.clone(), declared.clone());
+                accepted.insert(relative.clone(), declared(part));
+                break;
             }
         }
     }
     Ok(accepted)
+}
+
+/// The renders already made, by the mask of the transitions in place.
+type Renders = BTreeMap<u32, BTreeMap<PathBuf, String>>;
+
+fn declared(mask: u32) -> Vec<&'static Transition> {
+    TRANSITIONS
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| mask & (1 << index) != 0)
+        .map(|(_, transition)| transition)
+        .collect()
+}
+
+fn rendered_with<'a>(
+    renders: &'a mut Renders,
+    mask: u32,
+    render: &impl Fn(&Templates) -> Result<BTreeMap<PathBuf, String>>,
+) -> Result<&'a BTreeMap<PathBuf, String>> {
+    Ok(match renders.entry(mask) {
+        Entry::Occupied(known) => known.into_mut(),
+        Entry::Vacant(free) => {
+            let templates = declared(mask)
+                .iter()
+                .fold(Templates::CURRENT, |templates, transition| {
+                    templates.with(transition.template, transition.previous)
+                });
+            free.insert(render(&templates)?)
+        }
+    })
+}
+
+/// For every file the transitions that occur in it: those that change it on
+/// their own, and those whose absence changes it when all others are in place
+/// (a template that only a previous body of another one brings in).
+fn occurring(
+    renders: &mut Renders,
+    render: &impl Fn(&Templates) -> Result<BTreeMap<PathBuf, String>>,
+) -> Result<BTreeMap<PathBuf, u32>> {
+    let all = (1u32 << TRANSITIONS.len()) - 1;
+    let mut occurring: BTreeMap<PathBuf, u32> = BTreeMap::new();
+    for index in 0..TRANSITIONS.len() {
+        let bit = 1u32 << index;
+        for (one, other) in [(bit, 0), (all, all & !bit)] {
+            let before = rendered_with(renders, other, render)?.clone();
+            for (relative, body) in rendered_with(renders, one, render)? {
+                if before.get(relative) != Some(body) {
+                    *occurring.entry(relative.clone()).or_default() |= bit;
+                }
+            }
+        }
+    }
+    Ok(occurring)
+}
+
+/// The non-empty parts of `mask` in ascending order, without those that hold
+/// two bodies of one template: they are alternatives, never combined.
+fn combinations(mask: u32) -> impl Iterator<Item = u32> {
+    let next = move |part: u32| Some(part.wrapping_sub(mask) & mask).filter(|next| *next != 0);
+    std::iter::successors(next(0), move |part| next(*part)).filter(|part| {
+        let held = declared(*part);
+        held.iter().enumerate().all(|(index, one)| {
+            held[..index]
+                .iter()
+                .all(|other| other.template != one.template)
+        })
+    })
 }
 
 /// The fetch of one sibling; an empty `git_auth` is the form before the token left the arguments (a previous render).
@@ -2026,7 +2071,8 @@ mod tests {
 
     #[test]
     fn declared_transitions_are_bounded_and_each_names_its_own_body() {
-        assert!(TRANSITIONS.len() <= MAX_TRANSITIONS);
+        // The combinations are counted in a u32 mask.
+        assert!(TRANSITIONS.len() < 32);
         for (index, transition) in TRANSITIONS.iter().enumerate() {
             assert!(
                 TRANSITIONS[..index]
@@ -2107,6 +2153,32 @@ mod tests {
                 transition.template.file()
             );
         }
+    }
+
+    /// The cap that was on the list is on each file: `render --check` compares a
+    /// file with at most this many renders.
+    #[test]
+    fn no_rendered_file_is_compared_with_more_than_1024_renders() {
+        for (name, root) in transition_fixtures() {
+            let render = |templates: &Templates| Ok(rendered(root.path(), templates));
+            for (relative, mask) in occurring(&mut Renders::new(), &render).unwrap() {
+                let count = combinations(mask).count();
+                assert!(count <= 1024, "{name}: {} has {count}", relative.display());
+            }
+        }
+    }
+
+    #[test]
+    fn a_combination_never_holds_two_bodies_of_one_template() {
+        let all = (1u32 << TRANSITIONS.len()) - 1;
+        let parts: Vec<u32> = combinations(all).collect();
+        let mut choices = BTreeMap::new();
+        for transition in TRANSITIONS {
+            *choices.entry(transition.template.file()).or_insert(1usize) += 1;
+        }
+        assert_eq!(parts.len(), choices.values().product::<usize>() - 1);
+        assert!(parts.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(combinations(0).count(), 0);
     }
 
     #[test]
