@@ -915,6 +915,12 @@ fn workspace_vendor_true(repo_stage: &Path, pkg_dir: &Path) -> Option<bool> {
     None
 }
 
+/// What the walk says about a link. It must not read as a test that skipped itself ([`ccidl::notices`]): a test
+/// prints it, and one such line keeps the verdict of the whole test run from being stored.
+fn symlink_left_out(rel: &str) -> String {
+    format!("warning: pack jsr: symlink {rel} is left out of the package")
+}
+
 /// Collect the files of a JSR package directory as deno publish does, from `pkg_dir` (the staged clean
 /// checkout's directory) within `repo_stage` (the staged repository root), and read their bytes: the
 /// config's publish include/exclude over the top-level exclude, `.gitignore` chains, `.git`/`node_modules`
@@ -997,7 +1003,7 @@ fn collect_jsr_files(
             let is_dir = meta.is_dir();
             let is_file = meta.file_type().is_file();
             if meta.file_type().is_symlink() {
-                eprintln!("warning: pack jsr: skipping symlink {rel}");
+                eprintln!("{}", symlink_left_out(&rel));
                 continue;
             }
             if !is_dir && !is_file {
@@ -1796,6 +1802,13 @@ mod tests {
             collect_jsr_files(dir.path(), &dir.path().join("pkg"), &config, "deno.json").unwrap();
         let rels: Vec<&str> = files.iter().map(|f| f.rel.as_str()).collect();
         assert_eq!(rels, ["deno.json", "mod.ts", "vendor/top.ts"]);
+    }
+
+    #[test]
+    fn the_word_about_a_link_is_no_skipped_test() {
+        assert!(!ccidl::notices::is_skip_notice(&symlink_left_out(
+            "link.ts"
+        )));
     }
 
     #[cfg(unix)]
