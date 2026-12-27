@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A cargo check names `wild-cc` as the linker only where it is on the `PATH` cargo gets; elsewhere rustc's default links and the log says so, and its verdict is keyed apart.
+
 ## 0.1.10 — 2026-12-27
 
 - On macOS, Windows and FreeBSD a run says before its first command that a command standing still cannot be watched there.

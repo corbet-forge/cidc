@@ -14,6 +14,19 @@ use std::{
 /// The shared build profile (profiles/dev.toml) as a cargo config fragment. See the file for why it is config and never CARGO_PROFILE_* environment.
 pub const DEV_PROFILE: &str = include_str!("../../../profiles/dev.toml");
 
+/// The one line of [`DEV_PROFILE`] that names a program the machine has to have.
+const DEV_PROFILE_LINKER: &str = "linker = \"wild-cc\"\n";
+
+/// The shared profile for a cargo run in `environment`: [`DEV_PROFILE`] as it is where `wild-cc` is on `PATH`, else
+/// without the linker line, so that rustc's own default links. The verdict key of a cargo check hashes what this gives.
+pub(crate) fn dev_profile_for(environment: &Environment) -> std::borrow::Cow<'static, str> {
+    if compile_cache::executable(environment, "wild-cc").is_some() {
+        DEV_PROFILE.into()
+    } else {
+        DEV_PROFILE.replace(DEV_PROFILE_LINKER, "").into()
+    }
+}
+
 pub use ccidl::fleet;
 #[cfg(unix)]
 pub use ccidl::runner::{terminate, Received, ONE_STOP};
@@ -1011,7 +1024,11 @@ fn run_checks_inner(
                     if !declares_profile {
                         if let Some(scratch) = scratch_for_profile.as_ref() {
                             let file = scratch.join("ccid-dev-profile.toml");
-                            if fs::write(&file, DEV_PROFILE).is_ok() {
+                            let profile = dev_profile_for(&cargo_environment);
+                            if fs::write(&file, profile.as_bytes()).is_ok() {
+                                if profile != DEV_PROFILE {
+                                    eprintln!("ccid: wild-cc is not on PATH, so rustc's default linker links");
+                                }
                                 let file = file.to_string_lossy().into_owned();
                                 checks::apply_config_file(&mut commands, cargo.len(), &file);
                             }

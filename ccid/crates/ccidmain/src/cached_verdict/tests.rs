@@ -4674,3 +4674,61 @@ fn a_pass_with_skips_answers_only_the_same_tree_on_the_same_class_of_runner() {
     record_as(&elsewhere, ProducerKind::Ci, &runner);
     assert_eq!(lookup_with_skips(&elsewhere, &runner), None);
 }
+
+/// `PATH` of `environment` without any `wild-cc`: a directory that holds one is replaced by links to all else in it.
+#[cfg(unix)]
+fn path_without_wild(environment: &std::ffi::OsStr, spare: &Path) -> std::ffi::OsString {
+    let directories = std::env::split_paths(environment)
+        .enumerate()
+        .map(|(index, directory)| {
+            if !directory.join("wild-cc").exists() {
+                return directory;
+            }
+            let mirror = spare.join(index.to_string());
+            fs::create_dir(&mirror).unwrap();
+            for entry in fs::read_dir(&directory).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_name() != "wild-cc" {
+                    std::os::unix::fs::symlink(entry.path(), mirror.join(entry.file_name()))
+                        .unwrap();
+                }
+            }
+            mirror
+        });
+    std::env::join_paths(directories.collect::<Vec<_>>()).unwrap()
+}
+
+/// A pass linked without `wild-cc` and one linked with it never answer for each other; with it, and for a check that
+/// ccid hands no profile to, the key is what it was.
+#[cfg(unix)]
+#[test]
+fn a_cargo_key_says_whether_wild_cc_linked() {
+    let fixture = fixture("linker");
+    let root = fixture.path();
+    let spare = tempfile::tempdir().unwrap();
+    let mut without = environment();
+    let path = path_without_wild(&without[OsStr::new("PATH")], spare.path());
+    without.insert("PATH".into(), path.clone());
+    let stand_in = tempfile::tempdir().unwrap();
+    let driver = stand_in.path().join("wild-cc");
+    fs::write(&driver, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&driver, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut with = without.clone();
+    let mut directories = vec![stand_in.path().to_path_buf()];
+    directories.extend(std::env::split_paths(&path));
+    with.insert("PATH".into(), std::env::join_paths(directories).unwrap());
+
+    let whole = hex::encode(Sha256::digest(DEV_PROFILE.as_bytes()));
+    let commit_id = commit(root, None, &with).unwrap();
+    let of = |kind: &str, env: &Environment| {
+        let check = crate::Check {
+            kind: kind.into(),
+            ..check()
+        };
+        prepare(root, "verify", &check, env, &commit_id, &[]).unwrap()
+    };
+    assert_eq!(of("cargo", &with).components.profile, whole);
+    assert_ne!(of("cargo", &without).components.profile, whole);
+    assert_ne!(of("cargo", &without).key, of("cargo", &with).key);
+    assert_eq!(of("commands", &without).components.profile, whole);
+}

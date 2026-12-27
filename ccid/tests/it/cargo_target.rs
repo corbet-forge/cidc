@@ -196,3 +196,95 @@ fn find_library(directory: &std::path::Path) -> Option<std::path::PathBuf> {
         }
     })
 }
+
+/// `PATH` of `environment` without any `wild-cc`: a directory that holds one is replaced by links to all else in it.
+#[cfg(unix)]
+fn path_without_wild(environment: &std::ffi::OsStr, spare: &std::path::Path) -> std::ffi::OsString {
+    let directories = std::env::split_paths(environment)
+        .enumerate()
+        .map(|(index, directory)| {
+            if !directory.join("wild-cc").exists() {
+                return directory;
+            }
+            let mirror = spare.join(index.to_string());
+            fs::create_dir(&mirror).unwrap();
+            for entry in fs::read_dir(&directory).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_name() != "wild-cc" {
+                    std::os::unix::fs::symlink(entry.path(), mirror.join(entry.file_name()))
+                        .unwrap();
+                }
+            }
+            mirror
+        });
+    std::env::join_paths(directories.collect::<Vec<_>>()).unwrap()
+}
+
+/// `wild-cc` links a cargo check where it is on `PATH`; where it is not, rustc's default does and the log says so.
+/// The build script is what gets linked.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_cargo_check_names_wild_cc_only_where_it_is_on_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let spare = temp.path().join("spare");
+    let stand_in = temp.path().join("stand-in");
+    fs::create_dir(&spare).unwrap();
+    fs::create_dir(&stand_in).unwrap();
+    let used = temp.path().join("linked-with-it");
+    let driver = stand_in.join("wild-cc");
+    fs::write(
+        &driver,
+        format!("#!/bin/sh\necho >> '{}'\nexec cc \"$@\"\n", used.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&driver, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let without = path_without_wild(&std::env::var_os("PATH").unwrap(), &spare);
+    let mut directories = vec![stand_in.clone()];
+    directories.extend(std::env::split_paths(&without));
+    let with = std::env::join_paths(directories).unwrap();
+    for (name, path, linked) in [("without", &without, false), ("with", &with, true)] {
+        let root = temp.path().join(name);
+        fs::create_dir_all(root.join("src")).unwrap();
+        for (file, text) in [
+            ("Cargo.toml", "[package]\nname='linker-fixture'\nversion='0.0.0'\nedition='2021'\n"),
+            ("Cargo.lock", "version=4\n[[package]]\nname='linker-fixture'\nversion='0.0.0'\n"),
+            ("src/lib.rs", "pub fn value() -> u32 { 7 }\n"),
+            ("build.rs", "fn main() {}\n"),
+            ("ccid.toml", "schema=1\nproject='linker-fixture'\n[checks.build]\nkind='cargo'\nactions=['build']\n"),
+        ] {
+            fs::write(root.join(file), text).unwrap();
+        }
+        let output = Command::new(env!("CARGO_BIN_EXE_ccid"))
+            .args(["check", "--repo"])
+            .arg(&root)
+            .args(["--manifest", "ccid.toml", "--check", "build"])
+            .env("PATH", path)
+            // A machine's own cargo config may name the linker too: none of it is read here.
+            .env("CARGO_HOME", temp.path().join("cargo-home"))
+            .env(
+                "CI_REPOSITORY_URL",
+                "https://example.invalid/fixtures/linker",
+            )
+            .env("CI_CACHE_ROOT", root.join("cache"))
+            .env("CI_JOBS", "2")
+            .env("CI_TIMEOUT", "90")
+            .env_remove("CI_LINKER")
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env_remove("CCID_RESULT_CACHE")
+            .env_remove("CCID_CACHE_CHILD")
+            .env_remove("CCID_TARGET_LOCK_HELD")
+            .env_remove("CCID_RECEIPT")
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("CARGO_BUILD_TARGET_DIR")
+            .env_remove("CARGO_BUILD_BUILD_DIR")
+            .env_remove("RUSTC_WRAPPER")
+            .env_remove("RUSTC_WORKSPACE_WRAPPER")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{said}");
+        assert_eq!(said.contains("wild-cc is not on PATH"), !linked, "{said}");
+        assert_eq!(used.exists(), linked, "{said}");
+    }
+}

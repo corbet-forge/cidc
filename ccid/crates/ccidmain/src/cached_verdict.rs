@@ -52,7 +52,8 @@ const LOCK_WAIT: Duration = Duration::from_secs(60);
 /// producer's dependency resolution makes it the RESOLVED commit, not the committed pin.
 /// `toolchain` maps a stable role to the SHA-256 of the tool's semantic identity (release and
 /// target; never the installed bytes). `profile` is the
-/// SHA-256 of the shared build profile (`profiles/dev.toml`) compiled into the producing binary.
+/// SHA-256 of the shared build profile (`profiles/dev.toml`) compiled into the producing binary; for a
+/// cargo check without `wild-cc` on `PATH`, of that profile without its linker line.
 /// `check_identity` is the SHA-256 of the check declaration plus the values of the declared
 /// environment (`SEMANTIC_ENV` plus the check's `cache_env`), never of ambient run state.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -1947,7 +1948,14 @@ pub(crate) fn prepare_resolved(
         .cloned()
         .unwrap_or_else(|| checkout_dependencies.clone());
     let toolchain = toolchain(check, environment)?;
-    let profile = hex::encode(Sha256::digest(DEV_PROFILE.as_bytes()));
+    // ccid hands the profile to cargo checks only, so only their key says which linker line it had: a pass linked
+    // without wild-cc answers no job that links with it, nor the other way round.
+    let shared = if check.kind == "cargo" {
+        crate::dev_profile_for(environment)
+    } else {
+        DEV_PROFILE.into()
+    };
+    let profile = hex::encode(Sha256::digest(shared.as_bytes()));
     let definition = definition_digest(
         check_name,
         &check_identity,
