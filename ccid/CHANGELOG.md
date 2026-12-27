@@ -7,7 +7,7 @@
 - A source slot lock of `job-run` is made with its owner in it, so a killed claim holds no slot; an ownerless lock an earlier release left is taken over once no ccid process that could have made it is left.
 - On a machine without nix a `[runtime]` job runs on the machine's `PATH`, and one line names the tools ccid does not provide.
 - An Intel macOS platform (`macos-x86_64`, `macos-x64`) in `.ci/release.toml` is no longer refused.
-- In a repository enrolled in the landing queue (it holds `.forgejo/workflows/queue.yml` without a `# WATCH ONLY` line) `ci.yml` ends with a `queue` job that starts the queue again after a `queue-batch/**` run; it never fails, and on other refs it succeeds without doing anything. Needs cidq 0.2.5.
+- In a repository enrolled in the landing queue (it holds `.forgejo/workflows/queue.yml` without a `# WATCH ONLY` line) `ci.yml` ends with a `queue` job that starts the queue again after a `queue-batch/**` run; it never fails, and on other refs it succeeds without doing anything. Needs cidq 0.2.5. `queue.yml` itself is not rendered, and a queue that judges other workflows than `ci.yml` gets no closing job yet: such a repository renders unchanged in this respect.
 - No time limit in the rendered workflows: the delivery, rollback and publication hand-off jobs lose `timeout-minutes: 5`, and the wait for a source slot ends after a time only when `CI_TIMEOUT` is set (it says once that it waits).
 - A `cargo` check runs `fmt`, then `clippy`, then the rest, whatever order its `actions` list them in; `clippy` goes on with `--keep-going`.
 - Without `MemAvailable` in `/proc/meminfo`, admission counts `MemFree`+`Buffers`+`Cached` and says so.
