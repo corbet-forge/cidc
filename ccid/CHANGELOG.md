@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.1.9 — 2026-12-27
 
+- A Forgejo job may declare `reuse_batch_verdict = true` (off by default): its run for a push to the default branch ends at once when the landing queue's run of the same workflow already checked that very commit green; a job that reads the push range only when that run judged the same range.
+- The line about a link in a JSR package no longer reads as a skipped test, so a test run that prints it is stored as passed.
 - `scripts/test-as-bare-machine` runs the tests as on a Linux machine without `MemAvailable`, `/proc/pressure`, a usable moon or `sh --version`.
 - A channel row may name the Apple silicon binary of its revision, `systems.aarch64-apple-darwin`; the rendered steps of a runner that says `CCID_TOOL_TRIPLE=aarch64-apple-darwin` take it, and never the Intel one.
 - Our own forge being away is waited for, with growing pauses and no total limit, by the repository fetch of `job-run`, the downloads of tools and the rendered fetch steps: its hosts (the job's forge, `CCID_FORGE_HOSTS`, the fleet's `forge_hosts`) saying nothing, or their edge saying 502, 503 or 504, while `/api/healthz` gives no proper answer either. A forge that answers there, and every other host, has the bounded attempts and then fails with the address in the message. A channel already seen is still used at once.
