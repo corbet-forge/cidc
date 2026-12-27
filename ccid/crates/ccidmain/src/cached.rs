@@ -1583,8 +1583,9 @@ fn executor_semantics(environment: &Environment) -> String {
     if cached_verdict::on_runner(environment) {
         label.push_str(" runner");
     }
-    if crate::value(environment, crate::runtime::TOOLS_ENV).is_some() {
-        label.push_str(" machine-tools");
+    if let Some(tools) = crate::value(environment, crate::runtime::TOOLS_ENV) {
+        label.push_str(" machine-tools ");
+        label.push_str(&tools);
     }
     label
 }
@@ -1597,11 +1598,13 @@ mod epoch_tests {
     fn a_result_made_with_the_machines_tools_has_a_key_of_its_own() {
         let mut environment = Environment::new();
         let ours = executor_semantics(&environment);
-        environment.insert(crate::runtime::TOOLS_ENV.into(), "machine".into());
-        assert_eq!(
-            executor_semantics(&environment),
-            format!("{ours} machine-tools")
-        );
+        for tools in ["jail-1a2b", "jail-3c4d"] {
+            environment.insert(crate::runtime::TOOLS_ENV.into(), tools.into());
+            assert_eq!(
+                executor_semantics(&environment),
+                format!("{ours} machine-tools {tools}")
+            );
+        }
     }
 
     /// The executor waits for another run of the same key inside itself and reports it: that is waiting, and the time

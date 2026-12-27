@@ -242,9 +242,14 @@ mod unix {
             let super::super::setup::Setup::Refused(message) = prepare(&env) else {
                 panic!("a Linux runner without nix was not refused");
             };
-            assert!(message.contains("CCID_RUNTIME_WITHOUT_NIX=1"), "{message}");
-            env.insert("CCID_RUNTIME_WITHOUT_NIX".into(), "1".into());
+            assert!(message.contains("CCID_RUNTIME_WITHOUT_NIX"), "{message}");
         }
+        env.insert("CCID_RUNTIME_WITHOUT_NIX".into(), "jail image".into());
+        let super::super::setup::Setup::Refused(message) = prepare(&env) else {
+            panic!("a tool set that is no plain word was not refused");
+        };
+        assert!(message.contains("[A-Za-z0-9._-]"), "{message}");
+        env.insert("CCID_RUNTIME_WITHOUT_NIX".into(), "jail-1a2b".into());
         let super::super::setup::Setup::Ready(prepared) = prepare(&env) else {
             panic!("the runtime refused");
         };
@@ -255,7 +260,7 @@ mod unix {
             prepared.environment["PATH"]
         );
         assert!(!prepared.environment["PATH"].contains("/nix/store"));
-        assert_eq!(prepared.environment["CCID_RUNTIME_TOOLS"], "machine");
+        assert_eq!(prepared.environment["CCID_RUNTIME_TOOLS"], "jail-1a2b");
     }
 
     #[test]

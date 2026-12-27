@@ -6,7 +6,8 @@
 - `.ci/mac-cross.toml`: `mac-cross build` makes ccid for both macOS processors on Linux.
 - A source slot lock of `job-run` is made with its owner in it, so a killed claim holds no slot; an ownerless lock an earlier release left is taken over once no ccid process that could have made it is left.
 - A result made on the machine's own tools has its own cache and verdict key. On Linux a `[runtime]` job without nix
-  runs only where the runner sets `CCID_RUNTIME_WITHOUT_NIX=1`; otherwise it fails as before.
+  runs only where the runner names its tool set in `CCID_RUNTIME_WITHOUT_NIX`; otherwise it fails as before. That word is
+  part of both keys.
 - On a machine without nix a `[runtime]` job runs on the machine's `PATH`, and one line names the tools ccid does not provide.
 - An Intel macOS platform (`macos-x86_64`, `macos-x64`) in `.ci/release.toml` is no longer refused.
 - In a repository enrolled in the landing queue (it holds `.forgejo/workflows/queue.yml` without a `# WATCH ONLY` line) `ci.yml` ends with a `queue` job that starts the queue again after a `queue-batch/**` run; it never fails, and on other refs it succeeds without doing anything. Needs cidq 0.2.5. `queue.yml` itself is not rendered, and a queue that judges other workflows than `ci.yml` gets no closing job yet: such a repository renders unchanged in this respect.

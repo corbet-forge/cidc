@@ -107,8 +107,9 @@ pub const PROVISIONED_ENV: &str = "CCID_RUNTIME_PROVISIONED";
 /// Set by the runtime, never by a caller, when the job runs on the machine's own tools: every result key holds it, so
 /// a pass won with them never answers for one won with the tools ccid provides.
 pub const TOOLS_ENV: &str = "CCID_RUNTIME_TOOLS";
-/// A Linux runner that is meant to run `[runtime]` jobs without nix says so with `1` here. Without it such a job is
-/// refused: there nix is expected. macOS and the BSDs need no word.
+/// A runner that runs `[runtime]` jobs on its own tools names that set of tools here (an image's hash, say), in
+/// `[A-Za-z0-9._-]`. The word goes into every result key, so machines with other tools share no result. On Linux nix is
+/// expected: without the word such a job is refused. macOS and the BSDs need none.
 pub const WITHOUT_NIX_ENV: &str = "CCID_RUNTIME_WITHOUT_NIX";
 /// What `ccid runtime-provision --toolchain FILE` provides when given: the exact tools a release record
 /// names for the build that produced it, so a later provisioned `runtime-run` hands the command exactly
@@ -279,6 +280,11 @@ mod setup {
     };
 
     const POLL: Duration = Duration::from_millis(100);
+
+    fn plain_word(word: &str) -> bool {
+        word.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    }
 
     /// The job's runtime, set up: the variables to add to the job command and the locks it
     /// must hold until it exits. The lock fields are never read: holding them open is the
@@ -1174,6 +1180,16 @@ mod setup {
                 .to_owned();
         let machine_tools =
             provisioned.is_none() && crate::compile_cache::executable(environment, "nix").is_none();
+        let tool_set = get(environment, WITHOUT_NIX_ENV);
+        let tool_set = match tool_set.map(|value| value.to_str().filter(|word| plain_word(word))) {
+            Some(None) if machine_tools => {
+                return Ok(Setup::Refused(format!(
+                    "[runtime] {WITHOUT_NIX_ENV} names the machine's tool set in [A-Za-z0-9._-]; it is {:?}",
+                    tool_set.unwrap_or_default()
+                )))
+            }
+            word => word.flatten(),
+        };
         let tool_paths = match &provisioned {
             Some(dir) => match provisioned_tools(dir, &tools, &store_dir) {
                 Ok(paths) => paths,
@@ -1182,11 +1198,10 @@ mod setup {
             None if crate::compile_cache::executable(environment, "nix").is_some() => {
                 build_tools(&tools, environment, None)?
             }
-            None if cfg!(target_os = "linux")
-                && get(environment, WITHOUT_NIX_ENV) != Some(OsStr::new("1")) =>
+            None if cfg!(target_os = "linux") && tool_set.is_none() =>
             {
                 return Ok(Setup::Refused(format!(
-                    "[runtime] nix is not on PATH; a runner that is meant to use its own tools sets {WITHOUT_NIX_ENV}=1"
+                    "[runtime] nix is not on PATH; a runner that is meant to use its own tools names them in {WITHOUT_NIX_ENV}"
                 )))
             }
             // A machine without nix brings its own programs. They are not looked for: an attribute name is not a
@@ -1218,7 +1233,7 @@ mod setup {
         let proto_home = toolchains.join("proto");
         let mut variables: BTreeMap<String, String> = BTreeMap::new();
         if machine_tools {
-            variables.insert(TOOLS_ENV.into(), "machine".into());
+            variables.insert(TOOLS_ENV.into(), tool_set.unwrap_or("machine").into());
         }
         // PATH as the script built it: each tool's bin in front (the last one first), then the
         // directory of this ccid and proto's shims and bin.

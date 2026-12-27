@@ -1,7 +1,8 @@
 //! What ccid ends on its own: a command that stands still. No time limit of ccid's own exists; a run ends only when, for
 //! [`QUIET`], nothing moved in the whole process tree of a command: no output, no processor time, no file traffic. A tree
 //! that waits (for a lock, a slot, memory) does not stand still, and neither does one with a thread that wants a processor
-//! (state `R`): on a full machine a working process can gain no tick for a long while. A thread in a wait on the disk
+//! (state `R`) at two looks in a row: on a full machine a working process can gain no tick for a long while. Once is not
+//! enough, as a standing tree with a small poller is caught in `R` by chance now and then. A thread in a wait on the disk
 //! (`D`) is not taken for working, as a dead mount would hold it for ever. A loop that burns processor time is never ended
 //! here.
 
@@ -29,6 +30,8 @@ pub struct Watch {
     looked: Instant,
     cpu: u64,
     bytes: u64,
+    /// The threads that wanted a processor at the last look.
+    runnable: std::collections::BTreeSet<u32>,
 }
 
 impl Watch {
@@ -39,6 +42,7 @@ impl Watch {
             looked: Instant::now(),
             cpu: 0,
             bytes: 0,
+            runnable: std::collections::BTreeSet::new(),
         }
     }
 
@@ -62,12 +66,15 @@ impl Watch {
     /// One reading of the tree against what was seen before.
     fn judge(&mut self, tree: tree::Tree) -> Option<Stuck> {
         #[cfg(target_os = "linux")]
+        let still_runnable = !self.runnable.is_disjoint(&tree.runnable);
+        #[cfg(target_os = "linux")]
         let moved = tree.waiting
-            || tree.runnable
+            || still_runnable
             || tree.cpu > self.cpu.saturating_add(CPU_TICKS)
             || tree.bytes.abs_diff(self.bytes) >= FILE_BYTES;
         #[cfg(not(target_os = "linux"))]
         let moved = true;
+        self.runnable = tree.runnable;
         if moved {
             self.cpu = tree.cpu;
             self.bytes = tree.bytes;
@@ -90,8 +97,8 @@ mod tree {
         /// Bytes the processes have read and written.
         pub(super) bytes: u64,
         pub(super) waiting: bool,
-        /// Some thread runs or waits for a processor.
-        pub(super) runnable: bool,
+        /// The threads that run or wait for a processor.
+        pub(super) runnable: std::collections::BTreeSet<u32>,
         pub(super) processes: String,
     }
 
@@ -160,7 +167,7 @@ mod tree {
             cpu: 0,
             bytes: 0,
             waiting: crate::wait::waiting_here(),
-            runnable: false,
+            runnable: BTreeSet::new(),
             processes: String::new(),
         };
         let mut listed = Vec::new();
@@ -176,7 +183,7 @@ mod tree {
             if !(process.name == "ccid" && parents.contains(&pid)) {
                 tree.cpu += process.own;
                 tree.bytes += file_bytes(proc, pid);
-                tree.runnable = tree.runnable || has_runnable_thread(proc, pid);
+                tree.runnable.extend(runnable_threads(proc, pid));
             }
             listed.push(format!("{} ({pid})", process.name));
         }
@@ -185,15 +192,16 @@ mod tree {
     }
 
     #[cfg(target_os = "linux")]
-    fn has_runnable_thread(proc: &std::path::Path, pid: u32) -> bool {
+    fn runnable_threads(proc: &std::path::Path, pid: u32) -> impl Iterator<Item = u32> {
         std::fs::read_dir(proc.join(format!("{pid}/task")))
             .into_iter()
             .flatten()
             .flatten()
-            .filter_map(|thread| std::fs::read_to_string(thread.path().join("stat")).ok())
-            .any(|stat| {
-                stat.rsplit_once(')')
-                    .is_some_and(|(_, rest)| rest.split_whitespace().next() == Some("R"))
+            .filter_map(|thread| {
+                let stat = std::fs::read_to_string(thread.path().join("stat")).ok()?;
+                let (_, rest) = stat.rsplit_once(')')?;
+                (rest.split_whitespace().next() == Some("R"))
+                    .then(|| thread.file_name().to_str()?.parse().ok())?
             })
     }
 
@@ -230,30 +238,43 @@ mod tree {
 mod tests {
     use super::*;
 
-    /// Made-up readings: one process with a second thread, no tick and no byte gained over the whole quiet time.
+    /// Made-up readings: one process with two more threads, no tick and no byte gained over the whole quiet time.
     #[test]
-    fn a_thread_that_wants_a_processor_is_moving_and_one_that_sleeps_or_waits_on_the_disk_is_not() {
+    fn a_thread_that_wants_a_processor_twice_in_a_row_is_moving() {
         let proc = tempfile::tempdir().unwrap();
-        let stat = |state: &str| format!("7 (a) R) {state} 1 7 0 0 0 0 0 0 0 3 0 0 0 20 0 2 0 1");
-        for (name, state) in [("7/stat", "S"), ("7/task/7/stat", "S")] {
+        let stat = |state: &str| format!("7 (a) R) {state} 1 7 0 0 0 0 0 0 0 3 0 0 0 20 0 3 0 1");
+        for name in ["7/stat", "7/task/7/stat", "7/task/8/stat", "7/task/9/stat"] {
             let path = proc.path().join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, stat("S")).unwrap();
+        }
+        let set = |thread: u32, state: &str| {
+            let path = proc.path().join(format!("7/task/{thread}/stat"));
             std::fs::write(path, stat(state)).unwrap();
+        };
+        let mut watch = Watch::new(Duration::ZERO);
+        // Whether the tree was taken for standing still with threads 8 and 9 in these states.
+        let mut stuck = |eight: &str, nine: &str| {
+            set(8, eight);
+            set(9, nine);
+            let mut tree = tree::read_below(proc.path(), 7).unwrap();
+            // A wait of this test process (another test's) is not what is tested here.
+            tree.waiting = false;
+            watch.judge(tree).is_some()
+        };
+        // The first reading only learns what is there.
+        stuck("S", "S");
+        // A poller caught now and then.
+        for state in ["R", "S", "R", "S"] {
+            assert!(stuck(state, "S"), "{state}");
         }
-        let thread = proc.path().join("7/task/8");
-        std::fs::create_dir_all(&thread).unwrap();
-        for (state, moving) in [("R", true), ("S", false), ("D", false)] {
-            std::fs::write(thread.join("stat"), stat(state)).unwrap();
-            let read = || {
-                let mut tree = tree::read_below(proc.path(), 7).unwrap();
-                // A wait of this test process (another test's) is not what is tested here.
-                tree.waiting = false;
-                tree
-            };
-            let mut watch = Watch::new(Duration::ZERO);
-            // The first reading only learns what is there.
-            watch.judge(read());
-            assert_eq!(watch.judge(read()).is_none(), moving, "{state}");
-        }
+        // Two threads taking turns are not one that wants a processor all the time.
+        assert!(stuck("R", "S"));
+        assert!(stuck("S", "R"));
+        // The same thread twice.
+        assert!(!stuck("S", "R"));
+        // Waiting on the disk is not wanting a processor.
+        assert!(stuck("D", "S"));
+        assert!(stuck("D", "S"));
     }
 }

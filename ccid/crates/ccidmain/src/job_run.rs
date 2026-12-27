@@ -359,8 +359,13 @@ fn claim_slot_on(base: &Path, slots: usize, pid: u32, pace: &Pace, host: &Host) 
                                 clear_stale_git_locks(&dir, pid);
                                 return Ok(dir);
                             }
-                            // Another claim came first: look at it.
-                            Err(_) if lock.exists() => continue,
+                            // Another claim came first: look at it, also when it is gone again by now.
+                            Err(error)
+                                if error.kind() == io::ErrorKind::DirectoryNotEmpty
+                                    || lock.exists() =>
+                            {
+                                continue
+                            }
                             Err(error) => return Err(error.into()),
                         }
                     }

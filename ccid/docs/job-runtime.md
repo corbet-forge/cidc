@@ -211,12 +211,13 @@ script. The channel's ccid must carry `runtime-run` before a channel release too
 
 ## A machine without nix
 
-Where `nix` is not on `PATH` and nothing was provisioned, a Linux job is refused unless the runner sets
-`CCID_RUNTIME_WITHOUT_NIX=1`. On macOS and the BSDs, and on such a Linux runner, the runtime builds no tool: the job runs on the machine's `PATH`,
+Where `nix` is not on `PATH` and nothing was provisioned, a Linux job is refused unless the runner names its tool set in
+`CCID_RUNTIME_WITHOUT_NIX` (a word in `[A-Za-z0-9._-]`, an image's hash for example; empty counts as unset). On macOS
+and the BSDs, which need no word, and on such a Linux runner, the runtime builds no tool: the job runs on the machine's `PATH`,
 and one line names what ccid does not provide (moon, proto and the `tools` entries). Nothing is looked for beforehand; the
 entries are nixpkgs attributes, not program names. The state directories, locks and `[toolchain]` work as elsewhere, except
-the FreeBSD cross target, which needs nix and is refused. The job carries `CCID_RUNTIME_TOOLS=machine`, which is part of
-every result key: a result made with the machine's tools is never taken for one made with the tools ccid provides, nor
+the FreeBSD cross target, which needs nix and is refused. The job carries `CCID_RUNTIME_TOOLS`, the runner's word or else
+`machine`, which is part of every result key: a result made with the machine's tools is never taken for one made with the tools ccid provides, nor
 the reverse.
 
 ## A host without the nix daemon: `ccid runtime-provision` and `CCID_RUNTIME_PROVISIONED`
