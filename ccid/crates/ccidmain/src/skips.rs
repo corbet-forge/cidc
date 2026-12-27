@@ -54,8 +54,9 @@ fn written(file: &Path) -> Option<String> {
 }
 
 /// What the `check-success` event says about skipped tests. `notices` is absent when the output was not watched: the
-/// run then cannot say that nothing was skipped.
-pub(crate) fn report(file: &Path, notices: Option<&Notices>) -> Value {
+/// run then cannot say that nothing was skipped. `reported`: the check declares `skips = "reported"`, so only what its
+/// tests wrote to the file counts.
+pub(crate) fn report(file: &Path, notices: Option<&Notices>, reported_only: bool) -> Value {
     let reported = written(file);
     let mut known = reported.is_some() && notices.is_some();
     let mut skipped: Vec<String> = reported
@@ -70,10 +71,32 @@ pub(crate) fn report(file: &Path, notices: Option<&Notices>) -> Value {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         known &= !found.incomplete;
-        skipped.extend(found.lines.iter().cloned());
+        if !reported_only {
+            skipped.extend(found.lines.iter().cloned());
+        }
     }
     skipped.truncate(MOST_NOTICES);
     json!({"known": known, "skipped": skipped})
+}
+
+/// For a check that declares `skips = "reported"`: what its output said about skips all the same, so that a test that
+/// forgot to report itself shows. An event of ccid's own, which no enclosing run takes for a skipped test.
+pub(crate) fn unreported(
+    check: &str,
+    notices: Option<&Notices>,
+    reported_only: bool,
+) -> Option<Value> {
+    let found = notices?
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let first = found.lines.first().filter(|_| reported_only)?;
+    let message = format!(
+        "{} line(s) speak of a skip, not reported through {VARIABLE}; the verdict is stored because the check declares skips = \"reported\"; the first: {first}",
+        found.count
+    );
+    Some(
+        json!({"event": "skip-lines-unreported", "check": check, "count": found.count, "message": message}),
+    )
 }
 
 /// The skipped tests a [`report`] names; `None` when it cannot say that there were none.
@@ -174,11 +197,44 @@ mod tests {
         let file = directory.path().join("skips");
         let quiet = Notices::default();
         // No file where `begin` left one, output that was not watched, output not read to its end.
-        assert_eq!(said(&report(&file, Some(&quiet))), None);
+        assert_eq!(said(&report(&file, Some(&quiet), false)), None);
         begin(&file).unwrap();
-        assert_eq!(said(&report(&file, Some(&quiet))), Some(Vec::new()));
-        assert_eq!(said(&report(&file, None)), None);
+        assert_eq!(said(&report(&file, Some(&quiet), false)), Some(Vec::new()));
+        assert_eq!(said(&report(&file, None, false)), None);
         quiet.lock().unwrap().incomplete = true;
-        assert_eq!(said(&report(&file, Some(&quiet))), None);
+        assert_eq!(said(&report(&file, Some(&quiet), false)), None);
+    }
+
+    #[test]
+    fn a_check_that_reports_its_skips_is_judged_by_the_file_and_tells_the_lines() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("skips");
+        begin(&file).unwrap();
+        let heard = Notices::default();
+        {
+            let mut found = heard.lock().unwrap();
+            found.lines.push("heads skipped on gitlab".to_owned());
+            found.count = 1;
+        }
+        assert_eq!(said(&report(&file, Some(&heard), true)), Some(Vec::new()));
+        assert_eq!(
+            said(&report(&file, Some(&heard), false)),
+            Some(vec!["heads skipped on gitlab".to_owned()])
+        );
+        let line = unreported("test", Some(&heard), true).unwrap().to_string();
+        assert!(
+            line.contains("1 line(s) speak of a skip") && line.contains("heads skipped on gitlab")
+        );
+        assert!(!ccidl::notices::is_skip_notice(&line), "{line}");
+        assert!(unreported("test", Some(&heard), false).is_none());
+        std::fs::write(&file, "t_net: no network\n").unwrap();
+        assert_eq!(
+            said(&report(&file, Some(&heard), true)),
+            Some(vec!["t_net: no network".to_owned()])
+        );
+        // Output that was not read to its end still cannot say.
+        std::fs::write(&file, "").unwrap();
+        heard.lock().unwrap().incomplete = true;
+        assert_eq!(said(&report(&file, Some(&heard), true)), None);
     }
 }

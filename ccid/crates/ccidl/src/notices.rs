@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex};
 pub struct Seen {
     /// The skip notices.
     pub lines: Vec<String>,
+    /// How many notices there were, also past the ones kept.
+    pub count: usize,
     /// Some output was not read: a run like that cannot say that nothing was skipped.
     pub incomplete: bool,
 }
@@ -251,6 +253,7 @@ impl<W: Write> Watched<W> {
                 .found
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            found.count += 1;
             if found.lines.len() < MOST_NOTICES {
                 found
                     .lines

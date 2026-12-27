@@ -513,6 +513,26 @@ derivation says nothing.
 A repository that wants its passes reused gives such a test what it needs, or marks it `#[ignore]`
 and runs it where it has it.
 
+**`skips = "reported"`** (a `cargo` check; any other value is refused). The tests of the check say through `CCID_SKIPS`
+that they were skipped, and only that counts: a line of the output that speaks of a skip (a program under test that
+prints "skipped") no longer keeps the pass from being stored. It is still told: the run prints one
+`skip-lines-unreported` event with their number and the first of them, so a test that forgot to report itself shows.
+Declare it only once every test of the check that can skip writes the file. In Rust:
+
+```rust
+if let Some(file) = std::env::var_os("CCID_SKIPS") {
+    std::io::Write::write_all(&mut std::fs::File::options().append(true).open(file).unwrap(), b"my_test: no bunx\n").unwrap();
+}
+```
+
+and in a shell test:
+
+```sh
+[ -z "${CCID_SKIPS:-}" ] || echo "my_test: no bunx" >>"$CCID_SKIPS"
+```
+
+A ccid that does not know the key refuses the manifest, so a repository declares it only after its runners' ccid does.
+
 ## The record
 
 One JSON file per key: `<CCID_RESULT_CACHE>/verdicts/<key>.json`.

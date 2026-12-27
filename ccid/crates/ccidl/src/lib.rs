@@ -154,6 +154,11 @@ pub struct Check {
     pub packages: Vec<String>,
     pub exclude: Vec<String>,
     pub test_runner: Option<String>,
+    /// `cargo` only. `skips = "reported"`: the tests of this check say through `CCID_SKIPS` that they were skipped, so
+    /// a line of their output that speaks of a skip is told but keeps no pass from being stored. Absent: such a line
+    /// counts as a skipped test.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skips: Option<Skips>,
     pub mode: Option<String>,
     pub expected_checks: Option<Vec<String>>,
     pub checks: Vec<String>,
@@ -217,6 +222,12 @@ pub struct Check {
     /// row this release ships (a platform id must not silently change libc). Serialized only when non-empty.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub rows: BTreeMap<String, String>,
+}
+/// How the tests of a check say that they were skipped (`Check::skips`); any other value is refused.
+#[derive(Debug, Deserialize, serde::Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Skips {
+    Reported,
 }
 /// Read and validate the manifest header; returns the parsed manifest and its exact bytes.
 /// Read a file, naming it in the error: a bare "No such file or directory" says nothing about a manifest that is missing.

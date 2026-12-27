@@ -3,6 +3,7 @@
 ## Unreleased
 
 - On Linux a cargo check names `wild-cc` as the linker only where it is on the `PATH` cargo gets; without it rustc's default links, the log says so and the verdict is keyed apart. macOS and Windows are unchanged.
+- A `cargo` check may declare `skips = "reported"`: its tests say through `CCID_SKIPS` that they were skipped, so a program under test that prints "skipped" no longer keeps the pass from being stored; the run still tells how many lines spoke of a skip (`docs/verdicts.md`).
 
 ## 0.1.10 — 2026-12-27
 

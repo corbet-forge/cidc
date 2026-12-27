@@ -184,3 +184,59 @@ fn a_skip_printed_by_a_passing_test_of_a_cargo_check_is_in_the_receipt() {
     let text = fs::read_to_string(receipt).unwrap();
     assert!(text.contains("\"skipped\":[\"SKIPPED: no key\"]"), "{text}");
 }
+
+/// A cargo check whose test only prints that it skips, run with and without `skips = "reported"`.
+#[test]
+fn a_cargo_check_that_reports_its_skips_is_not_judged_by_what_its_tests_print() {
+    for (declared, skipped) in [
+        ("", serde_json::json!(["heads skipped on gitlab"])),
+        ("skips = 'reported'\n", serde_json::json!([])),
+    ] {
+        let repo = tempfile::tempdir().unwrap();
+        for (file, text) in [
+            (
+                ".ci/ccid.toml",
+                format!("schema = 1\nproject = 'skips'\n[checks.test]\nkind = 'cargo'\nactions = ['test']\n{declared}"),
+            ),
+            (
+                "Cargo.toml",
+                "[package]\nname = 'said'\nversion = '0.0.0'\nedition = '2021'\n[workspace]\n".to_owned(),
+            ),
+            (
+                "Cargo.lock",
+                "version = 4\n\n[[package]]\nname = \"said\"\nversion = \"0.0.0\"\n".to_owned(),
+            ),
+            (
+                "src/lib.rs",
+                "#[test]\nfn relay() {\n    eprintln!(\"heads skipped on gitlab\");\n}\n".to_owned(),
+            ),
+        ] {
+            let path = repo.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let receipt = repo.path().join("receipt.jsonl");
+        let output = Command::new(env!("CARGO_BIN_EXE_ccid"))
+            .args(["check", "--repo", ".", "--check", "test"])
+            .current_dir(repo.path())
+            .env("CCID_RECEIPT", &receipt)
+            .env("CARGO_TARGET_DIR", repo.path().join("target"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{text}");
+        assert_eq!(
+            text.contains("skip-lines-unreported"),
+            !declared.is_empty(),
+            "{text}"
+        );
+        let event = fs::read_to_string(receipt)
+            .unwrap()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|event| event["event"] == "check-success")
+            .unwrap();
+        assert_eq!(event["skips"]["skipped"], skipped, "{text}");
+    }
+}

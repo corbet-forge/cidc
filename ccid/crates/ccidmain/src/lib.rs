@@ -34,7 +34,7 @@ pub use ccidl::runner::{terminate, Received, ONE_STOP};
 #[cfg(all(windows, feature = "windows-experimental"))]
 use ccidl::windows;
 pub(crate) use ccidl::{event, failure, read_named, set, strings, validate_command, value};
-pub use ccidl::{Check, Environment, HistoryMode, Result, INTERRUPTED, SOURCE_REVISION};
+pub use ccidl::{Check, Environment, HistoryMode, Result, Skips, INTERRUPTED, SOURCE_REVISION};
 
 pub mod advisories;
 mod batch_verdict;
@@ -272,6 +272,11 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest> {
         }
     }
     for (name, check) in &parsed.checks {
+        if check.skips.is_some() && check.kind != "cargo" {
+            return Err(failure(format!(
+                "check {name}: skips = \"reported\" is for a cargo check"
+            )));
+        }
         let relative = |path: &String| {
             !path.is_empty() && !path.starts_with('/') && !path.split('/').any(|part| part == "..")
         };
@@ -1094,7 +1099,11 @@ fn run_checks_inner(
         if INTERRUPTED.load(Ordering::SeqCst) {
             return Err(failure(format!("check {name} interrupted")));
         }
-        let report = skips::report(&skips_file, runner.notices.as_ref());
+        let reported = check.skips == Some(Skips::Reported);
+        let report = skips::report(&skips_file, runner.notices.as_ref(), reported);
+        if let Some(line) = skips::unreported(name, runner.notices.as_ref(), reported) {
+            event(line);
+        }
         if let Some(file) = &caller_skips {
             skips::tell(Path::new(file), name, skips::said(&report).as_deref())?;
         }
