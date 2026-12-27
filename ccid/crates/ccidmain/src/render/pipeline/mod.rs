@@ -254,6 +254,8 @@ pub(crate) struct Generated<'a> {
     pub(crate) whole_history: bool,
     /// The function the git steps define; empty for their form before it.
     pub(crate) git_auth: &'a str,
+    /// The limit of the hand-off jobs; none, except in a previous render.
+    pub(crate) job_minutes: Option<u32>,
 }
 
 pub(crate) fn outputs_with_tools_body(
@@ -290,7 +292,7 @@ pub(crate) fn outputs_with_tools_body(
             outputs.insert(
                 PathBuf::from(deliver::WORKFLOW),
                 deliver::render_with_tools_body(
-                    marker, config, &targets, programs, tools_body, generated.git_auth,
+                    marker, config, &targets, programs, tools_body, generated,
                 )?,
             );
         }

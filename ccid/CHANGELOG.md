@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- No time limit in the rendered workflows: the delivery, rollback and publication hand-off jobs lose `timeout-minutes: 5`, and the wait for a source slot ends after a time only when `CI_TIMEOUT` is set (it says once that it waits).
 - A `cargo` check runs `fmt`, then `clippy`, then the rest, whatever order its `actions` list them in; `clippy` goes on with `--keep-going`.
 - Without `MemAvailable` in `/proc/meminfo`, admission counts `MemFree`+`Buffers`+`Cached` and says so.
 - A checkout whose `.moon/cache` links into another state directory runs cached again: the link is replaced (cidb).

@@ -267,7 +267,7 @@ fn workflow(
         "${{{{ !cancelled() && needs.promote.result == 'success' && {MAIN_ONLY} }}}}"
     ));
     handoff.permissions = vec![("contents".into(), "read".into())];
-    handoff.timeout_minutes = Some(5);
+    handoff.timeout_minutes = generated.job_minutes;
     handoff.steps.push(
         Step::run(
             "Hand the release to the publication unit",
@@ -381,6 +381,7 @@ mod tests {
             Generated {
                 whole_history: true,
                 git_auth: "",
+                job_minutes: None,
             },
         )
         .unwrap();
@@ -409,6 +410,7 @@ mod tests {
             Generated {
                 whole_history: true,
                 git_auth: "",
+                job_minutes: None,
             },
         )
         .unwrap()
@@ -425,6 +427,7 @@ mod tests {
             Generated {
                 whole_history: true,
                 git_auth: "",
+                job_minutes: None,
             },
         )
         .unwrap()
@@ -441,6 +444,7 @@ mod tests {
             Generated {
                 whole_history: true,
                 git_auth: "",
+                job_minutes: None,
             }
         )
         .is_err());

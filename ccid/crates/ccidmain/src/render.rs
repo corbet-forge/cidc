@@ -48,11 +48,12 @@ enum Template {
     PipelineTools,
     ReleaseHistory,
     GeneratedGit,
+    JobTimeLimit,
 }
 
 impl Template {
     #[cfg(test)]
-    const ALL: [Template; 11] = [
+    const ALL: [Template; 12] = [
         Template::ForgejoSteps,
         Template::ForgejoShim,
         Template::ForgejoArchive,
@@ -64,6 +65,7 @@ impl Template {
         Template::PipelineTools,
         Template::ReleaseHistory,
         Template::GeneratedGit,
+        Template::JobTimeLimit,
     ];
 
     /// The template's file under `crates/ccidmain/src/render/`.
@@ -80,6 +82,7 @@ impl Template {
             Template::PipelineTools => "pipeline/tools.sh",
             Template::ReleaseHistory => "the release jobs' source step",
             Template::GeneratedGit => "git-auth.sh",
+            Template::JobTimeLimit => "the hand-off jobs' time limit",
         }
     }
 }
@@ -101,6 +104,8 @@ struct Templates {
     release_history: &'static str,
     /// The function the git steps written in Rust define; empty for their form before it.
     generated_git: &'static str,
+    /// The minutes a hand-off job (delivery, rollback, publication) was limited to; empty now that no job has a limit.
+    job_time_limit: &'static str,
     /// The inventory as releases before the retirement of `scheduler = "remote"` wrote it: remote jobs recorded.
     /// Only a check at schemas 1 and 2 renders it, to recognise a committed inventory of that kind.
     remote_inventory: bool,
@@ -119,6 +124,7 @@ impl Templates {
         pipeline_tools: include_str!("render/pipeline/tools.sh"),
         release_history: "whole",
         generated_git: include_str!("render/git-auth.sh"),
+        job_time_limit: "",
         remote_inventory: false,
     };
 
@@ -142,6 +148,7 @@ impl Templates {
             Template::PipelineTools => self.pipeline_tools,
             Template::ReleaseHistory => self.release_history,
             Template::GeneratedGit => self.generated_git,
+            Template::JobTimeLimit => self.job_time_limit,
         }
     }
 
@@ -158,6 +165,7 @@ impl Templates {
             Template::PipelineTools => &mut self.pipeline_tools,
             Template::ReleaseHistory => &mut self.release_history,
             Template::GeneratedGit => &mut self.generated_git,
+            Template::JobTimeLimit => &mut self.job_time_limit,
         };
         *slot = body;
         self
@@ -252,6 +260,17 @@ const TRANSITIONS: &[Transition] = &[
         template: Template::GeneratedGit,
         since: "f33c6be523257d7a02b8a73755c082b4cdc07606",
         previous: "",
+    },
+    // No time limits: the slot wait ended after 2700 s without `CI_TIMEOUT`, and the hand-off jobs after 5 minutes. The bodies 0.1.7 renders.
+    Transition {
+        template: Template::ForgejoSteps,
+        since: "3838a7cebda63868ad6bd552946048c9245f0f3a",
+        previous: include_str!("render/previous/forgejo-steps-0.1.7.yml"),
+    },
+    Transition {
+        template: Template::JobTimeLimit,
+        since: "3838a7cebda63868ad6bd552946048c9245f0f3a",
+        previous: "5",
     },
 ];
 
@@ -668,6 +687,7 @@ fn render_outputs_with_stamp(
         pipeline::Generated {
             whole_history: !templates.release_history.is_empty(),
             git_auth: templates.generated_git.trim_end(),
+            job_minutes: templates.job_time_limit.parse().ok(),
         },
     )?);
     // No workflow ccid writes maps a registry, provider or signing credential as an Actions secret (a fetch key named like one is refused
@@ -2179,6 +2199,60 @@ mod tests {
         assert_eq!(parts.len(), choices.values().product::<usize>() - 1);
         assert!(parts.windows(2).all(|pair| pair[0] < pair[1]));
         assert_eq!(combinations(0).count(), 0);
+    }
+
+    /// The wait for a source slot has a limit only where the caller names one; without it the job says once that it
+    /// waits and takes the slot when its holder lets go.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_wait_for_a_source_slot_is_bounded_only_by_ci_timeout() {
+        let steps = Templates::CURRENT.forgejo_steps;
+        let from = steps
+            .find("          if [ -n \"${CCID_SOURCE_ROOT:-}\" ]")
+            .unwrap();
+        let to = steps.find("          git init --quiet .").unwrap();
+        let script = steps[from..to]
+            .replace("${{ github.repository }}", "o/r")
+            .replace("${{ github.job }}", "j");
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().join("o/r/j");
+        let lock = base.join("slot-1.lock");
+        fs::create_dir_all(&lock).unwrap();
+        // The holder is this test process: alive, so the slot is not reclaimed.
+        let stat = fs::read_to_string("/proc/self/stat").unwrap();
+        let start = stat.split(' ').nth(21).unwrap();
+        fs::write(
+            lock.join("owner"),
+            format!("{} {start}\n", std::process::id()),
+        )
+        .unwrap();
+        let run = |limit: Option<&str>| {
+            let mut command = std::process::Command::new("sh");
+            command
+                .args(["-c", &format!("set -eu\n{script}")])
+                .env("CCID_SOURCE_ROOT", root.path())
+                .env("CCID_SOURCE_SLOTS", "1")
+                .env_remove("CI_TIMEOUT")
+                .env_remove("GITHUB_ENV")
+                .stderr(std::process::Stdio::piped());
+            if let Some(limit) = limit {
+                command.env("CI_TIMEOUT", limit);
+            }
+            command.spawn().unwrap()
+        };
+        let limited = run(Some("0")).wait_with_output().unwrap();
+        assert_eq!(limited.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&limited.stderr).contains("no free source slot"));
+        let mut waiting = run(None);
+        let mut said = std::io::BufReader::new(waiting.stderr.take().unwrap());
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut said, &mut line).unwrap();
+        assert!(line.starts_with("waiting for a free source slot"), "{line}");
+        fs::remove_dir_all(&lock).unwrap();
+        let status = waiting.wait().unwrap();
+        let mut rest = String::new();
+        std::io::Read::read_to_string(&mut said, &mut rest).unwrap();
+        assert!(status.success() && rest.is_empty(), "{status}: {rest}");
     }
 
     #[test]

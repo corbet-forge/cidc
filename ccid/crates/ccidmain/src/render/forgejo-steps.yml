@@ -12,7 +12,9 @@ CCID_TOOL_SHA_LINE        run: |
             base="$CCID_SOURCE_ROOT/${{ github.repository }}/${{ github.job }}"
             mkdir -p "$base"
             me="$$ $(cut -d' ' -f22 /proc/$$/stat)"
-            deadline=$(( $(date +%s) + ${CI_TIMEOUT:-2700} ))
+            # Without CI_TIMEOUT the wait for a slot is not bounded by time; it says once that it waits.
+            deadline=${CI_TIMEOUT:+$(( $(date +%s) + ${CI_TIMEOUT:-0} ))}
+            told=
             slot=
             while [ -z "$slot" ]; do
               n=1
@@ -28,7 +30,9 @@ CCID_TOOL_SHA_LINE        run: |
                 n=$((n + 1))
               done
               if [ -z "$slot" ]; then
-                [ "$(date +%s)" -lt "$deadline" ] || { echo "no free source slot under $base" >&2; exit 2; }
+                if [ -n "$deadline" ]; then
+                  [ "$(date +%s)" -lt "$deadline" ] || { echo "no free source slot under $base" >&2; exit 2; }
+                elif [ -z "$told" ]; then echo "waiting for a free source slot under $base" >&2; told=1; fi
                 sleep 5
               fi
             done

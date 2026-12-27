@@ -26,7 +26,7 @@
 use super::decl::{Kind, Program, Target};
 use super::steps::{download, source_step, strip_credentials, upload, PUSH_MAIN};
 use super::yaml::{self, Job, Role, Step, Workflow};
-use super::{quote, tools, tools_step_with, Deliver, RUNNER};
+use super::{quote, tools, tools_step_with, Deliver, Generated, RUNNER};
 use crate::{failure, Result};
 use std::collections::BTreeSet;
 
@@ -172,7 +172,6 @@ fn deliver_job(config: &Deliver, target: &Target, after: &str) -> Job {
     job.needs = vec![after.into()];
     job.condition = Some(PUSH_MAIN.to_owned());
     job.permissions = vec![("contents".into(), "read".into())];
-    job.timeout_minutes = Some(5);
     job.concurrency = Some((format!("deliver-{}", target.name), false));
     job.steps.push(handoff_step(
         &format!("Hand {} to the delivery unit", target.name),
@@ -191,7 +190,6 @@ fn rollback_job(config: &Deliver, target: &Target) -> Job {
         target.name
     ));
     job.permissions = vec![("contents".into(), "read".into())];
-    job.timeout_minutes = Some(5);
     job.concurrency = Some((format!("deliver-{}", target.name), false));
     job.steps.push(handoff_step(
         &format!("Hand the rollback of {} to the delivery unit", target.name),
@@ -210,7 +208,7 @@ pub(super) fn render_with_tools_body(
     targets: &[Target],
     programs: &[Program],
     tools_body: &str,
-    git_auth: &str,
+    generated: Generated<'_>,
 ) -> Result<String> {
     render_with_tools(
         marker,
@@ -219,7 +217,7 @@ pub(super) fn render_with_tools_body(
         programs,
         cidr_publishes_to_release(),
         tools_body,
-        git_auth,
+        generated,
     )
 }
 
@@ -240,7 +238,11 @@ fn render_with(
         programs,
         to_release,
         tools::SCRIPT,
-        include_str!("../git-auth.sh").trim_end(),
+        Generated {
+            whole_history: true,
+            git_auth: include_str!("../git-auth.sh").trim_end(),
+            job_minutes: None,
+        },
     )
 }
 
@@ -251,7 +253,7 @@ fn render_with_tools(
     programs: &[Program],
     to_release: bool,
     tools_body: &str,
-    git_auth: &str,
+    generated: Generated<'_>,
 ) -> Result<String> {
     // The spelling is folded before it is judged: `Release`, ` release ` and `PACKAGE` meet the same refusal as the plain word.
     match config.destination.trim().to_ascii_lowercase().as_str() {
@@ -309,16 +311,20 @@ fn render_with_tools(
         }
     }
     let used: Vec<&str> = used.into_iter().collect();
-    let mut jobs = vec![build_job(&used, release, tools_body, git_auth)];
+    let mut jobs = vec![build_job(&used, release, tools_body, generated.git_auth)];
     if release {
         jobs.push(release_job(&used, tools_body));
     }
     let after = if release { "release" } else { "build" };
     for target in targets {
-        jobs.push(deliver_job(config, target, after));
+        let mut job = deliver_job(config, target, after);
+        job.timeout_minutes = generated.job_minutes;
+        jobs.push(job);
     }
     for target in targets {
-        jobs.push(rollback_job(config, target));
+        let mut job = rollback_job(config, target);
+        job.timeout_minutes = generated.job_minutes;
+        jobs.push(job);
     }
     let workflow = Workflow {
         comments: vec![
@@ -492,7 +498,11 @@ mod tests {
             &targets,
             &programs,
             tools::SCRIPT,
-            ""
+            super::super::Generated {
+                whole_history: true,
+                git_auth: "",
+                job_minutes: None,
+            }
         )
         .is_ok());
     }
