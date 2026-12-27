@@ -330,3 +330,38 @@ const BUSY_EDGE: &str =
     "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 const HEALTH: &str =
     "HTTP/1.1 200 OK\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"status\":\"pass\"}";
+
+/// A broken file is continued where the server can; a server which answers the whole file to a range is asked anew.
+#[test]
+fn a_broken_file_is_continued_or_read_anew() {
+    const REST: &str = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-9/10\r\nContent-Length: 6\r\nConnection: close\r\n\r\n456789";
+    const BEGUN: &str = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123";
+    let cases: [(&'static [&'static str], usize); 2] =
+        [(&[BEGUN, REST], 2), (&[BEGUN, WHOLE, WHOLE], 3)];
+    for (answers, asked) in cases {
+        let (url, served) = server(answers);
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("file");
+        let script = format!(
+            "set -eu\n{}\nccid_get \"$1\" \"$2\" --continue-at - --noproxy '*'\n",
+            include_str!("fetch.sh")
+        );
+        let result = Command::new("bash")
+            .args(["-c", &script, "step"])
+            .arg(&output)
+            .arg(&url)
+            .env("CCID_RETRY_PAUSE", "0")
+            .env("GITHUB_SERVER_URL", "")
+            .env_remove("CCID_FORGE_HOSTS")
+            .env("XDG_CACHE_HOME", directory.path())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(std::fs::read_to_string(&output).unwrap(), "0123456789");
+        assert_eq!(served.load(std::sync::atomic::Ordering::SeqCst), asked);
+    }
+}

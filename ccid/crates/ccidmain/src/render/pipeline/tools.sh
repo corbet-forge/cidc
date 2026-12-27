@@ -60,7 +60,7 @@ fetch_tool() {
       [ -n "$base" ] || { echo "$name $revision is not provisioned and the runner names no package base to fetch it from" >&2; exit 2; }
       # mv -f below replaces even a 0555 stale copy atomically; removing it first would open a window where a concurrent job fails its digest check.
       part=$(mktemp "$tool.XXXXXX")
-      ccid_get "$part" "$base/$revision/$name-$triple"
+      ccid_get "$part" "$base/$revision/$name-$triple" --continue-at -
       [ "$(sha256_of "$part")" = "$sha256" ] || { rm -f "$part"; echo "$name $revision from $base does not match sha256 $sha256" >&2; exit 2; }
       chmod 0555 "$part"
       mv -f "$part" "$tool"

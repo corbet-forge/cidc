@@ -24,6 +24,10 @@ ccid_get() { # <output file> <address> [curl options]; a token in ccid_token goe
     ccid_code=$(printf '%s' "${ccid_token:+Authorization: token $ccid_token}" | curl -q --silent --show-error --fail --location --connect-timeout 30 --speed-limit 1 --speed-time 60 --output "$ccid_out" --write-out '%{http_code}' --header @- "$@" "$ccid_url") && return 0
     ccid_rc=$?
     ccid_unanswered=
+    # a server which will not continue a broken file (`--continue-at -`, only where a checksum follows): from the start
+    case "$ccid_rc:$ccid_code" in
+      33:*|*:416) [ "$ccid_try" -lt 5 ] || break; rm -f "$ccid_out"; ccid_try=$((ccid_try + 1)); continue ;;
+    esac
     case "$ccid_code" in
       502|503|504) ccid_unanswered=1 ;;
       408|429|5??) ;;
