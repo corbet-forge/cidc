@@ -442,6 +442,38 @@ pub fn bind_selection(
     }
 }
 
+/// The host of an `http(s)` address, without credentials and port.
+fn url_host(url: &str) -> Option<&str> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?.split(':').next()?;
+    (scheme.starts_with("http") && !host.is_empty()).then_some(host)
+}
+
+/// Whether `url` names our own forge, the one server that is waited for without a limit: the job's forge
+/// (`GITHUB_SERVER_URL`), a name of `CCID_FORGE_HOSTS`, or one of the fleet's `forge_hosts` (the fleet file, else the
+/// shim's channel copy).
+pub fn own_forge(environment: &Environment, url: &str) -> bool {
+    let Some(host) = url_host(url) else {
+        return false;
+    };
+    let of_the_job = value(environment, "GITHUB_SERVER_URL");
+    let named = value(environment, FORGE_HOSTS_ENV);
+    if of_the_job.as_deref().and_then(url_host) == Some(host)
+        || named
+            .iter()
+            .flat_map(|list| list.split(','))
+            .any(|name| name.trim() == host)
+    {
+        return true;
+    }
+    let copy = value(environment, FLEET_FILE_ENV)
+        .map_or_else(|| shim_channel_copy(environment), PathBuf::from);
+    read_regular(&copy)
+        .and_then(|bytes| from_channel(&bytes))
+        .is_ok_and(|fleet| fleet.forge_hosts.iter().any(|name| name == host))
+}
+
 /// The release channel copy the rendered Forgejo shim keeps:
 /// `${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/ccid-channel/last-good.json`.
 pub fn shim_channel_copy(environment: &Environment) -> PathBuf {

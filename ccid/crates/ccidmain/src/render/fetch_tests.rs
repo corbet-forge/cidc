@@ -29,6 +29,11 @@ fn server(
 }
 
 fn get(url: &str) -> (Output, String) {
+    get_of("", url)
+}
+
+/// [`get`] in a job of the forge `forge`.
+fn get_of(forge: &str, url: &str) -> (Output, String) {
     let directory = tempfile::tempdir().unwrap();
     let output = directory.path().join("file");
     let script = format!(
@@ -40,6 +45,9 @@ fn get(url: &str) -> (Output, String) {
         .arg(&output)
         .arg(url)
         .env("CCID_RETRY_PAUSE", "0")
+        .env("GITHUB_SERVER_URL", forge)
+        .env_remove("CCID_FORGE_HOSTS")
+        .env("XDG_CACHE_HOME", directory.path())
         .output()
         .unwrap();
     (result, std::fs::read_to_string(&output).unwrap_or_default())
@@ -247,15 +255,23 @@ fn a_server_that_is_not_there_is_waited_for_unless_there_is_something_else() {
     let server = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(1500));
         let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
-        let (mut stream, _) = listener.accept().unwrap();
-        for line in BufReader::new(stream.try_clone().unwrap()).lines() {
-            if line.unwrap().is_empty() {
+        // The forge's version may be asked too: every request is answered, until the file was.
+        loop {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            let asked = lines.next().unwrap().unwrap();
+            for line in lines {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            stream.write_all(WHOLE.as_bytes()).unwrap();
+            if asked.contains("/file") {
                 break;
             }
         }
-        stream.write_all(WHOLE.as_bytes()).unwrap();
     });
-    let (result, body) = get(&url);
+    let (result, body) = get_of(&url, &url);
     let said = String::from_utf8_lossy(&result.stderr);
     assert!(result.status.success(), "{said}");
     assert!(said.contains("waiting"), "{said}");
@@ -267,7 +283,7 @@ fn a_server_that_is_not_there_is_waited_for_unless_there_is_something_else() {
 fn a_silenced_request_still_says_that_it_waits() {
     let directory = tempfile::tempdir().unwrap();
     let script = format!(
-        "set -eu\n{}\nsleep() {{ exit 3; }}\nccid_get \"$1\" http://127.0.0.1:1/file --noproxy '*' 2>/dev/null\n",
+        "set -eu\n{}\nsleep() {{ exit 3; }}\nGITHUB_SERVER_URL=http://127.0.0.1:1\nccid_get \"$1\" http://127.0.0.1:1/file --noproxy '*' 2>/dev/null\n",
         include_str!("fetch.sh")
     );
     let result = Command::new("bash")
@@ -278,3 +294,39 @@ fn a_silenced_request_still_says_that_it_waits() {
     let said = String::from_utf8_lossy(&result.stderr);
     assert!(said.contains("waiting"), "{said}");
 }
+
+#[test]
+fn an_edge_that_says_the_forge_is_away_is_waited_out_and_a_forge_that_answers_is_not() {
+    // Six rounds of a 502 for the file and for the forge's version: more than the bounded attempts, then the file.
+    let mut answers = vec![BUSY_EDGE; 12];
+    answers.push(WHOLE);
+    let (url, _) = server(answers.leak());
+    let (result, body) = get_of(&url, &url);
+    let said = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{said}");
+    assert!(said.contains("HTTP 502"), "{said}");
+    assert_eq!(body, "0123456789");
+    // The forge answers for itself: the 502 is this request's own and the attempts are counted.
+    let (url, served) = server([BUSY_EDGE, VERSION].repeat(5).leak());
+    let (result, _) = get_of(&url, &url);
+    let said = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{said}");
+    assert!(said.contains("after 5 attempt(s): HTTP 502"), "{said}");
+    assert_eq!(served.load(std::sync::atomic::Ordering::SeqCst), 10);
+}
+
+#[test]
+fn a_server_that_is_not_our_forge_has_the_bounded_attempts() {
+    let (result, _) = get_of("https://forge.invalid", "http://127.0.0.1:1/file");
+    let said = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{said}");
+    assert!(
+        said.contains("127.0.0.1:1/file failed after 5 attempt(s)"),
+        "{said}"
+    );
+}
+
+const BUSY_EDGE: &str =
+    "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+const VERSION: &str =
+    "HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n{\"version\":\"1.0\"}";

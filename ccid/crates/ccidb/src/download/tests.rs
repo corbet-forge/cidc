@@ -71,11 +71,17 @@ fn a_server_that_is_not_there_is_waited_for_when_the_job_needs_it() {
         // Longer than all the attempts of a caller that does not wait.
         std::thread::sleep(Duration::from_millis(1500));
         let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut line = String::new();
-        while reader.read_line(&mut line).unwrap() > 0 && !line.ends_with("\r\n\r\n") {}
-        stream.write_all(&answer("200 OK", 2, "ok")).unwrap();
+        // The forge's version may be asked too: every request is answered, until the file was.
+        loop {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 0 && !line.ends_with("\r\n\r\n") {}
+            stream.write_all(&answer("200 OK", 2, "ok")).unwrap();
+            if line.contains("/file") {
+                break;
+            }
+        }
     });
     let environment: Environment = [("PATH", std::env::var_os("PATH").unwrap())]
         .into_iter()
@@ -83,6 +89,18 @@ fn a_server_that_is_not_there_is_waited_for_when_the_job_needs_it() {
         .collect();
     let mut environment = environment;
     environment.insert("CCID_RETRY_PAUSE".into(), "0".into());
+    // Not our forge: even a caller that waits gives up after the attempts.
+    let error = fetch(&Get {
+        url: "http://127.0.0.1:1/file",
+        output: &output,
+        resume: false,
+        args: &["--noproxy", "*"],
+        environment: Some(&environment),
+        wait: true,
+    })
+    .unwrap_err();
+    assert!(error.contains("after 5 attempt(s)"), "{error}");
+    environment.insert("GITHUB_SERVER_URL".into(), url.as_str().into());
     fetch(&Get {
         url: &url,
         output: &output,

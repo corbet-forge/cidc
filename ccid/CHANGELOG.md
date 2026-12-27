@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- A silent or refused connection is no answer: the repository fetch of `job-run`, the downloads of tools and the rendered fetch steps wait for it, with growing pauses and no total limit, instead of failing after some seconds. A channel already seen is still used at once.
+- Our own forge being away is waited for, with growing pauses and no total limit, by the repository fetch of `job-run`, the downloads of tools and the rendered fetch steps: its hosts (the job's forge, `CCID_FORGE_HOSTS`, the fleet's `forge_hosts`) saying nothing, or their edge saying 502, 503 or 504, while `/api/v1/version` gives no proper answer either. A forge that answers there, and every other host, has the bounded attempts and then fails with the address in the message. A channel already seen is still used at once.
 - Coverage is measured once and judged separately: `ccid cached` keeps the reports of an execution whose tests all passed, and a commit that only moves `.ci/coverage-floor.*.tsv` is judged over them without running a test (`docs/coverage.md`). The verdict key of a check that runs `ccid coverage run` holds the nightly toolchain it uses.
 
 ## 0.1.8 — 2026-12-27

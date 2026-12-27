@@ -671,12 +671,12 @@ fn fetch_rounds(dir: &Path, want: &str, token: &str, pace: &Pace, depth: &str) -
         }
         match attempt(true, want, &[]) {
             Answer::Fetched => return Ok(()),
-            Answer::Silent => {
+            Answer::Silent if away(dir) => {
                 first = false;
                 waits.pause();
                 continue;
             }
-            Answer::Failed => {}
+            Answer::Silent | Answer::Failed => {}
         }
         // A kept directory that lost an object is offered as whole all the same, and the server leaves that object out:
         // without the names everything comes again, which also repairs it.
@@ -697,7 +697,7 @@ enum Answer {
     Fetched,
     /// The server answered, or git failed on its own: what it asked for is not to be had this way.
     Failed,
-    /// No answer at all: a silent or refused connection.
+    /// No answer of the forge: a silent or refused connection, or its edge saying that it is away.
     Silent,
 }
 
@@ -714,6 +714,9 @@ const SILENCE: &[&str] = &[
     "Empty reply from server",
     "Recv failure",
     "SSL_ERROR_SYSCALL",
+    "returned error: 502",
+    "returned error: 503",
+    "returned error: 504",
 ];
 
 /// Run a git fetch, passing on what it says. A connection that moves nothing for a minute is ended.
@@ -733,6 +736,12 @@ fn ask(command: &mut Command) -> Answer {
     } else {
         Answer::Failed
     }
+}
+
+/// Whether the unanswered fetch in `dir` means that our forge is away (see [`ccidb::download::forge_away`]).
+fn away(dir: &Path) -> bool {
+    ccidb::cache::origin_address(dir, std::ffi::OsStr::new("git"))
+        .is_some_and(|origin| ccidb::download::forge_away(&origin, None))
 }
 
 /// The waits for a forge that does not answer: growing pauses, no total limit.
@@ -768,6 +777,7 @@ const EVERYTHING: &str = "2147483647";
 /// One fetch from the forge itself, past every near copy.
 pub(crate) fn fetch_from_forge(dir: &Path, want: &str, token: &str, pace: &Pace) -> Result<()> {
     let mut waits = Waits::new(pace, want);
+    let mut asked = 0;
     loop {
         let answer = ask(git(pace, dir)
             .args(fetch_auth_args(token))
@@ -776,8 +786,15 @@ pub(crate) fn fetch_from_forge(dir: &Path, want: &str, token: &str, pace: &Pace)
             .env("GIT_CONFIG_COUNT", "0"));
         match answer {
             Answer::Fetched => return Ok(()),
-            Answer::Silent => waits.pause(),
-            Answer::Failed => return Err(failure("git fetch (default branch) failed")),
+            Answer::Silent if away(dir) => waits.pause(),
+            // The forge is there: the fault is this one request's, and the attempts are counted.
+            Answer::Silent if asked < FETCH_ROUNDS => {
+                asked += 1;
+                std::thread::sleep(pace.fetch_wait * asked as u32);
+            }
+            Answer::Silent | Answer::Failed => {
+                return Err(failure("git fetch (default branch) failed"))
+            }
         }
     }
 }

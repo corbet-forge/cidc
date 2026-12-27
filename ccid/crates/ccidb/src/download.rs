@@ -29,13 +29,15 @@ pub struct Get<'a> {
     pub args: &'a [&'a str],
     /// The environment curl runs in; `None` for this process's own.
     pub environment: Option<&'a Environment>,
-    /// Without this the job cannot go on: no answer at all (a silent or refused connection) is then waited for, without
-    /// a total limit. A caller that can do without the answer leaves it off.
+    /// Without this the job cannot go on: our own forge being away (see [`forge_away`]) is then waited for, without a
+    /// total limit. A caller that can do without the answer leaves it off.
     pub wait: bool,
 }
 
 /// curl's exits for a connection that said nothing: the name, the connect, a broken or silent transfer.
 const SILENT: &[i32] = &[6, 7, 18, 28, 35, 52, 55, 56];
+/// What the edge in front of our forge answers while the forge itself is away or restarting.
+const EDGE: &[&str] = &["502", "503", "504"];
 /// The pause between two asks of a silent server grows to this many times the first.
 const WAIT_PAUSES: u32 = 30;
 
@@ -52,6 +54,39 @@ fn printable(url: &str) -> String {
     }
 }
 
+/// Whether the failure to read `url` means that our own forge is away: the address is ours ([`ccidl::fleet::own_forge`])
+/// and the forge gives no proper answer to `/api/v1/version` either. With such an answer the fault is the one request's.
+pub fn forge_away(url: &str, environment: Option<&Environment>) -> bool {
+    let own_environment;
+    let environment = match environment {
+        Some(environment) => environment,
+        None => {
+            own_environment = std::env::vars_os().collect::<Environment>();
+            &own_environment
+        }
+    };
+    if !ccidl::fleet::own_forge(environment, url) {
+        return false;
+    }
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let answered = Command::new("curl")
+        .env_clear()
+        .envs(environment)
+        .args(["-q", "--silent", "--fail", "--location"])
+        .args(["--connect-timeout", "30", "--max-time", "60", "--"])
+        .arg(format!("{scheme}://{host}/api/v1/version"))
+        .output()
+        .is_ok_and(|output| {
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("\"version\"")
+        });
+    !answered
+}
+
 fn pause(environment: Option<&Environment>) -> Duration {
     let name = OsString::from("CCID_RETRY_PAUSE");
     let set = match environment {
@@ -65,7 +100,7 @@ fn pause(environment: Option<&Environment>) -> Duration {
 }
 
 /// Read `get.url` into `get.output`. Every failure is tried again with a growing pause, except an HTTP answer 4xx other
-/// than 408 and 429; see [`Get::wait`] for a server that does not answer. The error is one line naming the address, never a header or a credential.
+/// than 408 and 429; see [`Get::wait`] for our own forge being away. Every other server has the bounded attempts. The error is one line naming the address, never a header or a credential.
 pub fn fetch(get: &Get<'_>) -> Result<(), String> {
     transfer(get, None)
 }
@@ -136,7 +171,8 @@ fn transfer(get: &Get<'_>, config: Option<&str>) -> Result<(), String> {
             && !matches!(status.as_str(), "408" | "429");
         // An error answer of the server (4xx, 5xx) is an answer; a transfer that broke under a good one is not.
         let silent = SILENT.contains(&exit) && !status.starts_with(['4', '5']);
-        if get.wait && silent && !restart {
+        let unanswered = silent || EDGE.contains(&status.as_str());
+        if get.wait && unanswered && !restart && forge_away(get.url, get.environment) {
             waiting.get_or_insert_with(|| {
                 ccidl::wait::begin(
                     "forge",
@@ -146,7 +182,7 @@ fn transfer(get: &Get<'_>, config: Option<&str>) -> Result<(), String> {
             });
             waited = (waited + 1).min(WAIT_PAUSES);
             eprintln!(
-                "ccid: no answer from {} (curl exit {exit}); waiting",
+                "ccid: no answer from {} (HTTP {status}, curl exit {exit}); waiting",
                 printable(get.url)
             );
             std::thread::sleep(step * waited);
