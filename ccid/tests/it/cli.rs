@@ -638,7 +638,7 @@ fn the_result_cache_is_never_asked_for_the_same_work_on_a_runner_and_elsewhere()
     let root = temp.path().canonicalize().unwrap();
     fs::write(
         root.join("ccid.toml"),
-        "schema=1\nproject='apart'\n[checks.mycheck]\nkind='commands'\ncommands=[['sh','-c','true']]\ncache_tools=[['sh','--version']]\n",
+        "schema=1\nproject='apart'\n[checks.mycheck]\nkind='commands'\ncommands=[['sh','-c','true']]\ncache_tools=[['git','--version']]\n",
     )
     .unwrap();
     // A fake moon that keeps the tasks it was given.
@@ -1324,7 +1324,7 @@ fn fresh_checkouts_with(clones: usize, after: &str, probe: &str) -> (Vec<(String
     fs::write(
         origin.join("ccid.toml"),
         format!(
-            "schema=1\nproject='replay'\n[checks.mycheck]\nkind='commands'\ncommands=[['sh','-c','runs={}; echo ran >> $runs; {after}']]\ncache_tools=[['sh','--version']]\n",
+            "schema=1\nproject='replay'\n[checks.mycheck]\nkind='commands'\ncommands=[['sh','-c','runs={}; echo ran >> $runs; {after}']]\ncache_tools=[['git','--version']]\n",
             runs.display()
         ),
     )

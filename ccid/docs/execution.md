@@ -151,7 +151,9 @@ only when its variable is set, and both independent of the reservation above:
   An unreadable probe or an invalid configuration (including any
   `CI_MEMORY_GATE` other than `cida`) fails closed at once, never a wait.
   Configuring this gate off Linux fails closed with
-  `Configured memory pressure admission requires Linux`.
+  `Configured memory pressure admission requires Linux`. The gate reads `MemAvailable` and
+  `/proc/pressure/memory`; a Linux emulation without either is refused with
+  `cannot read memory pressure for cida admission`. `CI_MIN_AVAILABLE_MB` works there.
 - **Memory, legacy** (`CI_MAX_MEMORY_PSI_AVG10` only, greater than 0 and at most 100):
   `some avg10` of `/proc/pressure/memory`, the share of the last ten seconds in which at least one task stalled
   on memory (reclaim, refaults, swap-in). `some` and not `full`: on a many-core host `full`

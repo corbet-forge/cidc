@@ -276,7 +276,7 @@ fn fleet_show_and_validate_report_the_digest() {
 fn a_cached_fleet_check_runs_in_its_moon_task_and_replays_its_verdict() {
     let moon = PathBuf::from(std::env::var_os("CCID_TEST_MOON").expect("preinstalled moon binary"));
     let repo = repository(
-        "[checks.reads]\nkind = 'commands'\nfleet = true\ncache_tools = [['sh', '--version']]\ncommands = [['sh', '-c', 'test \"$CCID_FLEET_KEYED\" = 1 && test -n \"$CCID_FLEET_DIGEST\" && test -f \"$CCID_FLEET_FILE\" && test \"$CCID_FORGE_HOSTS\" = forge.internal.example && ccid fleet show']]\n",
+        "[checks.reads]\nkind = 'commands'\nfleet = true\ncache_tools = [['git', '--version']]\ncommands = [['sh', '-c', 'test \"$CCID_FLEET_KEYED\" = 1 && test -n \"$CCID_FLEET_DIGEST\" && test -f \"$CCID_FLEET_FILE\" && test \"$CCID_FORGE_HOSTS\" = forge.internal.example && ccid fleet show']]\n",
     );
     let root = repo.path();
     fs::write(
