@@ -161,7 +161,21 @@ fn verified_binary(
     revision: &str,
     sha256: &str,
 ) -> Option<PathBuf> {
-    if !is_hex(revision, 40) || !is_hex(sha256, 64) || revision == own {
+    if revision == own {
+        return None;
+    }
+    verified_tool(environment, "ccid", revision, sha256)
+}
+
+/// A channel tool (`ccid`, `cidr`) of one revision where this runner already holds it (the tool root, else the shims' own
+/// cache), its bytes matching the channel's digest; nothing is fetched.
+pub(crate) fn verified_tool(
+    environment: &Environment,
+    name: &str,
+    revision: &str,
+    sha256: &str,
+) -> Option<PathBuf> {
+    if !is_hex(revision, 40) || !is_hex(sha256, 64) {
         return None;
     }
     let triple = crate::value(environment, "CCID_TOOL_TRIPLE").unwrap_or_else(own_system);
@@ -169,20 +183,19 @@ fn verified_binary(
     if let Some(root) = crate::value(environment, "CCID_TOOL_ROOT") {
         candidates.push(
             PathBuf::from(root)
-                .join("ccid")
+                .join(name)
                 .join(revision)
                 .join(&triple)
-                .join("ccid"),
+                .join(name),
         );
     }
-    candidates.push(
-        crate::fleet::shim_channel_copy(environment)
-            .parent()?
-            .join("tools")
-            .join(revision)
-            .join(&triple)
-            .join("ccid"),
-    );
+    let cache = crate::fleet::shim_channel_copy(environment)
+        .parent()?
+        .join("tools");
+    // The check shim keeps ccid at `tools/<revision>`, the release shim every tool at `tools/<name>/<revision>`.
+    for folder in [cache.join(name), cache] {
+        candidates.push(folder.join(revision).join(&triple).join(name));
+    }
     candidates
         .into_iter()
         .find(|path| path.is_file() && sha256_file(path).is_ok_and(|have| have == sha256))

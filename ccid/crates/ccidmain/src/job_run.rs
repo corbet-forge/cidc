@@ -2620,6 +2620,10 @@ fn execute_job(
     // (or by the channel's previous release: a channel bump must not turn every repository red, see render_previous.rs)
     crate::render_previous::check(Path::new("."), manifest, &std::env::vars_os().collect())?;
     steps.done("render check");
+    if options.job == "verify" {
+        crate::release_table::check(Path::new("."), &std::env::vars_os().collect())?;
+        steps.done("release table");
+    }
     // [runtime]: the persistent job environment the repository's job script used to set up. Its
     // locks are held from here until the job command exits (they outlive the exec below).
     let runtime = match &plan.runtime {

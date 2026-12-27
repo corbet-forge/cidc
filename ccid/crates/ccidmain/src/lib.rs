@@ -64,6 +64,7 @@ mod proof_watch;
 mod quick;
 pub mod read_set;
 pub mod release;
+mod release_table;
 pub mod render;
 pub mod render_previous;
 pub mod resolve_lock;
