@@ -514,13 +514,23 @@ impl Runner {
     pub fn run(&self, argv: &[String], capture: bool) -> Result<String> {
         validate_command(argv)?;
         if self.cleanup.is_none() && (self.interrupted() || Instant::now() >= self.deadline) {
-            return Err(failure("Check interrupted or total deadline exceeded"));
+            return Err(self.no_start());
         }
         self.run_command(argv, capture)
     }
 
     pub(crate) fn interrupted(&self) -> bool {
         self.cleanup.is_none() && INTERRUPTED.load(Ordering::SeqCst)
+    }
+
+    /// Why a command is not started. Past the deadline it names the limit: on a loaded machine the whole of it can be
+    /// gone before the first command.
+    fn no_start(&self) -> Box<dyn Error + Send + Sync> {
+        failure(if INTERRUPTED.load(Ordering::SeqCst) {
+            "Check interrupted or total deadline exceeded"
+        } else {
+            "Check interrupted or total deadline exceeded: it did not end within CI_TIMEOUT, which is no failed assertion"
+        })
     }
 
     fn run_command(&self, argv: &[String], capture: bool) -> Result<String> {
@@ -554,7 +564,7 @@ impl Runner {
     ) -> Result<Vec<u8>> {
         validate_command(argv)?;
         if INTERRUPTED.load(Ordering::SeqCst) || Instant::now() >= self.deadline {
-            return Err(failure("Check interrupted or total deadline exceeded"));
+            return Err(self.no_start());
         }
         #[cfg(unix)]
         {

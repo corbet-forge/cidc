@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A check that runs out of time on a loaded machine names `CI_TIMEOUT` also when the executor's bound of twice the limit, or the time before the first command, ended it.
+
 ## 0.1.11 — 2026-12-27
 
 - On Linux a cargo check names `wild-cc` as the linker only where it is on the `PATH` cargo gets; without it rustc's default links, the log says so and the verdict is keyed apart. macOS and Windows are unchanged.
@@ -10,6 +14,9 @@
 - A tool download which breaks off is continued where it stood, and its checksum decides.
 - A repository may declare `[queue]`, with `after_land = [...]` for the workflows a landing starts: ccid renders `.forgejo/workflows/queue.yml`, which runs the cidq release the channel names.
 - The rendered step that archives the flake inputs no longer sends the tree of the commit itself, which every job of every commit uploaded again.
+- Where lock waits and file traffic cannot be seen (a Linux jail on FreeBSD), no command is ended as stuck.
+- Memory pressure `some` refuses nothing in the `cida` gate; ccid says so where one of its numbers is set.
+- The release channel selects `cidr` 0.1.11.
 
 ## 0.1.10 — 2026-12-27
 

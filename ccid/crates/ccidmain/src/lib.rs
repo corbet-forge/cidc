@@ -683,7 +683,7 @@ fn run_checks_inner(
         for name in &selected {
             let remaining = deadline.saturating_duration_since(Instant::now()).as_secs();
             if remaining == 0 {
-                return Err(failure("Check deadline expired before cache transaction"));
+                return Err(failure("Check deadline expired before cache transaction: it did not end within CI_TIMEOUT, which is no failed assertion"));
             }
             set(&mut environment, "CI_TIMEOUT", remaining.to_string());
             let check = &manifest.checks[name];

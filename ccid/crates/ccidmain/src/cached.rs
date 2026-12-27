@@ -705,7 +705,7 @@ fn run_selection(
     }
     let executor_ran = !remaining.is_empty();
     let remaining_names = remaining.join(", ");
-    let mut late = None;
+    let (mut late, mut ran_out) = (None, None);
     let outcome = if remaining.is_empty() {
         Ok(())
     } else {
@@ -747,6 +747,7 @@ fn run_selection(
         drop(notice);
         enter_run_waits(&root, &names, asked);
         late = overrun(work, started, &before);
+        ran_out = executor_ran_out(work, started.elapsed());
         outcome
     };
     // Only the executor's run decides what ran uncached: without one, the metrics file in the
@@ -756,9 +757,20 @@ fn run_selection(
     } else {
         BTreeSet::new()
     };
-    let outcome = outcome
-        .map_err(|error| failure(format!("moon failed for checks {remaining_names}: {error}")))
-        .and_then(|()| late.map_or(Ok(()), |late| Err(failure(late))));
+    let outcome = match outcome {
+        // The executor's own end of a task says only "interrupted": name the limit that ran out.
+        Err(error) => Err(failure(
+            [
+                Some(format!("moon failed for checks {remaining_names}: {error}")),
+                ran_out.or(late),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("; "),
+        )),
+        Ok(()) => late.map_or(Ok(()), |late| Err(failure(late))),
+    };
     if outcome.is_ok() {
         if let Some(producer) = &producer {
             let recorded = cached_verdict::record_success(
@@ -881,6 +893,16 @@ pub(crate) fn bound_work(environment: &mut Environment, cache_child: bool) {
         None => return,
     };
     set(environment, "CI_TIMEOUT", bound.to_string());
+}
+
+/// What a failed run of the executor has to add when it lasted as long as a task may: twice the limit, the waiting
+/// included ([`waiting_room`]). On a loaded machine that comes before the work has had its own limit.
+fn executor_ran_out(work: u64, lasted: Duration) -> Option<String> {
+    (lasted >= Duration::from_secs(work.saturating_mul(2))).then(|| {
+        format!(
+            "time limit: it did not end within CI_TIMEOUT ({work} s of work, and as long again for waiting), which is no failed assertion"
+        )
+    })
 }
 
 /// Why a run of the executor that passed is red all the same: it worked longer than `work` seconds, the waits it
@@ -1758,6 +1780,13 @@ mod epoch_tests {
         let red = overrun(5, started, &before).unwrap();
         assert!(red.contains("Check deadline exceeded"), "{red}");
         assert!(overrun(60, started, &ccidl::wait::ledger()).is_some());
+    }
+
+    #[test]
+    fn a_run_as_long_as_a_task_may_be_names_the_limit() {
+        assert_eq!(executor_ran_out(6, Duration::from_secs(11)), None);
+        let said = executor_ran_out(6, Duration::from_secs(12)).unwrap();
+        assert!(said.contains("within CI_TIMEOUT (6 s"), "{said}");
     }
 
     #[test]
