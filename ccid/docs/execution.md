@@ -195,8 +195,8 @@ run ended before this push, and `before` is an ancestor of the commit (main only
 the while). Another `before`, none (a new branch), a forced push or an unreadable answer computes. The job token may read
 these records of its own repository (Forgejo gives it write access there, read for a fork's pull request); when a read
 fails, one line says so. Declare it only for a job
-that does nothing but check, whose answer depends on the commit alone: a job that publishes or deploys, or that reads a
-sibling's `main` or the push range, would skip that work.
+that does nothing but check: one that publishes or deploys would skip that work, and one that also reads a sibling's `main`
+does not look at a newer sibling again.
 
 ## Waiting
 
