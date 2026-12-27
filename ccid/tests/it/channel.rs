@@ -80,6 +80,8 @@ fn a_previous_release_past_the_ones_ccid_reads_is_named() {
 /// Asks the forge about `what` (an address or a row, with the digest the channel names) once per target directory:
 /// `ask` runs until it passed here once, and again as soon as the channel names something else. Every other run of the
 /// suite waited minutes for the same downloads. A failed `ask` leaves nothing behind.
+/// Not noticed here any more: a named release that is removed from the registry after it passed. Every user of the
+/// channel notices that at once by their own download.
 fn once_verified(
     folder: &std::path::Path,
     what: &[&str],
