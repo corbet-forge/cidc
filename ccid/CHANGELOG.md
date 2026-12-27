@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A job room which starts empty accepts a repository rendered by a previous channel release: a named release which the machine does not hold is fetched from `CCID_TOOL_URL`, newest first, and used only when its digest matches the channel's.
+
 ## 0.1.12 — 2026-12-27
 
 - A check that runs out of time on a loaded machine names `CI_TIMEOUT` also when the executor's bound of twice the limit, or the time before the first command, ended it.

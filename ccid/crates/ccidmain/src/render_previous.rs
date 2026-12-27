@@ -12,8 +12,10 @@
 //! and the adapters pass when they equal the render of the current release OR of ANY listed one (an entry leaves the list when the fleet
 //! has re-rendered past it). The previous one is asked, not
 //! reimplemented: its own binary (cached and sha256-verified by the shim at `$CCID_TOOL_ROOT/ccid/<rev>/<triple>/ccid`, or in the
-//! runner's `ccid-channel/tools` cache) runs `render --check` on the repository. A missing binary, a wrong digest, no `previous`
-//! entry, or an adapter set that matches neither refuses exactly as before. `previous` is dropped with the next bump.
+//! runner's `ccid-channel/tools` cache) runs `render --check` on the repository. A job room starts empty, so a named release which
+//! the machine does not hold is fetched from `CCID_TOOL_URL`, newest first and only until one accepts, and kept only when its
+//! bytes match the channel's digest. No `previous` entry, a binary which cannot be had, a wrong digest, or an adapter set that
+//! matches neither refuses exactly as before. `previous` is dropped with the next bump.
 use crate::{sha256_file, Environment, Result};
 use serde_json::Value;
 use std::{
@@ -35,10 +37,7 @@ pub fn check(
     match crate::render::render(repo, manifest, true) {
         Ok(report) => Ok(report),
         Err(error) if error.to_string().starts_with(DRIFT) => {
-            match previous_binaries(environment, crate::SOURCE_REVISION)
-                .into_iter()
-                .find(|binary| run_check(binary, repo, manifest))
-            {
+            match accepting_previous(environment, crate::SOURCE_REVISION, repo, manifest) {
                 Some(binary) => {
                     eprintln!(
                         "ccid: the adapters match the previous channel release ({}), not this one ({}): accepted until the repository re-renders",
@@ -57,6 +56,75 @@ pub fn check(
         }
         Err(error) => Err(error),
     }
+}
+
+/// The first previous release which accepts the repository: those the machine holds before any is fetched.
+fn accepting_previous(
+    environment: &Environment,
+    own: &str,
+    repo: &Path,
+    manifest: &Path,
+) -> Option<PathBuf> {
+    let held = previous_binaries(environment, own);
+    let fetched = previous_releases(environment, own)
+        .into_iter()
+        .filter(|(revision, sha256)| verified_binary(environment, own, revision, sha256).is_none())
+        .filter_map(|(revision, sha256)| fetch_release(environment, own, &revision, &sha256));
+    held.into_iter()
+        .chain(fetched)
+        .find(|binary| run_check(binary, repo, manifest))
+}
+
+/// Fetch one release the channel names into the place [`verified_tool`] looks, from the address the job shim fetches its own
+/// release from. The digest of the channel row decides; anything else is removed again.
+fn fetch_release(
+    environment: &Environment,
+    own: &str,
+    revision: &str,
+    sha256: &str,
+) -> Option<PathBuf> {
+    let base = crate::value(environment, "CCID_TOOL_URL")?;
+    if revision == own || !is_hex(revision, 40) || !is_hex(sha256, 64) {
+        return None;
+    }
+    let system = crate::value(environment, "CCID_TOOL_TRIPLE").unwrap_or_else(own_system);
+    // A row's `sha256` is its Linux file's: the x86_64 file of another system could never match it.
+    if !system.starts_with("aarch64-") && !system.contains("-linux-") {
+        return None;
+    }
+    let folder = crate::fleet::shim_channel_copy(environment)
+        .parent()?
+        .join("tools")
+        .join(revision)
+        .join(&system);
+    fs::create_dir_all(&folder).ok()?;
+    // Written beside its place and renamed, so that a job running meanwhile never sees half a program.
+    let part = tempfile::NamedTempFile::new_in(&folder)
+        .ok()?
+        .into_temp_path();
+    ccidb::download::fetch(&ccidb::download::Get {
+        url: &format!("{base}/{revision}/ccid-{system}"),
+        output: &part,
+        resume: false,
+        args: &[],
+        environment: Some(environment),
+        // Without it the repository is red: our own forge being away is waited for.
+        wait: true,
+    })
+    .map_err(|error| eprintln!("ccid: {error}"))
+    .ok()?;
+    if !sha256_file(&part).is_ok_and(|have| have == sha256) {
+        eprintln!("ccid: previous release {revision} from CCID_TOOL_URL does not match the channel's digest");
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&part, fs::Permissions::from_mode(0o755)).ok()?;
+    }
+    let path = folder.join("ccid");
+    part.persist(&path).ok()?;
+    Some(path)
 }
 
 fn run_check(binary: &Path, repo: &Path, manifest: &Path) -> bool {
@@ -95,8 +163,16 @@ fn is_hex(text: &str, length: usize) -> bool {
     text.len() == length && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// The verified binaries of the channel's previous releases (newest first, at most `MAX_PREVIOUS`) for the class `own` belongs to.
+/// The verified binaries the machine holds of the channel's previous releases (see [`previous_releases`]).
 pub(crate) fn previous_binaries(environment: &Environment, own: &str) -> Vec<PathBuf> {
+    previous_releases(environment, own)
+        .into_iter()
+        .filter_map(|(revision, sha256)| verified_binary(environment, own, &revision, &sha256))
+        .collect()
+}
+
+/// Revision and digest of the channel's previous releases (newest first, at most `MAX_PREVIOUS`) for the class `own` belongs to.
+fn previous_releases(environment: &Environment, own: &str) -> Vec<(String, String)> {
     let Some(channel) = channel_document(environment) else {
         return Vec::new();
     };
@@ -124,12 +200,10 @@ pub(crate) fn previous_binaries(environment: &Environment, own: &str) -> Vec<Pat
                 .and_then(|name| previous.get("classes")?.get(name))
                 .or_else(|| previous.get("default"))?;
             let system = crate::value(environment, "CCID_TOOL_TRIPLE").unwrap_or_else(own_system);
-            verified_binary(
-                environment,
-                own,
-                entry.get("revision")?.as_str()?,
-                digest_of(entry, &system)?,
-            )
+            Some((
+                entry.get("revision")?.as_str()?.to_owned(),
+                digest_of(entry, &system)?.to_owned(),
+            ))
         })
         .collect()
 }
@@ -281,6 +355,38 @@ mod tests {
         let (dir, environment) = world("#!/bin/sh\nexit 2\n", false);
         let binary = previous_binaries(&environment, OWN).remove(0);
         assert!(!run_check(&binary, dir.path(), Path::new(".ci/ccid.toml")));
+    }
+
+    #[test]
+    fn an_empty_room_fetches_the_previous_release_and_keeps_it_only_with_its_digest() {
+        for tampered in [false, true] {
+            let (dir, mut environment) = world("#!/bin/sh\nexit 0\n", tampered);
+            let system = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+            // the release leaves the tool root and is served from a folder instead: the room holds nothing
+            let held = dir.path().join("ccid").join(OLD).join(&system).join("ccid");
+            let served = dir.path().join("served").join(OLD);
+            fs::create_dir_all(&served).unwrap();
+            fs::rename(&held, served.join(format!("ccid-{system}"))).unwrap();
+            let cache = dir.path().join("cache");
+            environment.insert("XDG_CACHE_HOME".into(), cache.clone().into());
+            environment.insert("PATH".into(), std::env::var_os("PATH").unwrap());
+            let kept = cache.join("ccid-channel/tools").join(OLD).join(&system);
+            let asked = |environment: &Environment| {
+                accepting_previous(environment, OWN, dir.path(), Path::new(".ci/ccid.toml"))
+            };
+            assert_eq!(asked(&environment), None, "no CCID_TOOL_URL, no fetch");
+            environment.insert(
+                "CCID_TOOL_URL".into(),
+                format!("file://{}", dir.path().join("served").display()).into(),
+            );
+            if tampered {
+                assert_eq!(asked(&environment), None);
+                assert_eq!(fs::read_dir(&kept).unwrap().count(), 0, "nothing is left");
+            } else {
+                assert_eq!(asked(&environment), Some(kept.join("ccid")));
+                assert_eq!(previous_binaries(&environment, OWN), [kept.join("ccid")]);
+            }
+        }
     }
 
     #[test]
