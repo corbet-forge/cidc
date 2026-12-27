@@ -262,3 +262,19 @@ fn a_server_that_is_not_there_is_waited_for_unless_there_is_something_else() {
     assert_eq!(body, "0123456789");
     server.join().unwrap();
 }
+
+#[test]
+fn a_silenced_request_still_says_that_it_waits() {
+    let directory = tempfile::tempdir().unwrap();
+    let script = format!(
+        "set -eu\n{}\nsleep() {{ exit 3; }}\nccid_get \"$1\" http://127.0.0.1:1/file --noproxy '*' 2>/dev/null\n",
+        include_str!("fetch.sh")
+    );
+    let result = Command::new("bash")
+        .args(["-c", &script, "step"])
+        .arg(directory.path().join("file"))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&result.stderr);
+    assert!(said.contains("waiting"), "{said}");
+}

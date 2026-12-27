@@ -41,6 +41,7 @@ jobs:
           mkdir -p "$state" 2>/dev/null || true
           chan=
           # Every read over the network of this step goes through ccid_get: an HTTP answer 408, 429 or 5xx is tried again with a growing pause, up to 5 times, another 4xx never. No answer at all (a silent or refused connection) is not an answer: it is waited for, without a total limit, unless the caller has something else to go on (`ccid_fallback`). The last line names the address, never a header. `-q` first: curl reads no ~/.curlrc, a file every job of the runner can write.
+          exec 3>&2 # the waiting line goes here: a caller that silences the errors of one request must not silence a wait without end
           ccid_get() { # <output file> <address> [curl options]; a token in ccid_token goes to curl on stdin, never as an argument
             ccid_out=$1; ccid_url=$2; shift 2
             ccid_try=1
@@ -55,7 +56,7 @@ jobs:
                 *) case "$ccid_rc" in 6|7|18|28|35|52|55|56)
                      if [ -z "${ccid_fallback:-}" ]; then
                        [ "$ccid_waited" -ge 30 ] || ccid_waited=$((ccid_waited + 1))
-                       echo "no answer from $ccid_shown (curl exit $ccid_rc): waiting" >&2
+                       echo "no answer from $ccid_shown (curl exit $ccid_rc): waiting" >&3
                        sleep $((ccid_waited * ${CCID_RETRY_PAUSE:-2}))
                        continue
                      fi ;;
@@ -217,6 +218,7 @@ jobs:
           mkdir -p "$state" 2>/dev/null || true
           chan=
           # Every read over the network of this step goes through ccid_get: an HTTP answer 408, 429 or 5xx is tried again with a growing pause, up to 5 times, another 4xx never. No answer at all (a silent or refused connection) is not an answer: it is waited for, without a total limit, unless the caller has something else to go on (`ccid_fallback`). The last line names the address, never a header. `-q` first: curl reads no ~/.curlrc, a file every job of the runner can write.
+          exec 3>&2 # the waiting line goes here: a caller that silences the errors of one request must not silence a wait without end
           ccid_get() { # <output file> <address> [curl options]; a token in ccid_token goes to curl on stdin, never as an argument
             ccid_out=$1; ccid_url=$2; shift 2
             ccid_try=1
@@ -231,7 +233,7 @@ jobs:
                 *) case "$ccid_rc" in 6|7|18|28|35|52|55|56)
                      if [ -z "${ccid_fallback:-}" ]; then
                        [ "$ccid_waited" -ge 30 ] || ccid_waited=$((ccid_waited + 1))
-                       echo "no answer from $ccid_shown (curl exit $ccid_rc): waiting" >&2
+                       echo "no answer from $ccid_shown (curl exit $ccid_rc): waiting" >&3
                        sleep $((ccid_waited * ${CCID_RETRY_PAUSE:-2}))
                        continue
                      fi ;;
@@ -423,6 +425,7 @@ jobs:
           mkdir -p "$state" 2>/dev/null || true
           chan=
           # Every read over the network of this step goes through ccid_get: an HTTP answer 408, 429 or 5xx is tried again with a growing pause, up to 5 times, another 4xx never. No answer at all (a silent or refused connection) is not an answer: it is waited for, without a total limit, unless the caller has something else to go on (`ccid_fallback`). The last line names the address, never a header. `-q` first: curl reads no ~/.curlrc, a file every job of the runner can write.
+          exec 3>&2 # the waiting line goes here: a caller that silences the errors of one request must not silence a wait without end
           ccid_get() { # <output file> <address> [curl options]; a token in ccid_token goes to curl on stdin, never as an argument
             ccid_out=$1; ccid_url=$2; shift 2
             ccid_try=1
@@ -437,7 +440,7 @@ jobs:
                 *) case "$ccid_rc" in 6|7|18|28|35|52|55|56)
                      if [ -z "${ccid_fallback:-}" ]; then
                        [ "$ccid_waited" -ge 30 ] || ccid_waited=$((ccid_waited + 1))
-                       echo "no answer from $ccid_shown (curl exit $ccid_rc): waiting" >&2
+                       echo "no answer from $ccid_shown (curl exit $ccid_rc): waiting" >&3
                        sleep $((ccid_waited * ${CCID_RETRY_PAUSE:-2}))
                        continue
                      fi ;;
@@ -605,6 +608,7 @@ jobs:
           mkdir -p "$state" 2>/dev/null || true
           chan=
           # Every read over the network of this step goes through ccid_get: an HTTP answer 408, 429 or 5xx is tried again with a growing pause, up to 5 times, another 4xx never. No answer at all (a silent or refused connection) is not an answer: it is waited for, without a total limit, unless the caller has something else to go on (`ccid_fallback`). The last line names the address, never a header. `-q` first: curl reads no ~/.curlrc, a file every job of the runner can write.
+          exec 3>&2 # the waiting line goes here: a caller that silences the errors of one request must not silence a wait without end
           ccid_get() { # <output file> <address> [curl options]; a token in ccid_token goes to curl on stdin, never as an argument
             ccid_out=$1; ccid_url=$2; shift 2
             ccid_try=1
@@ -619,7 +623,7 @@ jobs:
                 *) case "$ccid_rc" in 6|7|18|28|35|52|55|56)
                      if [ -z "${ccid_fallback:-}" ]; then
                        [ "$ccid_waited" -ge 30 ] || ccid_waited=$((ccid_waited + 1))
-                       echo "no answer from $ccid_shown (curl exit $ccid_rc): waiting" >&2
+                       echo "no answer from $ccid_shown (curl exit $ccid_rc): waiting" >&3
                        sleep $((ccid_waited * ${CCID_RETRY_PAUSE:-2}))
                        continue
                      fi ;;
@@ -798,6 +802,7 @@ jobs:
           mkdir -p "$state" 2>/dev/null || true
           chan=
           # Every read over the network of this step goes through ccid_get: an HTTP answer 408, 429 or 5xx is tried again with a growing pause, up to 5 times, another 4xx never. No answer at all (a silent or refused connection) is not an answer: it is waited for, without a total limit, unless the caller has something else to go on (`ccid_fallback`). The last line names the address, never a header. `-q` first: curl reads no ~/.curlrc, a file every job of the runner can write.
+          exec 3>&2 # the waiting line goes here: a caller that silences the errors of one request must not silence a wait without end
           ccid_get() { # <output file> <address> [curl options]; a token in ccid_token goes to curl on stdin, never as an argument
             ccid_out=$1; ccid_url=$2; shift 2
             ccid_try=1
@@ -812,7 +817,7 @@ jobs:
                 *) case "$ccid_rc" in 6|7|18|28|35|52|55|56)
                      if [ -z "${ccid_fallback:-}" ]; then
                        [ "$ccid_waited" -ge 30 ] || ccid_waited=$((ccid_waited + 1))
-                       echo "no answer from $ccid_shown (curl exit $ccid_rc): waiting" >&2
+                       echo "no answer from $ccid_shown (curl exit $ccid_rc): waiting" >&3
                        sleep $((ccid_waited * ${CCID_RETRY_PAUSE:-2}))
                        continue
                      fi ;;
@@ -991,6 +996,7 @@ jobs:
           mkdir -p "$state" 2>/dev/null || true
           chan=
           # Every read over the network of this step goes through ccid_get: an HTTP answer 408, 429 or 5xx is tried again with a growing pause, up to 5 times, another 4xx never. No answer at all (a silent or refused connection) is not an answer: it is waited for, without a total limit, unless the caller has something else to go on (`ccid_fallback`). The last line names the address, never a header. `-q` first: curl reads no ~/.curlrc, a file every job of the runner can write.
+          exec 3>&2 # the waiting line goes here: a caller that silences the errors of one request must not silence a wait without end
           ccid_get() { # <output file> <address> [curl options]; a token in ccid_token goes to curl on stdin, never as an argument
             ccid_out=$1; ccid_url=$2; shift 2
             ccid_try=1
@@ -1005,7 +1011,7 @@ jobs:
                 *) case "$ccid_rc" in 6|7|18|28|35|52|55|56)
                      if [ -z "${ccid_fallback:-}" ]; then
                        [ "$ccid_waited" -ge 30 ] || ccid_waited=$((ccid_waited + 1))
-                       echo "no answer from $ccid_shown (curl exit $ccid_rc): waiting" >&2
+                       echo "no answer from $ccid_shown (curl exit $ccid_rc): waiting" >&3
                        sleep $((ccid_waited * ${CCID_RETRY_PAUSE:-2}))
                        continue
                      fi ;;
