@@ -218,7 +218,8 @@ fn a_check_that_refuses_a_content_is_not_proven_by_a_copy_without_it() {
 fn a_file_outside_the_read_set_is_seen_whatever_way_it_is_opened() {
     let checkout = "docs/guide.md (in the checkout)";
     let object = "an object of git's";
-    for (way, more, opened) in [
+    // Each way has a repository of its own: they run side by side.
+    let ways = [
         ("its name", "cat docs/guide.md", "docs/guide.md"),
         (
             "a hard link",
@@ -256,30 +257,35 @@ fn a_file_outside_the_read_set_is_seen_whatever_way_it_is_opened() {
             "(cat docs/guide.md >/dev/null &) ; sleep 0.3",
             "docs/guide.md",
         ),
-    ] {
-        let fixture = Measured::new();
-        let more = more.replace("@REPO@", fixture.repo().to_str().unwrap());
-        fixture.edit(&format!("{{ {more}; }} >/dev/null"));
-        let (passed, text) = fixture.run();
-        assert!(passed, "{way}: {text}");
-        let said: Vec<&str> = text
-            .lines()
-            .filter(|line| line.contains("outside its measured inputs"))
-            .collect();
-        assert_eq!(said.len(), 1, "{way}: {text}");
-        for part in [
-            "\"probe\"",
-            "\"remeasure\":true",
-            &format!("opened {opened}"),
-        ] {
-            assert!(said[0].contains(part), "{way}: {part}: {}", said[0]);
+    ];
+    std::thread::scope(|scope| {
+        for (way, more, opened) in ways {
+            scope.spawn(move || {
+                let fixture = Measured::new();
+                let more = more.replace("@REPO@", fixture.repo().to_str().unwrap());
+                fixture.edit(&format!("{{ {more}; }} >/dev/null"));
+                let (passed, text) = fixture.run();
+                assert!(passed, "{way}: {text}");
+                let said: Vec<&str> = text
+                    .lines()
+                    .filter(|line| line.contains("outside its measured inputs"))
+                    .collect();
+                assert_eq!(said.len(), 1, "{way}: {text}");
+                for part in [
+                    "\"probe\"",
+                    "\"remeasure\":true",
+                    &format!("opened {opened}"),
+                ] {
+                    assert!(said[0].contains(part), "{way}: {part}: {}", said[0]);
+                }
+                // The pass counts for the whole tree only.
+                fs::write(fixture.repo().join("docs/guide.md"), "another\n").unwrap();
+                fixture.commit("another content");
+                let (_, text) = fixture.run();
+                assert!(!text.contains("\"verdict\":\"hit\""), "{way}: {text}");
+            });
         }
-        // The pass counts for the whole tree only.
-        fs::write(fixture.repo().join("docs/guide.md"), "another\n").unwrap();
-        fixture.commit("another content");
-        let (_, text) = fixture.run();
-        assert!(!text.contains("\"verdict\":\"hit\""), "{way}: {text}");
-    }
+    });
 }
 
 /// The proving run never asks the executor's cache, because a stored answer runs nothing, and neither does a
