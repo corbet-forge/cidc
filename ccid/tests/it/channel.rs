@@ -859,6 +859,11 @@ fn channel_json_tool_members_name_full_commit_ids_and_sha256_digests() {
             entries.extend(classes.values());
         }
         for entry in entries {
+            // the rendered queue workflow fetches this release by its version
+            assert!(
+                name != "cidq" || entry["version"].as_str().is_some(),
+                "{name}: no version"
+            );
             let revision = entry["revision"].as_str().unwrap_or_default();
             let digest = entry["sha256"].as_str().unwrap_or_default();
             assert!(is_hex(revision, 40), "{name}: revision {revision:?}");
