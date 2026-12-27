@@ -24,6 +24,24 @@ pub struct Stuck {
     pub quiet: Duration,
 }
 
+/// What a run on a system without the watch says once, before its first command: nothing there ends a command that
+/// stands still, and the run does not pretend that something does.
+pub fn unwatched(system: &str) -> Option<String> {
+    (system != "linux").then(|| {
+        format!("ccid: a command that stands still cannot be watched on {system}: nothing of ccid's ends it here")
+    })
+}
+
+/// Say [`unwatched`] for this system, once a process.
+pub fn say_unwatched() {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        if let Some(notice) = unwatched(std::env::consts::OS) {
+            eprintln!("{notice}");
+        }
+    });
+}
+
 pub struct Watch {
     quiet: Duration,
     since: Instant,
@@ -276,5 +294,17 @@ mod tests {
         // Waiting on the disk is not wanting a processor.
         assert!(stuck("D", "S"));
         assert!(stuck("D", "S"));
+    }
+}
+
+#[cfg(test)]
+mod notice_tests {
+    #[test]
+    fn a_system_without_the_watch_is_told_and_linux_is_not() {
+        assert_eq!(super::unwatched("linux"), None);
+        for system in ["macos", "windows", "freebsd"] {
+            let notice = super::unwatched(system).unwrap();
+            assert!(notice.contains(system), "{notice}");
+        }
     }
 }

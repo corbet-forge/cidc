@@ -1473,6 +1473,7 @@ fn bounded_fetch(command: &mut Command) -> Result<Fetched> {
     });
     // Cargo says when it waits for a lock; its next line says that it has it.
     let mut waiting = None;
+    ccidl::stuck::say_unwatched();
     let mut watch = ccidl::stuck::Watch::new(ccidl::stuck::QUIET);
     let mut heard = 0;
     let status = loop {

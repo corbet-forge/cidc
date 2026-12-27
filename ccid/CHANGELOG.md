@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- On macOS, Windows and FreeBSD a run says before its first command that a command standing still cannot be watched there.
+
 ## 0.1.9 — 2026-12-27
 
 - A Forgejo job may declare `reuse_batch_verdict = true` (off by default): its run for a push to the default branch ends at once when the landing queue's run of the same workflow already checked that very commit green; a job that reads the push range only when that run judged the same range.

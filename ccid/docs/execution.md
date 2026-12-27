@@ -375,7 +375,7 @@ sets it, keeps its meaning. Where a release raises nothing and a run has no `CI_
 What ccid ends on its own is a command that stands still: for 15 minutes nothing in its process tree wrote output, used
 a second of processor time, or read or wrote 64 KiB of files. A tree that waits does not stand still: one of ccid's own
 waits (admission, memory, a lock, a slot), or a process blocked on a file lock. The message says for how long nothing
-moved, which processes were there and the last line of output. Linux only: elsewhere nothing is ended.
+moved, which processes were there and the last line of output. Linux only: elsewhere nothing is ended, and a run says so once before its first command.
 
 Not ended: a loop that burns processor time, and a command that keeps printing. When the checks of `ccid cached` run
 three times as long as they usually work (and at least ten minutes longer), the log says so and a `check-overdue` event

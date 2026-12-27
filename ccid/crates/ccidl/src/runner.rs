@@ -524,6 +524,7 @@ impl Runner {
     }
 
     fn run_command(&self, argv: &[String], capture: bool) -> Result<String> {
+        crate::stuck::say_unwatched();
         #[cfg(all(windows, feature = "windows-experimental"))]
         {
             crate::windows::run(self, argv, capture)
