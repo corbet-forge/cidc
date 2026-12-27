@@ -102,7 +102,7 @@ paths = ["ccid/src/**", "ccid/crates/**", "ccid/tests/**", "ccid/Cargo.*", "ccid
 # one. The verdict answers aarch64 alone. Not in [verdict]: that machine being away never holds up a landing.
 [checks.ccid-arm-test]
 kind = "commands"
-commands = [["bash", ".ci/ccid-check.sh", "--check", "test"]]
+commands = [["bash", ".ci/ccid-check.sh", "--check", "test-all-reds"]]
 cache_env = ["CCID_RESULT_CACHE"]
 
 [jobs.arm]

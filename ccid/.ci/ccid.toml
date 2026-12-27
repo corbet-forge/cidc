@@ -10,6 +10,12 @@ kind = "cargo"
 workspace = true
 release = true
 
+# The tests of `test` for the aarch64 runner, run to the end: one round there costs long, so it names every red test binary
+# at once, not the first one.
+[checks.test-all-reds]
+kind = "commands"
+commands = [["cargo", "test", "--release", "--locked", "--workspace", "--no-fail-fast"]]
+
 # A narrow Rust compile gate: the binary every release publishes (with the commit embedded by the release's own build).
 # It runs in the job `ccid-verify` after `test` and shares that job's target directory, so it reuses the release build `test`
 # made (no dev-dependencies, default features, the same CI_COMMIT_SHA) instead of compiling the 183 crates again on a
