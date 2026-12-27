@@ -1,18 +1,18 @@
 {
   "_doc": "The central ccid release channel. Workflows rendered with render_schema = 2 read this file (the runner names its URL in CCID_CHANNEL_URL) and run the release it selects. `classes` overrides `default` per runs-on label (canary: change one class first). A bump is a commit to this file; a rollback is a revert. The release must be published in the corbet-forge generic package registry. A row's `sha256` is the binary of its class's own system (x86_64 Linux; darwin for `macos`); `systems` (absent until a release holds one) names the same revision's binary for another system by digest, e.g. {\"aarch64-unknown-linux-musl\": \"<sha256>\"}, published beside it as `ccid-<system>`. A runner of a system its row does not name is refused. `fleet` is fleet data (first-party owner prefixes and their legacy aliases) that checks with `fleet = true` read; an org move is an edit of this object. `release_platforms` is the release-platforms catalog (tiers vip/major/minor) that `[release.<product>] supported` follows: GENERATED from infra catalog/release-platforms.channel.json, never edited by hand. `tools` (absent until the first release of a tool is published and its digest verified) holds the other tools the pipeline workflows fetch: `tools.cidr` and `tools.cidd`, each with the shape of `default` and `classes`. `trusted` (absent while empty) lists the earlier releases whose cached verdicts the `default` release still accepts, and `trusted_for` the `default` revision it was derived for (a list for another default admits nothing): both DERIVED from verdict_sources.toml by the channel test (CCID_BLESS_CHANNEL_TRUST=1 writes them), never edited by hand.",
   "default": {
-    "revision": "298ff4425c246aa719e0b003722aacf250b3713c",
-    "sha256": "3b1dffaf698425b448725e76747b947494f0b1c3aa220c4fc082e74cf9b1de8f",
+    "revision": "cb2917946574943c39b8bdb4ab421e66754b54a1",
+    "sha256": "6941aefaf17ef8e7108ba117a42307ed40901e2b8d9504a2a6c4fc4838b8c5d7",
     "systems": {
-      "aarch64-unknown-linux-musl": "f50755c4238e3e77fc184172d0082d097f08df98657ac0c900812ac8a7858b1b"
+      "aarch64-unknown-linux-musl": "a246b19cf0fdfa2ea1949b576e844e8a48f5bfcd530bb94998ec22dd5838d71f"
     }
   },
   "classes": {
     "linux": {
-      "revision": "298ff4425c246aa719e0b003722aacf250b3713c",
-      "sha256": "3b1dffaf698425b448725e76747b947494f0b1c3aa220c4fc082e74cf9b1de8f",
+      "revision": "cb2917946574943c39b8bdb4ab421e66754b54a1",
+      "sha256": "6941aefaf17ef8e7108ba117a42307ed40901e2b8d9504a2a6c4fc4838b8c5d7",
       "systems": {
-        "aarch64-unknown-linux-musl": "f50755c4238e3e77fc184172d0082d097f08df98657ac0c900812ac8a7858b1b"
+        "aarch64-unknown-linux-musl": "a246b19cf0fdfa2ea1949b576e844e8a48f5bfcd530bb94998ec22dd5838d71f"
       }
     },
     "macos": {
@@ -22,6 +22,24 @@
   },
   "trusted": [],
   "previous": [
+    {
+      "default": {
+        "revision": "298ff4425c246aa719e0b003722aacf250b3713c",
+        "sha256": "3b1dffaf698425b448725e76747b947494f0b1c3aa220c4fc082e74cf9b1de8f",
+        "systems": {
+          "aarch64-unknown-linux-musl": "f50755c4238e3e77fc184172d0082d097f08df98657ac0c900812ac8a7858b1b"
+        }
+      },
+      "classes": {
+        "linux": {
+          "revision": "298ff4425c246aa719e0b003722aacf250b3713c",
+          "sha256": "3b1dffaf698425b448725e76747b947494f0b1c3aa220c4fc082e74cf9b1de8f",
+          "systems": {
+            "aarch64-unknown-linux-musl": "f50755c4238e3e77fc184172d0082d097f08df98657ac0c900812ac8a7858b1b"
+          }
+        }
+      }
+    },
     {
       "default": {
         "revision": "3838a7cebda63868ad6bd552946048c9245f0f3a",
@@ -67,18 +85,6 @@
         "linux": {
           "revision": "f33c6be523257d7a02b8a73755c082b4cdc07606",
           "sha256": "9a5697624ed1fbd2a6607bf90b9402afd44599304c2bfd14862948429443c3ba"
-        }
-      }
-    },
-    {
-      "default": {
-        "revision": "0bffd4c791ccaa20235b06fd36e8d8289ff9edda",
-        "sha256": "031a0823709cccb20df79a4cc1c70f5ec902f358b4ff0553a13d49245d1639a5"
-      },
-      "classes": {
-        "linux": {
-          "revision": "0bffd4c791ccaa20235b06fd36e8d8289ff9edda",
-          "sha256": "031a0823709cccb20df79a4cc1c70f5ec902f358b4ff0553a13d49245d1639a5"
         }
       }
     }
