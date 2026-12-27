@@ -9,6 +9,7 @@ import io
 import json
 import lzma
 from pathlib import Path
+import sys
 import tarfile
 import tempfile
 from types import SimpleNamespace
@@ -17,6 +18,8 @@ from unittest import mock
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+# No __pycache__ beside the source: a new file there counts as the check having changed its own inputs.
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("registry_publish", ROOT / "adapters/registry_publish.py")
 pub = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pub)
