@@ -9,6 +9,16 @@ use std::process::Command;
 
 const TABLE: &str = ".ci/release.toml";
 
+/// All cidr gets besides `PATH`, and nothing that holds a token: where it finds the platform catalog, which a program with a `supported` table
+/// cannot be planned without (a catalog file, else the channel file, else the shim's copy of the channel below the cache or home directory).
+const CATALOG: [&str; 5] = [
+    "CIDR_RELEASE_PLATFORMS_FILE",
+    "CIDR_CHANNEL_FILE",
+    "CCID_CHANNEL_FILE",
+    "XDG_CACHE_HOME",
+    "HOME",
+];
+
 /// A release program cidr can name to read the table: the first binary or library one.
 fn program(table: &str) -> Result<Option<String>> {
     let table: toml::Table = toml::from_str(table)
@@ -66,8 +76,10 @@ pub(crate) fn check(repo: &Path, environment: &Environment) -> Result<()> {
         .args(["release", "version", "--program", &program, "--repo"])
         .arg(repo)
         .env_clear();
-    if let Some(path) = value(environment, "PATH") {
-        command.env("PATH", path);
+    for key in ["PATH"].into_iter().chain(CATALOG) {
+        if let Some(found) = value(environment, key) {
+            command.env(key, found);
+        }
     }
     let output = command
         .output()
@@ -97,7 +109,7 @@ mod tests {
         let triple = "x86_64-unknown-linux-gnu";
         let tool = dir.path().join("tools/cidr").join(&revision).join(triple);
         std::fs::create_dir_all(&tool).unwrap();
-        let script = "#!/bin/sh\n[ \"$1 $2 $3 $4\" = \"release version --program prog\" ] || exit 2\nif grep -q _ \"$6/.ci/release.toml\"; then echo 'refused: a product name' >&2; exit 1; fi\n";
+        let script = "#!/bin/sh\n[ \"$1 $2 $3 $4\" = \"release version --program prog\" ] || exit 2\n[ -z \"$FORGE_TOKEN\" ] || exit 3\nfor v in \"$CIDR_RELEASE_PLATFORMS_FILE\" \"$CIDR_CHANNEL_FILE\" \"$CCID_CHANNEL_FILE\" \"$XDG_CACHE_HOME\" \"$HOME\"; do [ -n \"$v\" ] || exit 4; done\nif grep -q _ \"$6/.ci/release.toml\"; then echo 'refused: a product name' >&2; exit 1; fi\n";
         std::fs::write(tool.join("cidr"), script).unwrap();
         std::fs::set_permissions(tool.join("cidr"), std::fs::Permissions::from_mode(0o755))
             .unwrap();
@@ -112,6 +124,14 @@ mod tests {
             ("CCID_TOOL_ROOT", dir.path().join(root)),
             ("CCID_TOOL_TRIPLE", triple.into()),
             ("XDG_CACHE_HOME", dir.path().join("cache")),
+            ("CIDR_CHANNEL_FILE", dir.path().join("channel.json")),
+            (
+                "CIDR_RELEASE_PLATFORMS_FILE",
+                dir.path().join("catalog.json"),
+            ),
+            ("HOME", dir.path().into()),
+            // Not handed on: the fake cidr refuses to run when it sees it.
+            ("FORGE_TOKEN", "secret".into()),
             ("PATH", std::env::var_os("PATH").unwrap().into()),
         ]
         .into_iter()
