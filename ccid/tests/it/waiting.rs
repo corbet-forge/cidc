@@ -377,12 +377,14 @@ fn the_checks_of_one_selection_share_the_limit() {
     assert!(said.contains("Check deadline exceeded"), "{said}");
 }
 
-/// Wait and work together are longer than the limit.
+/// What is waited below the executor reaches the run's own account as waiting. No limit is set here: a limit would be
+/// kept or broken by how busy the machine is. That waiting is left out of the work a limit judges is proven on the
+/// numbers themselves (`cached::epoch_tests::waiting_is_left_out_of_the_work_the_limit_judges`).
 #[test]
 fn a_wait_through_the_executor_is_still_not_work() {
     std::thread::scope(|scope| {
         for usable in [false, true] {
-            scope.spawn(move || a_long_wait_for_the_ledger_is_not_work(usable));
+            scope.spawn(move || a_wait_for_the_ledger_is_counted_as_waiting(usable));
         }
     });
 }
@@ -413,7 +415,7 @@ fn cached(
     (repo, command)
 }
 
-fn a_long_wait_for_the_ledger_is_not_work(usable: bool) {
+fn a_wait_for_the_ledger_is_counted_as_waiting(usable: bool) {
     let outside = tempfile::tempdir().unwrap();
     let store = outside.path().join("store");
     if usable {
@@ -423,19 +425,30 @@ fn a_long_wait_for_the_ledger_is_not_work(usable: bool) {
     }
     let ledger = outside.path().join("admission");
     fs::create_dir_all(&ledger).unwrap();
-    let (_repo, mut command) = cached(&working("work", WORK, ""), outside.path(), &store);
+    let (_repo, mut command) = cached(&working("work", 1, ""), outside.path(), &store);
     let (passed, said) = run_while_held(
         command
             .args(["--check", "work"])
+            .env_remove("CI_TIMEOUT")
             .env("CI_MIN_AVAILABLE_MB", "1")
             .env("CI_ADMISSION_DIR", &ledger),
         &ledger.join(".gate"),
         outside.path(),
         "waiting for the admission ledger",
-        HELD,
+        3,
     );
     assert!(passed, "{said}");
     assert!(said.contains("waiting for the admission ledger"), "{said}");
+    // The last line of the run: "... waiting N s (largest cause admission; ...".
+    let told: f64 = said
+        .rsplit_once(", waiting ")
+        .and_then(|(_, rest)| rest.split_once(" s"))
+        .and_then(|(seconds, _)| seconds.parse().ok())
+        .unwrap_or_else(|| panic!("no account: {said}"));
+    assert!(
+        told >= 2.9 && said.contains("largest cause admission"),
+        "{said}"
+    );
 }
 
 /// Two compilers of one check on one cache key: the second waits while the first works, which is the check's work.

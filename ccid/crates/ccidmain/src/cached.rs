@@ -1747,6 +1747,20 @@ mod epoch_tests {
     }
 
     #[test]
+    fn waiting_is_left_out_of_the_work_the_limit_judges() {
+        let before = ccidl::wait::ledger();
+        // Started 100 s ago, 90 of them waited: 10 s of work.
+        let started = Instant::now()
+            .checked_sub(Duration::from_secs(100))
+            .unwrap();
+        ccidl::wait::add("admission", Duration::from_secs(90));
+        assert_eq!(overrun(60, started, &before), None);
+        let red = overrun(5, started, &before).unwrap();
+        assert!(red.contains("Check deadline exceeded"), "{red}");
+        assert!(overrun(60, started, &ccidl::wait::ledger()).is_some());
+    }
+
+    #[test]
     fn the_verdict_key_binds_the_epoch_and_never_the_build_revision() {
         let label = verdict_epoch_label();
         assert!(label.ends_with(&VERDICT_EPOCH.to_string()), "{label}");
