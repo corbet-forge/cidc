@@ -738,7 +738,7 @@ impl HeavyWorld {
         crate::write_program(
             &bin.join("nix"),
             format!(
-                "#!/bin/sh\nB='{}'\ncase \"$*\" in\n*currentSystem*) printf x86_64-linux ;;\n*attrNames*) echo '[\"a\"]' ;;\n'flake check'*) {check} ;;\n*) echo 'nix 2.0' ;;\nesac\n",
+                "#!/bin/sh\nB='{}'\ncase \"$*\" in\n*currentSystem*) printf x86_64-linux ;;\n*drvPath*) echo '{{\"a\":\"/nix/store/x-a.drv\"}}' ;;\n*attrNames*) echo '[\"a\"]' ;;\n'flake check'*) {check} ;;\n'build '*) flock -n -E 75 \"$CCID_HEAVY_LOCK\" sh -c 'exit 0'; echo \"$? $HEAVY_LOCK_HELD $*\" >>\"$B/built\" ;;\n*) echo 'nix 2.0' ;;\nesac\n",
                 base.display()
             ),
         );
@@ -825,6 +825,27 @@ const CHECK: [&str; 7] = [
 #[cfg(target_os = "linux")]
 const UNDER_LOCK: &str =
     "flock -n -E 75 \"$CCID_HEAVY_LOCK\" sh -c 'exit 0'; echo \"$? $HEAVY_LOCK_HELD\" >>\"$B/ran\"";
+
+/// The evaluation holds the lock, the build of what it evaluated to does not: a build may take hours and takes none of the
+/// evaluator's memory.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_nix_check_builds_after_it_has_let_the_heavy_lock_go() {
+    let world = HeavyWorld::new(UNDER_LOCK);
+    let output = world
+        .ccid(&CHECK, &world.base.join("slot-a.lock"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(world.base.join("ran")).unwrap(),
+        "75 1\n"
+    );
+    assert_eq!(
+        fs::read_to_string(world.base.join("built")).unwrap(),
+        "0  build --no-link --keep-going --print-build-logs /nix/store/x-a.drv^*\n"
+    );
+}
 
 /// The lock and then the gate: a usable gate runs the check while the lock is held; a gate that does not
 /// start the check leaves it under the lock alone and says so once. Below the result cache too, where

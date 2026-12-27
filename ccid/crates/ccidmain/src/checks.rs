@@ -188,6 +188,9 @@ fn heavy_step(
     runner.extend(ccidl::wait::total(&ccidl::wait::since(&before)));
     ran
 }
+/// The evaluation holds the machine's heavy-eval lock and its place in the memory gate; the build of what it evaluated to holds
+/// neither. The lock is there for the memory of the evaluator, and `nix flake check` with its builds under it kept every other
+/// check of the machine waiting for as long as one of them compiled (2026-12-27: a kernel, over an hour).
 pub(crate) fn nix_check(check: &Check, runner: &mut Runner) -> Result<()> {
     if cfg!(windows) {
         return Err(failure(
@@ -209,7 +212,9 @@ pub(crate) fn nix_check(check: &Check, runner: &mut Runner) -> Result<()> {
             true,
         )?,
     };
-    let command = nix_check_command(check, mode, &system)?;
+    let command = nix_check_command(mode)?;
+    // The Nix function which names what will be built; `None`: the mode builds nothing.
+    let derivations = nix_derivations(check, mode)?;
     let listing_arguments = strings(&[
         "eval",
         "--no-update-lock-file",
@@ -227,10 +232,10 @@ pub(crate) fn nix_check(check: &Check, runner: &mut Runner) -> Result<()> {
     if known.is_none() {
         known = record.as_mut().and_then(Record::read);
     }
-    // The inventory evaluation and the flake check are the heavy whole-flake steps: serialised per machine (heavy_lock.rs), held until this function returns.
+    // The inventory evaluation and the flake check are the heavy whole-flake steps: serialised per machine (heavy_lock.rs), held until both have ended.
     // A step that only lists what is already listed does neither, and waits for nobody.
     let mut lock = None;
-    if known.is_none() || command.is_some() {
+    if known.is_none() || command.is_some() || derivations.is_some() {
         let before = ccidl::wait::ledger();
         lock = Some(heavy_lock("nix flake check")?);
         runner.credit_lock(ccidl::wait::total(&ccidl::wait::since(&before)));
@@ -239,22 +244,26 @@ pub(crate) fn nix_check(check: &Check, runner: &mut Runner) -> Result<()> {
             known = record.as_mut().and_then(Record::read);
         }
     }
-    if let Some((inventory, reused)) = known {
-        nix_inventory_matches(check, mode, &inventory)?;
+    // What is listed already is judged before anything is evaluated.
+    if let Some((inventory, reused)) = &known {
+        nix_inventory_matches(check, mode, inventory)?;
         runner.nix_inventory = Some((system.clone(), inventory.clone()));
-        event(
-            json!({"event":"nix-inventory", "system":system, "checks":inventory, "mode":mode, "reused":reused}),
-        );
-        if let (Some(command), Some(lock)) = (command, &lock) {
-            heavy_step(runner, lock, command)?;
+        if derivations.is_none() {
+            event(
+                json!({"event":"nix-inventory", "system":system, "checks":inventory, "mode":mode, "reused":reused}),
+            );
+            if let (Some(command), Some(lock)) = (command, &lock) {
+                heavy_step(runner, lock, command)?;
+            }
+            return Ok(());
         }
-        return Ok(());
     }
     let Some(lock) = lock else {
         return Err(failure("Missing Nix inventory"));
     };
-    // Both steps are one program under one admission, so the second never queues again behind callers
-    // that arrived while the first ran.
+    // One program under one admission, so nothing queues again behind callers that arrived while the first part ran: each
+    // check's name, with the derivation it is to be built from where the mode builds, then the flake check, which judges every
+    // output and builds nothing. In this order: what an evaluation must build first is there for the read-only check.
     let listing = tempfile::NamedTempFile::new()?;
     let file = listing
         .path()
@@ -263,26 +272,80 @@ pub(crate) fn nix_check(check: &Check, runner: &mut Runner) -> Result<()> {
     let mut step = strings(&[
         "sh",
         "-c",
-        r#"nix eval --no-update-lock-file --json "$1" --apply builtins.attrNames >"$0" || exit; shift; [ "$#" -eq 0 ] || exec "$@""#,
+        r#"nix eval --no-update-lock-file --json "$1" --apply "$2" >"$0"; listed=$?; shift 2; [ "$#" -eq 0 ] || "$@" || exit; exit "$listed""#,
         file,
         &format!(".#checks.{system}"),
+        derivations.as_deref().unwrap_or("builtins.attrNames"),
     ]);
     step.extend(command.into_iter().flatten());
     let ran = heavy_step(runner, &lock, step);
+    drop(lock);
     let listed = std::fs::read_to_string(listing.path())?;
     // Nothing listed: the step ended before or inside the evaluation, and its error says why.
     if listed.trim().is_empty() {
         ran?;
         return Err(failure("Missing Nix inventory"));
     }
-    let inventory: Vec<String> = serde_json::from_str(&listed)?;
+    let (inventory, built): (Vec<String>, Vec<(String, String)>) = if derivations.is_some() {
+        let checks: std::collections::BTreeMap<String, Option<String>> =
+            serde_json::from_str(&listed)?;
+        (
+            checks.keys().cloned().collect(),
+            checks
+                .into_iter()
+                .filter_map(|(name, derivation)| Some((name, derivation?)))
+                .collect(),
+        )
+    } else {
+        (serde_json::from_str(&listed)?, Vec::new())
+    };
     runner.nix_inventory = Some((system.clone(), inventory.clone()));
     nix_inventory_matches(check, mode, &inventory)?;
     if let Some(record) = &record {
         record.write(runner, &inventory);
     }
     event(json!({"event":"nix-inventory", "system":system, "checks":inventory, "mode":mode}));
-    ran
+    ran?;
+    if built.is_empty() {
+        return Ok(());
+    }
+    let mut build = strings(&[
+        "nix",
+        "build",
+        "--no-link",
+        "--keep-going",
+        "--print-build-logs",
+    ]);
+    for (name, derivation) in built {
+        // Nix names a failed build by its derivation: this line says which check that is
+        eprintln!("ccid: check {name} is {derivation}");
+        build.push(format!("{derivation}^*"));
+    }
+    runner.run(&build, false).map(drop)
+}
+/// The Nix function which turns the flake's checks into `{ name = derivation to build, or null; }`, where the mode builds. A
+/// named selection makes derivations of its own checks and evaluates no other.
+fn nix_derivations(check: &Check, mode: &str) -> Result<Option<String>> {
+    Ok(match mode {
+        "native" | "all-systems" => Some("builtins.mapAttrs (_: c: c.drvPath)".into()),
+        "named" => {
+            if check.checks.is_empty() {
+                return Err(failure(
+                    "Named Nix checks must be a nonempty subset of native checks",
+                ));
+            }
+            let names = check
+                .checks
+                .iter()
+                .map(serde_json::to_string)
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Some(format!(
+                "builtins.mapAttrs (n: c: if builtins.elem n [ {} ] then c.drvPath else null)",
+                names.join(" ")
+            ))
+        }
+        _ => None,
+    })
 }
 /// Refuse an inventory that would turn a check green which did not run what it says.
 fn nix_inventory_matches(check: &Check, mode: &str, inventory: &[String]) -> Result<()> {
@@ -305,8 +368,9 @@ fn nix_inventory_matches(check: &Check, mode: &str, inventory: &[String]) -> Res
     }
     Ok(())
 }
-/// The command that checks the flake in this mode; `None` when the mode only lists the checks.
-fn nix_check_command(check: &Check, mode: &str, system: &str) -> Result<Option<Vec<String>>> {
+/// The command that judges the flake's outputs in this mode, building nothing; `None` when the mode only lists the checks or
+/// only builds the named ones.
+fn nix_check_command(mode: &str) -> Result<Option<Vec<String>>> {
     let mut command = strings(&[
         "nix",
         "flake",
@@ -314,33 +378,12 @@ fn nix_check_command(check: &Check, mode: &str, system: &str) -> Result<Option<V
         "--no-update-lock-file",
         "--keep-going",
         "--print-build-logs",
+        "--no-build",
     ]);
     match mode {
-        "list" => return Ok(None),
+        "list" | "named" => return Ok(None),
         "native" => {}
-        "eval" => command.extend(strings(&["--all-systems", "--no-build"])),
-        "all-systems" => command.push("--all-systems".into()),
-        "named" => {
-            if check.checks.is_empty() {
-                return Err(failure(
-                    "Named Nix checks must be a nonempty subset of native checks",
-                ));
-            }
-            command = strings(&[
-                "nix",
-                "build",
-                "--no-update-lock-file",
-                "--no-link",
-                "--keep-going",
-                "--print-build-logs",
-            ]);
-            for name in &check.checks {
-                command.push(format!(
-                    ".#checks.{system}.{}",
-                    serde_json::to_string(name)?
-                ));
-            }
-        }
+        "eval" | "all-systems" => command.push("--all-systems".into()),
         _ => return Err(failure("Unknown Nix mode")),
     }
     Ok(Some(command))

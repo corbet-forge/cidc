@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A check that runs out of time on a loaded machine names `CI_TIMEOUT` also when the executor's bound of twice the limit, or the time before the first command, ended it.
+- A `nix` check holds the heavy-eval lock and its place in the memory gate only while it evaluates: each check's derivation and `nix flake check --no-build` run under them, then the derivations are built without either. Before, one check which compiled for an hour kept every other check of the machine waiting. Before the build one line per check says which derivation it is. The flake check is read-only now: an output which imports from a derivation that no check reaches, and that the store does not hold yet, is red (`path ... is not valid`).
 
 ## 0.1.11 — 2026-12-27
 

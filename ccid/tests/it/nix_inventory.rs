@@ -21,13 +21,18 @@ impl World {
         crate::write_program(
             &bin.join("nix"),
             format!(
-                "#!/bin/sh\nB='{}'\ncase \"$*\" in\n*currentSystem*) printf x86_64-linux ;;\n*attrNames*) echo eval >>\"$B/log\"; [ -f \"$B/broken\" ] && {{ echo 'error: undefined variable' >&2; exit 1; }}; cat \"$B/names\" ;;\n'flake check'*) echo check >>\"$B/log\" ;;\n*) cat \"$B/version\" ;;\nesac\n",
+                "#!/bin/sh\nB='{}'\ncase \"$*\" in\n*currentSystem*) printf x86_64-linux ;;\n*attrNames*|*drvPath*) echo eval >>\"$B/log\"; [ -f \"$B/broken\" ] && {{ echo 'error: undefined variable' >&2; exit 1; }}; case \"$*\" in *drvPath*) cat \"$B/drvs\" ;; *) cat \"$B/names\" ;; esac ;;\n'flake check'*) echo check >>\"$B/log\" ;;\n*) cat \"$B/version\" ;;\nesac\n",
                 base.display()
             ),
         );
         fs::create_dir_all(base.join("gate")).unwrap();
         fs::write(base.join("names"), "[\"a\",\"b\"]\n").unwrap();
         fs::write(base.join("version"), "nix 2.0\n").unwrap();
+        fs::write(
+            base.join("drvs"),
+            "{\"a\":\"/nix/store/x-a.drv\",\"b\":\"/nix/store/x-b.drv\"}\n",
+        )
+        .unwrap();
         fs::write(
             root.join("ccid.toml"),
             "schema=1\nproject='once'\n[checks.native]\nkind='nix'\nmode='native'\n[checks.list]\nkind='nix'\nmode='list'\n",
@@ -136,14 +141,14 @@ fn a_later_step_of_the_same_tree_lists_the_same_names_without_evaluating() {
     assert_eq!(world.log(), [] as [&str; 0], "{list}");
     assert_eq!(listed(&list), listed(&native));
     assert!(!list.contains(AGAIN), "{list}");
-    // the other way round: what `list` evaluated, `native` does not evaluate again
+    // the other way round: `native` takes the names as listed and still evaluates, for the derivations it builds are of no record
     commit(&world.root);
     fs::write(world.root.join("flake.nix"), "{ outputs = _: { }; }\n").unwrap();
     commit(&world.root);
     assert!(world.step("list").0);
     assert_eq!(world.log(), ["eval"]);
     assert!(world.step("native").0);
-    assert_eq!(world.log(), ["check"]);
+    assert_eq!(world.log(), ["eval", "check"]);
 }
 
 #[test]
@@ -233,6 +238,12 @@ fn a_flake_that_does_not_evaluate_is_red_every_time_with_the_same_words() {
             !passed && said.contains("error: undefined variable"),
             "{said}"
         );
-        assert_eq!(world.log(), ["eval"], "{said}");
+        // `native` runs the flake check even so: it is what says, check by check, which one does not evaluate
+        let ran: &[&str] = if check == "native" {
+            &["eval", "check"]
+        } else {
+            &["eval"]
+        };
+        assert_eq!(world.log(), ran, "{said}");
     }
 }

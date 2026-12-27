@@ -109,7 +109,7 @@ fn a_wait_for_the_heavy_eval_lock_is_told_and_does_not_count_against_the_time_li
     // A stand-in for nix: the flake check itself works for five seconds.
     script(
         &outside.path().join("nix"),
-        "#!/bin/sh\ncase \"$*\" in\n*currentSystem*) printf x86_64-linux ;;\n*attrNames*) echo '[\"a\"]' ;;\n'flake check'*) sleep 5 ;;\nesac\n",
+        "#!/bin/sh\ncase \"$*\" in\n*currentSystem*) printf x86_64-linux ;;\n*drvPath*) echo '{\"a\":\"/nix/store/x-a.drv\"}' ;;\n*attrNames*) echo '[\"a\"]' ;;\n'flake check'*) sleep 5 ;;\nesac\n",
     );
     // Held by a sibling: a lock of an ancestor, this process, would let the check pass.
     let lock = outside.path().join("heavy-eval.lock");
@@ -605,7 +605,7 @@ fn a_wait_longer_than_the_limit((limit, work, green): (u64, u32, bool)) {
     .unwrap();
     script(
         &outside.path().join("nix"),
-        &format!("#!/bin/sh\ncase \"$*\" in\n*currentSystem*) printf x86_64-linux ;;\n*attrNames*) echo '[\"a\"]' ;;\n'flake check'*) sleep {work} ;;\nesac\n"),
+        &format!("#!/bin/sh\ncase \"$*\" in\n*currentSystem*) printf x86_64-linux ;;\n*drvPath*) echo '{{\"a\":\"/nix/store/x-a.drv\"}}' ;;\n*attrNames*) echo '[\"a\"]' ;;\n'flake check'*) sleep {work} ;;\nesac\n"),
     );
     let lock = outside.path().join("heavy-eval.lock");
     let (passed, said) = run_while_held(
@@ -630,7 +630,7 @@ fn a_long_wait_for_the_lock_is_not_taken_from_the_next_check() {
     fs::write(&store, "a file holds no results\n").unwrap();
     script(
         &outside.path().join("nix"),
-        "#!/bin/sh\ncase \"$*\" in\n*currentSystem*) printf x86_64-linux ;;\n*attrNames*) echo '[\"a\"]' ;;\n'flake check'*) sleep 1 ;;\nesac\n",
+        "#!/bin/sh\ncase \"$*\" in\n*currentSystem*) printf x86_64-linux ;;\n*drvPath*) echo '{\"a\":\"/nix/store/x-a.drv\"}' ;;\n*attrNames*) echo '[\"a\"]' ;;\n'flake check'*) sleep 1 ;;\nesac\n",
     );
     let lock = outside.path().join("heavy-eval.lock");
     let checks = format!(
