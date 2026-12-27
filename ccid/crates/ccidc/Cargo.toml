@@ -19,7 +19,7 @@ syn = { version = "2", default-features = false, features = ["parsing", "visit",
 sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "time", "process", "io-util", "net", "sync"] }
-toml = "0.8"
+toml = "1"
 
 [target.'cfg(unix)'.dependencies]
 ccidb = { path = "../ccidb" }

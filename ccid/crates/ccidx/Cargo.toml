@@ -15,7 +15,7 @@ sha2 = "0.10"
 tempfile = "3"
 
 [dev-dependencies]
-toml = "0.8"
+toml = "1"
 
 [lints.rust]
 unsafe_code = "forbid"

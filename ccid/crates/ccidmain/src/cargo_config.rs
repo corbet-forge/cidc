@@ -68,7 +68,7 @@ fn obstacle_in(file: &Path, optional: bool, seen: &mut BTreeSet<PathBuf>) -> Opt
             return (!harmless).then_some(UNREADABLE);
         }
     };
-    let Ok(configuration) = text.parse::<Value>() else {
+    let Ok(configuration) = toml::from_str::<Value>(&text) else {
         return Some(UNREADABLE);
     };
     let named = |key: &str| {

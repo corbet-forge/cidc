@@ -1474,11 +1474,11 @@ fn refuse_credential_programs(root: &Path) -> Result<()> {
         let Ok(text) = fs::read_to_string(&path) else {
             continue;
         };
-        let parsed: toml::Value = text
+        let parsed: toml::Table = text
             .parse()
             .map_err(|error| failure(format!("{name} does not parse: {error}")))?;
         let mut found = Vec::new();
-        walk(&parsed, "", &mut found);
+        walk(&toml::Value::Table(parsed), "", &mut found);
         if !found.is_empty() {
             return Err(failure(format!(
                 "{name} names {}: a program that would run where the declared fetch token is; the fetch is not started",
