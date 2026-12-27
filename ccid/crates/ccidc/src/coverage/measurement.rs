@@ -146,10 +146,15 @@ impl Measurement {
 
     /// Put the stored reports of the execution `part` into `into`, naming `root`. `false`: there are none to take.
     pub(super) fn restore(&self, part: &str, root: &Path, into: &Path) -> bool {
+        let stored = self.folder.join(part);
+        // Measured anew: the old reports go at once. A run that keeps none of its own (a test skipped) must not leave
+        // them to come back when its green judgement clears the red mark.
+        if self.anew {
+            let _ = fs::remove_dir_all(&stored);
+        }
         let Some(root) = root.to_str().filter(|_| !self.anew) else {
             return false;
         };
-        let stored = self.folder.join(part);
         let mut reports = Vec::new();
         for name in REPORTS {
             match fs::read_to_string(stored.join(name)) {
@@ -255,5 +260,35 @@ impl Heard {
             eprintln!("ccid coverage run: the measurement is not kept: a test was skipped, or the run cannot say");
         }
         ran
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_that_measures_anew_and_keeps_nothing_leaves_no_old_report_behind() {
+        let folder = tempfile::tempdir().unwrap();
+        let reports = tempfile::tempdir().unwrap();
+        for name in REPORTS {
+            fs::write(reports.path().join(name), "old").unwrap();
+        }
+        let run = |anew: bool| Measurement {
+            folder: folder.path().join("key"),
+            anew,
+            red: folder.path().join("key/red-floors"),
+        };
+        let root = reports.path();
+        run(false).save("first", root, root);
+        run(false).judged(false);
+        // The next run over these floors measures anew, keeps nothing (a test skipped) and is green.
+        let anew = run(true);
+        assert!(!anew.restore("first", root, root));
+        anew.judged(true);
+        assert!(
+            !run(false).restore("first", root, root),
+            "the old reports came back"
+        );
     }
 }
