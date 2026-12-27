@@ -16,7 +16,7 @@
 //! The module does not know the forge's name or any operator address: the caller passes the server URL and the token
 //! comes from the environment.
 
-use crate::batch_verdict::compare_says_contained;
+use crate::batch_verdict::{history_of, lists_commit};
 use crate::{failure, jobs, Result};
 use std::io::Write as _;
 use std::{
@@ -555,8 +555,7 @@ fn remote_tip(options: &Options, git_ref: &str, token: &str) -> Option<String> {
 }
 
 fn tip_contains(options: &Options, tip: &str, sha: &str, token: &str) -> bool {
-    forge_api_get(options, &format!("compare/{tip}...{sha}"), token)
-        .is_some_and(|json| compare_says_contained(&json))
+    forge_api_get(options, &history_of(tip), token).is_some_and(|json| lists_commit(&json, sha))
 }
 
 fn git(pace: &Pace, dir: &Path) -> Command {
@@ -3077,10 +3076,8 @@ mod tests {
             superseded_by("push", "refs/heads/main", &newest, Some(&newest)),
             None
         );
-        // A stale (ancestor) tip lacks the run's work: the compare says not contained, so the run is real.
-        assert!(!compare_says_contained(
-            r#"{"total_commits":1,"commits":[{"sha":"x"}]}"#
-        ));
+        // A stale (ancestor) tip lacks the run's work: its history does not list the commit, so the run is real.
+        assert!(!lists_commit(r#"[{"sha":"x"}]"#, &newest));
     }
 
     #[test]

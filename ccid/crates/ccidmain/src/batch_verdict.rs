@@ -116,8 +116,7 @@ fn same_range(
     if !pushed.is_some_and(|pushed| ended <= pushed) {
         return false;
     }
-    let forward = get(&format!("compare/{}...{before}", push.sha))
-        .is_some_and(|json| compare_says_contained(&json));
+    let forward = get(&history_of(push.sha)).is_some_and(|json| lists_commit(&json, before));
     forward
         && get(&format!("actions/runs?head_sha={before}&page=1&limit=50"))
             .and_then(|json| serde_json::from_str::<Value>(&json).ok())
@@ -138,12 +137,28 @@ fn time(run: &Value, name: &str) -> Option<String> {
     field(run, name).filter(|time| time.len() == 20 && time.ends_with('Z'))
 }
 
-/// Is `sha` an ancestor of the tip? The forge's compare `tip...sha` lists the commits of `sha` the tip lacks: none means `sha` is contained in the tip. Unreadable or absent: false.
-pub(crate) fn compare_says_contained(json: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(json)
+/// The question to the forge whose answer [`lists_commit`] reads: the history of `tip`, newest first.
+///
+/// Not `compare/{tip}...{sha}`: with the token of a job the forge answers 404 to that for a private repository (history
+/// push runs on 2026-12-27), as if nothing were contained in anything.
+pub(crate) fn history_of(tip: &str) -> String {
+    format!("commits?sha={tip}&limit=50&stat=false&verification=false&files=false")
+}
+
+/// Is `sha` the tip or an ancestor of it? The answer to [`history_of`] lists only such commits. Unreadable, or further
+/// back than the listed ones: false.
+pub(crate) fn lists_commit(json: &str, sha: &str) -> bool {
+    serde_json::from_str::<Value>(json)
         .ok()
-        .and_then(|doc| doc.get("total_commits")?.as_u64())
-        == Some(0)
+        .and_then(|doc| {
+            let commits = doc.as_array()?;
+            Some(
+                commits
+                    .iter()
+                    .any(|c| field(c, "sha").as_deref() == Some(sha)),
+            )
+        })
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -325,7 +340,7 @@ mod tests {
     struct Record {
         before: Option<Vec<Value>>,
         runs: Vec<Value>,
-        compare: Option<&'static str>,
+        history: Option<String>,
     }
 
     fn record() -> Record {
@@ -339,7 +354,7 @@ mod tests {
                     "2026-12-27T03:05:00Z",
                 ),
             ],
-            compare: Some("{\"total_commits\":0}"),
+            history: Some(json!([{"sha": SHA}, {"sha": BEFORE}]).to_string()),
         }
     }
 
@@ -353,8 +368,8 @@ mod tests {
         green_batch_run(&push, |path| {
             if path.ends_with("/jobs") {
                 Some(jobs("success").to_string())
-            } else if path.starts_with("compare/") {
-                record.compare.map(str::to_owned)
+            } else if path.starts_with("commits?sha=") {
+                record.history.clone()
             } else if path.contains(BEFORE) {
                 record.before.as_deref().map(list)
             } else {
@@ -404,7 +419,7 @@ mod tests {
         rerun.runs[1]["stopped"] = json!("2026-12-27T03:11:00Z");
         assert!(!judged(&rerun, Some(BEFORE)));
         let mut forced = record();
-        forced.compare = Some("{\"total_commits\":2}");
+        forced.history = Some(json!([{"sha": SHA}]).to_string());
         assert!(!judged(&forced, Some(BEFORE)));
     }
 
@@ -414,7 +429,7 @@ mod tests {
         silent.before = None;
         assert!(!judged(&silent, Some(BEFORE)));
         let mut compare = record();
-        compare.compare = None;
+        compare.history = None;
         assert!(!judged(&compare, Some(BEFORE)));
         // no run of this push in the list, or a time in a form that does not compare
         let mut alone = record();
@@ -440,14 +455,14 @@ mod tests {
 
     #[test]
     fn only_a_tip_that_contains_the_commit_may_supersede_it() {
-        assert!(compare_says_contained(
-            r#"{"total_commits":0,"commits":[]}"#
-        ));
+        let history = r#"[{"sha":"tip"},{"sha":"old"}]"#;
+        assert!(lists_commit(history, "old") && lists_commit(history, "tip"));
         assert!(
-            !compare_says_contained(r#"{"total_commits":2,"commits":[]}"#),
+            !lists_commit(history, "new"),
             "the commit has work the tip lacks (an ancestor tip, or a forced branch)"
         );
-        assert!(!compare_says_contained("{}"));
-        assert!(!compare_says_contained("garbage"));
+        for unreadable in ["[]", "{}", "garbage", r#"{"message":"not found"}"#] {
+            assert!(!lists_commit(unreadable, "old"), "{unreadable}");
+        }
     }
 }
