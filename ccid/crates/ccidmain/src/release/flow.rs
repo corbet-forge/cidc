@@ -229,6 +229,15 @@ impl Job {
             command.arg("--check").arg(check);
         }
         command.envs(self.environment(dir));
+        let _state_dir = if std::env::var_os(ccidl::STATE_DIR_ENV).is_none_or(|v| v.is_empty()) {
+            let temp = tempfile::Builder::new()
+                .prefix("ccid-release-state-")
+                .tempdir()?;
+            command.env(ccidl::STATE_DIR_ENV, temp.path());
+            Some(temp)
+        } else {
+            None
+        };
         if !credentials {
             for name in CREDENTIALS {
                 command.env_remove(name);

@@ -134,17 +134,13 @@ fn plan(
 
 /// The receipt line for a verdict hit. `run-cached.sh` asserts that the declared receipt exists
 /// after `ccid cached`; a hit must leave the same evidence as a computed run.
-fn write_hit_receipt(
-    root: &Path,
-    name: &str,
-    entry: &crate::cached_verdict::Prepared,
-) -> Result<()> {
-    let directory = root.join(".ccid/results");
+fn write_hit_receipt(state: &Path, name: &str, key: &str) -> Result<()> {
+    let directory = state.join("results");
     std::fs::create_dir_all(&directory)?;
     let receipt = json!({
         "event": "verdict-hit",
         "check": name,
-        "key": entry.key,
+        "key": key,
         "result": "success",
     });
     std::fs::write(
@@ -174,8 +170,8 @@ fn kept_with_skips(
 
 /// The receipt of a check answered by a pass with skips: it names them, so a caller that keeps its own record of passes
 /// hears of them as after the run itself.
-fn write_skips_receipt(root: &Path, name: &str, key: &str, skipped: &[String]) -> Result<()> {
-    let directory = root.join(".ccid/results");
+fn write_skips_receipt(state: &Path, name: &str, key: &str, skipped: &[String]) -> Result<()> {
+    let directory = state.join("results");
     std::fs::create_dir_all(&directory)?;
     let receipt = json!({
         "event": "check-success",
@@ -194,7 +190,8 @@ fn write_skips_receipt(root: &Path, name: &str, key: &str, skipped: &[String]) -
 /// skipped, or does not say, that answer is the pass nobody may reuse, and the check runs now. Only the restored receipt
 /// can tell: a fresh checkout holds none before the run.
 fn run_doubtful_replays(request: &cmnp::executor::Request) -> cmnp::Result<()> {
-    let path = request.repo.join(".ccid/cache-metrics.json");
+    let state = ccidl::state_dir(&request.repo, &request.environment);
+    let path = state.join("cache-metrics.json");
     let measured = |path: &Path| -> cmnp::Result<serde_json::Value> {
         Ok(serde_json::from_slice(&std::fs::read(path)?)?)
     };
@@ -208,7 +205,7 @@ fn run_doubtful_replays(request: &cmnp::executor::Request) -> cmnp::Result<()> {
                 .into_iter()
                 .flatten()
                 .any(|one| one["check"] == name.as_str() && one["computed"] == 0)
-                && crate::skips::refusal(&request.repo, name).is_some()
+                && crate::skips::refusal_in(&state, name).is_some()
         })
         .cloned()
         .collect();
@@ -283,11 +280,11 @@ fn with_earlier_waits(
 /// Merge the verdict hits in front of the ordinary cache measurements, so both `ccid cached`
 /// and a nested `ccid check` see one complete selection.
 fn write_metrics(
-    root: &Path,
+    state: &Path,
     hits: &[serde_json::Value],
     bypassed: &BTreeSet<String>,
 ) -> Result<()> {
-    let path = root.join(".ccid/cache-metrics.json");
+    let path = state.join("cache-metrics.json");
     let mut checks: Vec<serde_json::Value> = hits.to_vec();
     let mut all_bypassed: BTreeSet<String> = bypassed.clone();
     if let Ok(bytes) = std::fs::read(&path) {
@@ -319,7 +316,7 @@ fn write_metrics(
         "nix_eval": null,
         "fetch": null,
     });
-    std::fs::create_dir_all(root.join(".ccid"))?;
+    std::fs::create_dir_all(state)?;
     std::fs::write(&path, serde_json::to_vec_pretty(&summary)?)?;
     event(summary);
     Ok(())
@@ -339,6 +336,9 @@ pub(crate) fn run_cached_with_environment(
     let caller = environment
         .get(std::ffi::OsStr::new(crate::skips::VARIABLE))
         .cloned();
+    let state_env = environment
+        .get(std::ffi::OsStr::new(ccidl::STATE_DIR_ENV))
+        .cloned();
     run_selection(
         repo,
         manifest,
@@ -352,11 +352,16 @@ pub(crate) fn run_cached_with_environment(
         return Ok(());
     };
     let root = repo.canonicalize()?;
+    let mut env = Environment::new();
+    if let Some(dir) = state_env {
+        env.insert(ccidl::STATE_DIR_ENV.into(), dir);
+    }
+    let state = ccidl::state_dir(&root, &env);
     let (parsed, _) = load_manifest(&root, manifest)?;
     for name in select_checks(&parsed, selectors)? {
         // The other checks ran directly and told the caller themselves.
         if checks::cache_eligible(&parsed.checks[&name]) {
-            let skipped = crate::skips::answered(&root, &name);
+            let skipped = crate::skips::answered_in(&state, &name);
             crate::skips::tell(Path::new(&file), &name, skipped.as_deref())?;
         }
     }
@@ -470,6 +475,7 @@ fn run_selection(
         }
     }
     let _own_files = crate::own_files::Ignored::of(&root);
+    let state = ccidl::state_dir(&root, &environment);
     let producer = if use_verdicts {
         Some(cached_verdict::producer(None, &environment)?)
     } else {
@@ -516,7 +522,7 @@ fn run_selection(
                                         "computed": 0,
                                         "verdict": "hit",
                                     }));
-                                    write_hit_receipt(&root, &entry.check, entry)?;
+                                    write_hit_receipt(&state, &entry.check, &entry.key)?;
                                     hit_metrics.push(json!({
                                         "event": "cache-check",
                                         "check": entry.check,
@@ -544,7 +550,7 @@ fn run_selection(
                                 "reason": "this tree passed on this class of runner with these tests skipped",
                                 "skipped": skipped,
                             }));
-                            write_skips_receipt(&root, &entry.check, &key, &skipped)?;
+                            write_skips_receipt(&state, &entry.check, &key, &skipped)?;
                             hit_metrics.push(json!({
                                 "event": "cache-check",
                                 "check": entry.check,
@@ -591,7 +597,7 @@ fn run_selection(
         .collect();
     if misses.is_empty() {
         // Every selected check answered from the shared store: no moon, no build.
-        write_metrics(&root, &hit_metrics, &BTreeSet::new())?;
+        write_metrics(&state, &hit_metrics, &BTreeSet::new())?;
         return Ok(());
     }
     // Ineligible checks are not sent to the cached executor; run them as ordinary checks so a
@@ -609,7 +615,7 @@ fn run_selection(
     }
     if runnable.is_empty() {
         if use_verdicts {
-            write_metrics(&root, &hit_metrics, &BTreeSet::new())?;
+            write_metrics(&state, &hit_metrics, &BTreeSet::new())?;
         }
         return Ok(());
     }
@@ -745,7 +751,7 @@ fn run_selection(
         let outcome =
             cmnp::executor::execute(&request).and_then(|()| run_doubtful_replays(&request));
         drop(notice);
-        enter_run_waits(&root, &names, asked);
+        enter_run_waits(&state, &names, asked);
         late = overrun(work, started, &before);
         ran_out = executor_ran_out(work, started.elapsed());
         outcome
@@ -753,7 +759,7 @@ fn run_selection(
     // Only the executor's run decides what ran uncached: without one, the metrics file in the
     // checkout is a previous invocation's.
     let bypassed = if executor_ran {
-        cached_verdict::bypassed(&root)
+        cached_verdict::bypassed_in(&state)
     } else {
         BTreeSet::new()
     };
@@ -787,7 +793,7 @@ fn run_selection(
         }
     }
     if use_verdicts {
-        write_metrics(&root, &hit_metrics, &bypassed)?;
+        write_metrics(&state, &hit_metrics, &bypassed)?;
     }
     outcome
 }
@@ -925,18 +931,18 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Enter what the run of `check` in `root` waited, as its receipt tells: a run begun before `since` is a result
+/// Enter what the run of `check` in `state` waited, as its receipt tells: a run begun before `since` is a result
 /// replayed from the cache, which waited for nothing now.
-fn enter_waits(root: &Path, check: &str, since: u64) {
-    if let Some(time) = cached_verdict::receipt_time(root, check, since) {
+fn enter_waits(state: &Path, check: &str, since: u64) {
+    if let Some(time) = cached_verdict::receipt_time_in(state, check, since) {
         ccidl::wait::add_seconds(&time.waiting);
     }
 }
 
 /// What the executor's run of `names` waited: what each check's run told, and the waits for identical runs.
-fn enter_run_waits(root: &Path, names: &[String], since: u64) {
+fn enter_run_waits(state: &Path, names: &[String], since: u64) {
     // A replayed result brings the receipt of the run that computed it: those waits were that run's.
-    let replayed: BTreeSet<String> = fs::read(root.join(".ccid/cache-metrics.json"))
+    let replayed: BTreeSet<String> = fs::read(state.join("cache-metrics.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .and_then(|metrics| metrics["checks"].as_array().cloned())
@@ -947,15 +953,15 @@ fn enter_run_waits(root: &Path, names: &[String], since: u64) {
         .collect();
     for name in names {
         if !replayed.contains(name) {
-            enter_waits(root, name, since);
+            enter_waits(state, name, since);
         }
     }
-    enter_identical_run_waits(root);
+    enter_identical_run_waits(state);
 }
 
 /// The executor's own wait for another run of the same key, which it reports in its metrics.
-fn enter_identical_run_waits(root: &Path) {
-    let Some(metrics) = fs::read(root.join(".ccid/cache-metrics.json"))
+fn enter_identical_run_waits(state: &Path) {
+    let Some(metrics) = fs::read(state.join("cache-metrics.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
     else {
@@ -1355,6 +1361,8 @@ fn prove_narrowed(
     for name in crate::read_set::COMPILE_CACHES {
         proving.remove(std::ffi::OsStr::new(name));
     }
+    // The ephemeral proving copy keeps its own state dir; `copy_back` moves the receipt to the parent's state dir.
+    proving.remove(std::ffi::OsStr::new(ccidl::STATE_DIR_ENV));
     let watched = crate::proof_watch::Watched {
         files: &copy.left_out,
         copy: copy.path(),
@@ -1383,7 +1391,9 @@ fn prove_narrowed(
             environment: proving.into_iter().collect::<cmnp::Environment>(),
         })
     });
-    enter_waits(copy.path(), &entry.check, asked);
+    let copy_state = copy.path().join(".ccid");
+    let parent_state = ccidl::state_dir(root, environment);
+    enter_waits(&copy_state, &entry.check, asked);
     let late = overrun(work, started, &before);
     let outcome = outcome
         .map_err(|error| error.to_string())
@@ -1440,7 +1450,14 @@ fn prove_narrowed(
             Proof::Failed,
         );
     }
-    match copy_back(copy.path(), root, &entry.check, entry.outputs()) {
+    match copy_back(
+        copy.path(),
+        &copy_state,
+        root,
+        &parent_state,
+        &entry.check,
+        entry.outputs(),
+    ) {
         Ok(()) => Proof::Proven,
         Err(error) => unproven(
             format!("the proving run's outputs could not be moved into the checkout: {error}"),
@@ -1511,9 +1528,8 @@ fn measure_whole_tree(
     // Not below the executor: the limit is the whole one.
     let limit = value(&traced, "CI_TIMEOUT").unwrap_or_else(|| ccidz::NO_LIMIT.to_string());
     set(&mut traced, WORK_TIMEOUT, limit);
-    let receipt = root
-        .join(".ccid/results")
-        .join(format!("{}.jsonl", entry.check));
+    let state = ccidl::state_dir(root, environment);
+    let receipt = state.join("results").join(format!("{}.jsonl", entry.check));
     let prepared_receipt = receipt
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
@@ -1546,7 +1562,7 @@ fn measure_whole_tree(
         outputs: &declared.cache_outputs,
         scratch: scratch.path(),
     });
-    enter_waits(root, &entry.check, asked);
+    enter_waits(&state, &entry.check, asked);
     match outcome {
         Err(error) => Measure::Unavailable(error.to_string()),
         Ok(Traced::Failed(status)) => {
@@ -1613,14 +1629,25 @@ fn measure_whole_tree(
 
 /// Move what a proving run left to the checkout: the declared outputs and the check's receipt.
 /// An output the run did not produce stays missing, and the store then refuses the record.
-fn copy_back(from: &Path, to: &Path, check: &str, outputs: &[String]) -> Result<()> {
-    let receipt = format!(".ccid/results/{check}.jsonl");
-    for relative in outputs.iter().map(String::as_str).chain([receipt.as_str()]) {
+fn copy_back(
+    from: &Path,
+    from_state: &Path,
+    to: &Path,
+    to_state: &Path,
+    check: &str,
+    outputs: &[String],
+) -> Result<()> {
+    for relative in outputs {
         let source = from.join(relative);
         if std::fs::symlink_metadata(&source).is_err() {
             continue;
         }
         copy_tree(&source, &to.join(relative))?;
+    }
+    let receipt_name = format!("results/{check}.jsonl");
+    let source = from_state.join(&receipt_name);
+    if std::fs::symlink_metadata(&source).is_ok() {
+        copy_tree(&source, &to_state.join(&receipt_name))?;
     }
     Ok(())
 }
@@ -1705,7 +1732,7 @@ mod epoch_tests {
         )
         .unwrap();
         let before = ccidl::wait::ledger();
-        enter_identical_run_waits(folder.path());
+        enter_identical_run_waits(&folder.path().join(".ccid"));
         assert_eq!(
             ccidl::wait::since(&before),
             ccidl::wait::Ledger::from([("identical-run".to_owned(), Duration::from_secs(5))])
@@ -1739,11 +1766,42 @@ mod epoch_tests {
         )
         .unwrap();
         let before = ccidl::wait::ledger();
-        enter_run_waits(folder.path(), &["a".to_owned()], 99);
+        enter_run_waits(&folder.path().join(".ccid"), &["a".to_owned()], 99);
         assert_eq!(
             ccidl::wait::since(&before),
             ccidl::wait::Ledger::from([("identical-run".to_owned(), Duration::from_secs(5))])
         );
+    }
+
+    #[test]
+    fn state_dir_routes_receipts_and_metrics_outside_checkout() {
+        let repo = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        let env = Environment::from([(ccidl::STATE_DIR_ENV.into(), external.path().into())]);
+        let state = ccidl::state_dir(repo.path(), &env);
+        assert_eq!(state, external.path());
+        assert_eq!(
+            ccidl::state_dir(repo.path(), &Environment::new()),
+            repo.path().join(".ccid")
+        );
+
+        write_hit_receipt(&state, "verify", &"0".repeat(64)).unwrap();
+        write_metrics(&state, &[], &BTreeSet::from(["byp".to_owned()])).unwrap();
+        assert!(!repo.path().join(".ccid").exists());
+        assert_eq!(crate::skips::answered_in(&state, "verify"), Some(vec![]));
+        assert_eq!(
+            cached_verdict::bypassed_in(&state),
+            BTreeSet::from(["byp".to_owned()])
+        );
+        let moved = state.join("results/moved.jsonl");
+        fs::write(&moved, "{\"event\":\"float-locks-moved\"}\n").unwrap();
+        assert!(crate::float::receipt_reports_moved_locks_in(
+            &state, "moved"
+        ));
+        assert!(!crate::float::receipt_reports_moved_locks(
+            repo.path(),
+            "moved"
+        ));
     }
 
     /// The executor gets twice the time limit, the task's ccid the limit itself again.

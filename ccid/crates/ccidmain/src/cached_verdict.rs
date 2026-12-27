@@ -272,9 +272,14 @@ impl ReceiptTime {
 }
 
 /// The times the receipt of `check` in `root` holds for a run begun at `since` or later.
+#[cfg(test)]
 pub(crate) fn receipt_time(root: &Path, check: &str, since: u64) -> Option<ReceiptTime> {
-    let text =
-        fs::read_to_string(root.join(".ccid/results").join(format!("{check}.jsonl"))).ok()?;
+    receipt_time_in(&root.join(".ccid"), check, since)
+}
+
+/// The times the receipt of `check` in `state` holds for a run begun at `since` or later.
+pub(crate) fn receipt_time_in(state: &Path, check: &str, since: u64) -> Option<ReceiptTime> {
+    let text = fs::read_to_string(state.join("results").join(format!("{check}.jsonl"))).ok()?;
     text.lines()
         .rev()
         .filter_map(|line| serde_json::from_str::<ReceiptTime>(line).ok())
@@ -2820,7 +2825,8 @@ pub fn record_success(
                 continue;
             }
         }
-        if crate::float::receipt_reports_moved_locks(&entry.root, &entry.check) {
+        let state = ccidl::state_dir(&entry.root, environment);
+        if crate::float::receipt_reports_moved_locks_in(&state, &entry.check) {
             event(json!({
                 "event": "verdict-skipped",
                 "check": entry.check,
@@ -2828,7 +2834,7 @@ pub fn record_success(
             }));
             continue;
         }
-        let skips = crate::skips::refusal(&entry.root, &entry.check);
+        let skips = crate::skips::refusal_in(&state, &entry.check);
         let record = Record {
             schema: SCHEMA,
             key: entry.key.clone(),
@@ -2841,7 +2847,7 @@ pub fn record_success(
             started_at,
             finished_at,
             duration_seconds: finished_at.saturating_sub(started_at),
-            time: receipt_time(&entry.root, &entry.check, started_at).map(|time| time.rounded()),
+            time: receipt_time_in(&state, &entry.check, started_at).map(|time| time.rounded()),
             proof: entry.read_set_size().map(|(files, of)| Proof {
                 method: crate::narrowing::PROOF.to_owned(),
                 files,
@@ -2942,9 +2948,9 @@ pub fn producer(explicit: Option<&str>, environment: &Environment) -> Result<Pro
 
 /// The checks that ran outside the result cache in the last cached run and leave no verdict, from its metrics file.
 /// One that only lacked a usable moon ran in the environment of its moon task (`declared_environment`): its pass counts.
-pub fn bypassed(root: &Path) -> BTreeSet<String> {
+pub fn bypassed_in(state: &Path) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
-    let Ok(bytes) = fs::read(root.join(".ccid/cache-metrics.json")) else {
+    let Ok(bytes) = fs::read(state.join("cache-metrics.json")) else {
         return names;
     };
     let Ok(metrics) = serde_json::from_slice::<serde_json::Value>(&bytes) else {

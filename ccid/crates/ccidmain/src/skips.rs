@@ -143,8 +143,14 @@ pub(crate) fn tell(file: &Path, check: &str, skipped: Option<&[String]>) -> Resu
 
 /// Why the last run of `check` may not be kept, with every line that says a test was skipped (one from [`VARIABLE`]
 /// starts with the test's name), or that the run does not say. `None`: nothing was skipped.
+#[cfg(test)]
 pub(crate) fn refusal(root: &Path, check: &str) -> Option<(String, Vec<String>)> {
-    match from_receipt(root, check) {
+    refusal_in(&root.join(".ccid"), check)
+}
+
+/// [`refusal`] reading from `state` (`<state>/results/<check>.jsonl`).
+pub(crate) fn refusal_in(state: &Path, check: &str) -> Option<(String, Vec<String>)> {
+    match from_receipt_in(state, check) {
         Some(skipped) if skipped.is_empty() => None,
         Some(skipped) => Some((
             format!(
@@ -161,10 +167,9 @@ pub(crate) fn refusal(root: &Path, check: &str) -> Option<(String, Vec<String>)>
     }
 }
 
-/// The tests the last successful run of `check` skipped, from its receipt; `None` when the receipt does not say.
-pub(crate) fn from_receipt(root: &Path, check: &str) -> Option<Vec<String>> {
-    let text =
-        fs::read_to_string(root.join(".ccid/results").join(format!("{check}.jsonl"))).ok()?;
+/// The tests the last successful run of `check` skipped, from its receipt in `state`; `None` when the receipt does not say.
+pub(crate) fn from_receipt_in(state: &Path, check: &str) -> Option<Vec<String>> {
+    let text = fs::read_to_string(state.join("results").join(format!("{check}.jsonl"))).ok()?;
     let event = text
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -172,11 +177,10 @@ pub(crate) fn from_receipt(root: &Path, check: &str) -> Option<Vec<String>> {
     said(&event["skips"])
 }
 
-/// [`from_receipt`] after a cached run. A check answered by a stored verdict has a receipt of its own, and only a run
+/// [`from_receipt_in`] after a cached run. A check answered by a stored verdict has a receipt of its own, and only a run
 /// in which no test was skipped is ever stored.
-pub(crate) fn answered(root: &Path, check: &str) -> Option<Vec<String>> {
-    let text =
-        fs::read_to_string(root.join(".ccid/results").join(format!("{check}.jsonl"))).ok()?;
+pub(crate) fn answered_in(state: &Path, check: &str) -> Option<Vec<String>> {
+    let text = fs::read_to_string(state.join("results").join(format!("{check}.jsonl"))).ok()?;
     let stored = text
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -184,7 +188,7 @@ pub(crate) fn answered(root: &Path, check: &str) -> Option<Vec<String>> {
     if stored {
         return Some(Vec::new());
     }
-    from_receipt(root, check)
+    from_receipt_in(state, check)
 }
 
 #[cfg(test)]

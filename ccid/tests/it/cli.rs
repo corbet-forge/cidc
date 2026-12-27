@@ -75,6 +75,135 @@ fn cached_is_optional_and_never_hides_product_failures() {
 }
 
 #[test]
+fn check_with_state_dir_keeps_release_checkout_clean() {
+    let git = |root: &std::path::Path, args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let setup_repo = || {
+        let temp = TempDir::new().unwrap();
+        git(temp.path(), &["init", "-q"]);
+        fs::write(
+            temp.path().join("ccid.toml"),
+            "schema=1\nproject='clean'\n[checks.test]\nkind='commands'\ncommands=[['true']]\n",
+        )
+        .unwrap();
+        git(temp.path(), &["add", "ccid.toml"]);
+        git(
+            temp.path(),
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+        );
+        temp
+    };
+    let binary = std::path::PathBuf::from(env!("CARGO_BIN_EXE_ccid"));
+    let path = std::env::var_os("PATH").unwrap();
+
+    // Release run with CCID_RESULT_CACHE and CCID_STATE_DIR outside the checkout: clean tree, metrics out of tree.
+    let repo = setup_repo();
+    let cache = TempDir::new().unwrap();
+    let state = TempDir::new().unwrap();
+    let release_dir = TempDir::new().unwrap();
+    let targets = TempDir::new().unwrap();
+    let output = Command::new(&binary)
+        .args(["check", "--repo"])
+        .arg(repo.path())
+        .args(["--manifest", "ccid.toml", "--check", "test"])
+        .env("PATH", &path)
+        .env("CI_REPOSITORY_URL", "https://example.invalid/checks/clean")
+        .env("CI_CACHE_ROOT", targets.path())
+        .env("CARGO_TARGET_DIR", targets.path())
+        .env("CI_TIMEOUT", "30")
+        .env("CCID_RESULT_CACHE", cache.path())
+        .env("CIDR_RELEASE_DIR", release_dir.path())
+        .env("CCID_STATE_DIR", state.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        git(repo.path(), &["status", "--porcelain", "--ignored"]),
+        ""
+    );
+    assert!(!repo.path().join(".ccid").exists());
+    assert!(state.path().join("cache-metrics.json").is_file());
+
+    // Release run without CCID_STATE_DIR also leaves checkout clean.
+    let repo_no_env = setup_repo();
+    let output = Command::new(&binary)
+        .args(["check", "--repo"])
+        .arg(repo_no_env.path())
+        .args(["--manifest", "ccid.toml", "--check", "test"])
+        .env("PATH", &path)
+        .env("CI_REPOSITORY_URL", "https://example.invalid/checks/clean")
+        .env("CI_CACHE_ROOT", targets.path())
+        .env("CARGO_TARGET_DIR", targets.path())
+        .env("CI_TIMEOUT", "30")
+        .env("CCID_RESULT_CACHE", cache.path())
+        .env("CIDR_RELEASE_DIR", release_dir.path())
+        .env_remove("CCID_STATE_DIR")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        git(repo_no_env.path(), &["status", "--porcelain", "--ignored"]),
+        ""
+    );
+    assert!(!repo_no_env.path().join(".ccid").exists());
+
+    // Control: non-release run without CCID_STATE_DIR writes into .ccid/ as before.
+    let control = setup_repo();
+    let output = Command::new(&binary)
+        .args(["check", "--repo"])
+        .arg(control.path())
+        .args(["--manifest", "ccid.toml", "--check", "test"])
+        .env("PATH", &path)
+        .env("CI_REPOSITORY_URL", "https://example.invalid/checks/clean")
+        .env("CI_CACHE_ROOT", targets.path())
+        .env("CARGO_TARGET_DIR", targets.path())
+        .env("CI_TIMEOUT", "30")
+        .env("CCID_RESULT_CACHE", cache.path())
+        .env_remove("CIDR_RELEASE_DIR")
+        .env_remove("CCID_RELEASE_DIR")
+        .env_remove("CCID_STATE_DIR")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(control.path().join(".ccid/cache-metrics.json").is_file());
+    assert!(
+        git(control.path(), &["status", "--porcelain", "--ignored"]).contains(".ccid/"),
+        "expected control run to leave .ccid/ in the checkout"
+    );
+}
+
+#[test]
 fn source_revision_is_embedded_without_a_repository() {
     let output = Command::new(env!("CARGO_BIN_EXE_ccid"))
         .env_remove("CCID_RESULT_CACHE")

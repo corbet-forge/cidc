@@ -701,8 +701,9 @@ fn run_checks_inner(
                     telling(environment.clone()),
                 )?;
                 if !plan {
+                    let state = ccidl::state_dir(&root, &environment);
                     let metrics: serde_json::Value =
-                        serde_json::from_slice(&fs::read(root.join(".ccid/cache-metrics.json"))?)?;
+                        serde_json::from_slice(&fs::read(state.join("cache-metrics.json"))?)?;
                     measurements.extend(
                         metrics["checks"]
                             .as_array()
@@ -756,11 +757,17 @@ fn run_checks_inner(
                 .count();
             let requests = measurements.len();
             let summary = json!({"event":"cache-selection","checks":measurements,"bypassed":bypassed,"result":{"hits":hits,"requests":requests,"hit_rate":if requests == 0 { None } else { Some(hits as f64 / requests as f64) }},"compile":null,"nix_eval":null,"fetch":null});
-            fs::create_dir_all(root.join(".ccid"))?;
-            fs::write(
-                root.join(".ccid/cache-metrics.json"),
-                serde_json::to_vec_pretty(&summary)?,
-            )?;
+            // On a release run without an explicit CCID_STATE_DIR, every check bypassed cmnp and
+            // the summary event still goes to stdout, so do not dirty the checkout with `.ccid/`.
+            let state = ccidl::state_dir(&root, &environment);
+            if !is_release_run(&environment) || value(&environment, ccidl::STATE_DIR_ENV).is_some()
+            {
+                fs::create_dir_all(&state)?;
+                fs::write(
+                    state.join("cache-metrics.json"),
+                    serde_json::to_vec_pretty(&summary)?,
+                )?;
+            }
             event(summary);
         }
         return Ok(());

@@ -768,8 +768,13 @@ const MOVED_EVENT: &str = "float-locks-moved";
 /// Whether the receipt of `check` (`.ccid/results/<check>.jsonl`) reports staged locks the check
 /// moved while it ran.
 pub fn receipt_reports_moved_locks(root: &Path, check: &str) -> bool {
-    let Ok(text) = fs::read_to_string(root.join(".ccid/results").join(format!("{check}.jsonl")))
-    else {
+    receipt_reports_moved_locks_in(&root.join(".ccid"), check)
+}
+
+/// Whether the receipt of `check` in `state` (`<state>/results/<check>.jsonl`) reports staged
+/// locks the check moved while it ran.
+pub fn receipt_reports_moved_locks_in(state: &Path, check: &str) -> bool {
+    let Ok(text) = fs::read_to_string(state.join("results").join(format!("{check}.jsonl"))) else {
         return false;
     };
     text.lines().any(|line| {

@@ -2,7 +2,13 @@
 #![forbid(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, ffi::OsString, fs, io, path::Path, sync::atomic::AtomicBool};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fs, io,
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+};
 
 pub const SOURCE_REVISION: &str = env!("CCID_SOURCE_REVISION");
 
@@ -67,6 +73,27 @@ impl serde::Serialize for HistoryMode {
 pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub type Environment = BTreeMap<OsString, OsString>;
+
+/// Environment variable naming the per-run state folder (receipts, cache metrics, workspace lock).
+/// Matches `cmnp::STATE_DIR_ENV` so ccid stays compatible with the pinned `cmnp` revision until it moves.
+pub const STATE_DIR_ENV: &str = "CCID_STATE_DIR";
+
+/// Directory for per-run state (receipts, cache metrics, executor lock).
+/// Matches `cmnp::state_dir`: defaults to `<root>/.ccid` when `CCID_STATE_DIR` is unset or empty
+/// so machines still using the old in-tree folder keep working unchanged.
+pub fn state_dir(root: &Path, environment: &Environment) -> PathBuf {
+    match value(environment, STATE_DIR_ENV) {
+        Some(dir) => {
+            let path = PathBuf::from(dir);
+            if path.is_absolute() {
+                path
+            } else {
+                root.join(path)
+            }
+        }
+        None => root.join(".ccid"),
+    }
+}
 
 pub mod copy;
 pub mod fleet;
