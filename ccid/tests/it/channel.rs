@@ -77,6 +77,46 @@ fn a_previous_release_past_the_ones_ccid_reads_is_named() {
     );
 }
 
+/// Asks the forge about `what` (an address or a row, with the digest the channel names) once per target directory:
+/// `ask` runs until it passed here once, and again as soon as the channel names something else. Every other run of the
+/// suite waited minutes for the same downloads. A failed `ask` leaves nothing behind.
+fn once_verified(
+    folder: &std::path::Path,
+    what: &[&str],
+    ask: impl FnOnce() -> Result<(), String>,
+) -> Result<bool, String> {
+    use sha2::{Digest, Sha256};
+    let mark = folder.join(format!("{:x}", Sha256::digest(what.join("\n"))));
+    if mark.exists() {
+        return Ok(false);
+    }
+    ask()?;
+    std::fs::create_dir_all(folder).unwrap();
+    std::fs::write(mark, what.join("\n")).unwrap();
+    Ok(true)
+}
+
+fn verified_folder() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("channel-verified")
+}
+
+#[test]
+fn a_channel_row_is_asked_about_until_it_passed_and_again_when_it_changes() {
+    let folder = tempfile::tempdir().unwrap();
+    let asked = std::cell::Cell::new(0);
+    let ask = |what: &[&str], answer: Result<(), String>| {
+        once_verified(folder.path(), what, || {
+            asked.set(asked.get() + 1);
+            answer
+        })
+    };
+    assert!(ask(&["url", "one"], Err("no".into())).is_err());
+    assert_eq!(ask(&["url", "one"], Ok(())), Ok(true));
+    assert_eq!(ask(&["url", "one"], Err("not asked".into())), Ok(false));
+    assert!(ask(&["url", "two"], Err("asked".into())).is_err());
+    assert_eq!(asked.get(), 3);
+}
+
 /// Where the runner serves releases (`CCID_TOOL_URL`, the package base): every channel entry must exist there with exactly the digest the channel names. Runs when the
 /// runner provides the base (CI on the heavy runner); a workstation without it only checks the format above.
 #[test]
@@ -122,6 +162,7 @@ fn channel_json_entries_are_published_with_the_named_digest() {
         }
     }
     let mut checked = std::collections::BTreeSet::new();
+    let mut fetched_now = 0;
     for (class, revision, digest, file) in binaries {
         if !checked.insert((revision.to_owned(), digest.to_owned(), file.clone())) {
             continue;
@@ -130,16 +171,21 @@ fn channel_json_entries_are_published_with_the_named_digest() {
         // The helper's error names this URL (base, revision and file) and leads the
         // failure message, followed by the channel class: a forge outage must read as
         // "forge unreachable: ...", not as a missing release.
-        let fetched = fetch_release(&url, FORGE_FETCH_ATTEMPTS, &FORGE_RETRY_DELAYS)
-            .unwrap_or_else(|error| panic!("{error} (class {class})"));
-        let actual = format!("{:x}", Sha256::digest(&fetched.bytes));
-        assert_eq!(
-            actual, digest,
-            "release {revision} ({file}, class {class}): the registry's digest differs from the channel's"
-        );
+        let asked = once_verified(&verified_folder(), &["published", &url, digest], || {
+            let fetched = fetch_release(&url, FORGE_FETCH_ATTEMPTS, &FORGE_RETRY_DELAYS)?;
+            let actual = format!("{:x}", Sha256::digest(&fetched.bytes));
+            if actual != digest {
+                return Err(format!(
+                    "release {revision} ({file}): the registry's digest {actual} differs from the channel's {digest}"
+                ));
+            }
+            Ok(())
+        })
+        .unwrap_or_else(|error| panic!("{error} (class {class})"));
+        fetched_now += usize::from(asked);
     }
     eprintln!(
-        "channel.json: {} release(s) fetched and digest-checked",
+        "channel.json: {} release(s) digest-checked, {fetched_now} of them fetched in this run",
         checked.len()
     );
 }
@@ -474,7 +520,6 @@ fn channel_rows_have_a_release_record_with_the_named_digest() {
     let forge = forge_base(&tool_url).unwrap_or_else(|| {
         panic!("CCID_TOOL_URL {tool_url:?} has no scheme://host to derive the forge from")
     });
-    let records = fetch_release_records(&forge).unwrap_or_else(|error| panic!("{error}"));
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("channel.json");
     let channel: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let mut entries = vec![("default", &channel["default"])];
@@ -486,11 +531,22 @@ fn channel_rows_have_a_release_record_with_the_named_digest() {
                 .map(|(class, entry)| (class.as_str(), entry)),
         );
     }
+    // The release list and every record are read only when a row is here that has not passed yet.
+    let records = std::cell::OnceCell::new();
     for (class, entry) in entries {
         let revision = entry["revision"].as_str().unwrap();
         let digest = entry["sha256"].as_str().unwrap();
-        check_row(&records, revision, digest)
-            .unwrap_or_else(|error| panic!("{error} (class {class})"));
+        once_verified(
+            &verified_folder(),
+            &["record", &forge, revision, digest],
+            || {
+                let records = records.get_or_init(|| {
+                    fetch_release_records(&forge).unwrap_or_else(|error| panic!("{error}"))
+                });
+                check_row(records, revision, digest)
+            },
+        )
+        .unwrap_or_else(|error| panic!("{error} (class {class})"));
     }
     eprintln!("channel.json: release records checked");
 }

@@ -573,32 +573,39 @@ fn a_job_whose_time_ran_out_while_waiting_for_memory_says_so() {
 /// A check that is too long after such a wait is still red.
 #[test]
 fn a_wait_for_the_lock_longer_than_the_limit_costs_the_check_nothing() {
-    for (limit, work, green) in [(LIMIT, 1, true), (10, 20, false)] {
-        let repo = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        fs::create_dir_all(repo.path().join(".ci")).unwrap();
-        fs::write(
-            repo.path().join(".ci/ccid.toml"),
-            "schema = 1\nproject = 'waiting'\n[checks.flake]\nkind = 'nix'\n",
-        )
-        .unwrap();
-        script(
-            &outside.path().join("nix"),
-            &format!("#!/bin/sh\ncase \"$*\" in\n*currentSystem*) printf x86_64-linux ;;\n*attrNames*) echo '[\"a\"]' ;;\n'flake check'*) sleep {work} ;;\nesac\n"),
-        );
-        let lock = outside.path().join("heavy-eval.lock");
-        let (passed, said) = run_while_held(
-            check(repo.path(), outside.path(), "flake", limit).env("HEAVY_LOCK", &lock),
-            &lock,
-            outside.path(),
-            "waiting for the heavy-eval lock",
-            limit + 3,
-        );
-        assert_eq!(passed, green, "{said}");
-        assert!(said.contains("s for the heavy-eval lock"), "{said}");
-        assert!(said.contains(", held by "), "{said}");
-        assert_eq!(said.contains("time limit"), !green, "{said}");
-    }
+    // The two cases wait for their own locks: side by side they take as long as the longer one.
+    std::thread::scope(|scope| {
+        for case in [(LIMIT, 1, true), (10, 20, false)] {
+            scope.spawn(move || a_wait_longer_than_the_limit(case));
+        }
+    });
+}
+
+fn a_wait_longer_than_the_limit((limit, work, green): (u64, u32, bool)) {
+    let repo = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::create_dir_all(repo.path().join(".ci")).unwrap();
+    fs::write(
+        repo.path().join(".ci/ccid.toml"),
+        "schema = 1\nproject = 'waiting'\n[checks.flake]\nkind = 'nix'\n",
+    )
+    .unwrap();
+    script(
+        &outside.path().join("nix"),
+        &format!("#!/bin/sh\ncase \"$*\" in\n*currentSystem*) printf x86_64-linux ;;\n*attrNames*) echo '[\"a\"]' ;;\n'flake check'*) sleep {work} ;;\nesac\n"),
+    );
+    let lock = outside.path().join("heavy-eval.lock");
+    let (passed, said) = run_while_held(
+        check(repo.path(), outside.path(), "flake", limit).env("HEAVY_LOCK", &lock),
+        &lock,
+        outside.path(),
+        "waiting for the heavy-eval lock",
+        limit + 3,
+    );
+    assert_eq!(passed, green, "{said}");
+    assert!(said.contains("s for the heavy-eval lock"), "{said}");
+    assert!(said.contains(", held by "), "{said}");
+    assert_eq!(said.contains("time limit"), !green, "{said}");
 }
 
 /// Through the result cache's executor, where a check that is not cached runs under the selection's own deadline:

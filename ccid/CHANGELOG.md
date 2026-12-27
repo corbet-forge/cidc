@@ -3,6 +3,7 @@
 ## Unreleased
 
 - On macOS, Windows and FreeBSD a run says before its first command that a command standing still cannot be watched there.
+- ccid's own tests ask the forge about a channel row once per target directory and again when the row changes; before, every run fetched every release of the channel, and that one test took as long as the whole suite. Two waiting cases run side by side.
 
 ## 0.1.9 — 2026-12-27
 
