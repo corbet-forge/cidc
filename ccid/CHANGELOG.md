@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `CCID_STATE_DIR` puts the per-run state (receipts, metrics, lock) outside the checkout, in a folder of its own per checkout and job; nothing of an earlier run is left in it. Without it everything stays in `<root>/.ccid`.
+
 ## 0.1.13 — 2026-12-27
 
 - A job room which starts empty accepts a repository rendered by a previous channel release: a named release which the machine does not hold is fetched from `CCID_TOOL_URL`, newest first, and used only when its digest matches the channel's.
