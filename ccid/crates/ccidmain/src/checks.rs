@@ -379,6 +379,11 @@ fn nix_check_command(mode: &str) -> Result<Option<Vec<String>>> {
         "--keep-going",
         "--print-build-logs",
         "--no-build",
+        // `--no-build` turns import from derivation off unless the machine sets it, and an evaluation which imports is then
+        // refused even where the store holds what it imports: the check without the flag allowed it, so this one does too.
+        "--option",
+        "allow-import-from-derivation",
+        "true",
     ]);
     match mode {
         "list" | "named" => return Ok(None),
@@ -738,6 +743,19 @@ mod tests {
         assert!(encoded.get("cache_pure").is_none());
         let parsed: Check = toml::from_str("kind = 'commands'\ncache_pure = false").unwrap();
         assert_eq!(parsed.cache_pure, Some(false));
+    }
+
+    #[test]
+    fn a_flake_check_which_builds_nothing_still_imports_from_derivations() {
+        for mode in ["native", "eval", "all-systems"] {
+            let command = nix_check_command(mode).unwrap().unwrap();
+            assert!(command.contains(&"--no-build".into()));
+            let option = strings(&["--option", "allow-import-from-derivation", "true"]);
+            assert!(
+                command.windows(3).any(|words| words == option),
+                "{command:?}"
+            );
+        }
     }
 
     /// `cfg(test)` of ccidz does not hold here: without this crate's own choice the unit tests that drive
