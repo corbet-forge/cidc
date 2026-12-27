@@ -145,6 +145,12 @@
     }
   },
   "tools": {
+    "cidq": {
+      "default": {
+        "revision": "78c290d7184b68c2c4eda4b243f561996d210d95",
+        "sha256": "9c3e6e0148539f842f4a0faef725847b15ed249ce3897c6173459fdc66bcc4c5"
+      }
+    },
     "cidr": {
       "default": {
         "revision": "20bebc3618f8abc99827bc1a5d90d24785cbf606",

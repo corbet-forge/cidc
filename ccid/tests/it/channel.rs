@@ -780,7 +780,7 @@ fn channel_json_carries_valid_fleet_data() {
     assert!(channel["classes"].is_object());
 }
 
-/// The tools of the pipeline (`cidr`, `cidd`) are members of the channel, `tools.<name>`, with the shape of the channel's own
+/// The tools of the pipeline (`cidq`, `cidr`, `cidd`) are members of the channel, `tools.<name>`, with the shape of the channel's own
 /// release selection: a `default` and per-class overrides, each a full commit id and a sha256. The member of a tool is added
 /// when its first release is published and its digest verified; any member that is there must be well formed, because the
 /// release and delivery jobs of every repository that renders them run the binary it names.
@@ -793,7 +793,7 @@ fn channel_json_tool_members_name_full_commit_ids_and_sha256_digests() {
     };
     for (name, member) in tools.as_object().expect("tools is an object") {
         assert!(
-            ["cidr", "cidd"].contains(&name.as_str()),
+            ["cidq", "cidr", "cidd"].contains(&name.as_str()),
             "the channel names a tool no pipeline step fetches: {name}"
         );
         let mut entries = vec![&member["default"]];
