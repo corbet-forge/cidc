@@ -2319,6 +2319,12 @@ mod tests {
         let body = rendered(root.path(), &Templates::CURRENT)[&ci].clone();
         let job = &body[body.find("\n  queue:\n").expect("the queue job")..];
         assert!(job.contains("\n    needs: [verify]\n"), "{job}");
+        // The job itself runs on every ref; only its step looks at the ref.
+        assert!(job.contains("\n    if: ${{ always() }}\n"), "{job}");
+        assert!(
+            job.contains("\n      - if: ${{ startsWith(github.ref_name, 'queue-batch/') }}\n"),
+            "{job}"
+        );
         assert!(job.contains("\n    runs-on: linux\n"), "{job}");
         fs::write(
             root.path().join(".forgejo/workflows/queue.yml"),

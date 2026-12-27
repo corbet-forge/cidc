@@ -3,7 +3,7 @@
 ## Unreleased
 
 - An Intel macOS platform (`macos-x86_64`, `macos-x64`) in `.ci/release.toml` is no longer refused.
-- In a repository enrolled in the landing queue (it holds `.forgejo/workflows/queue.yml` without a `# WATCH ONLY` line) `ci.yml` ends with a `queue` job that starts the queue again after a `queue-batch/**` run; it never fails. Needs cidq 0.2.5.
+- In a repository enrolled in the landing queue (it holds `.forgejo/workflows/queue.yml` without a `# WATCH ONLY` line) `ci.yml` ends with a `queue` job that starts the queue again after a `queue-batch/**` run; it never fails, and on other refs it succeeds without doing anything. Needs cidq 0.2.5.
 - No time limit in the rendered workflows: the delivery, rollback and publication hand-off jobs lose `timeout-minutes: 5`, and the wait for a source slot ends after a time only when `CI_TIMEOUT` is set (it says once that it waits).
 - A `cargo` check runs `fmt`, then `clippy`, then the rest, whatever order its `actions` list them in; `clippy` goes on with `--keep-going`.
 - Without `MemAvailable` in `/proc/meminfo`, admission counts `MemFree`+`Buffers`+`Cached` and says so.

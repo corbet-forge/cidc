@@ -1,9 +1,12 @@
   queue:
-    if: ${{ always() && startsWith(github.ref_name, 'queue-batch/') }}
+    # Never skipped as a job: a skipped job is a commit status "skipped", which a merger reads as not green. Elsewhere than
+    # on a queue batch its one step is skipped and the job succeeds.
+    if: ${{ always() }}
     needs: [CCID_NEEDS]
     runs-on: linux
     steps:
-      - env:
+      - if: ${{ startsWith(github.ref_name, 'queue-batch/') }}
+        env:
           TOKEN: ${{ github.token }}
         run: |
           printf 'Authorization: token %s\n' "$TOKEN" | curl -q -fsS --retry 3 --max-time 60 -H @- -H 'Content-Type: application/json' \
