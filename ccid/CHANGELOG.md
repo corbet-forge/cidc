@@ -2,6 +2,7 @@
 
 ## 0.1.8 — 2026-12-27
 
+- A silent or refused connection is no answer: the repository fetch of `job-run`, the downloads of tools and the rendered fetch steps wait for it, with growing pauses and no total limit, instead of failing after some seconds. A channel already seen is still used at once.
 - `runs-on` gets the labels `nix`, `signing` and `waits` where a job needs them and the release channel lists them in `runner_labels` (`docs/rendering.md`); `--check` accepts any of them left out.
 - Coverage is measured once and judged separately: `ccid cached` keeps the reports of an execution whose tests all passed, and a commit that only moves `.ci/coverage-floor.*.tsv` is judged over them without running a test (`docs/coverage.md`). The verdict key of a check that runs `ccid coverage run` holds the nightly toolchain it uses.
 - `.ci/mac-cross.toml`: `mac-cross build` makes ccid for both macOS processors on Linux.

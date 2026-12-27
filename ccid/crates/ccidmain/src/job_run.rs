@@ -470,6 +470,8 @@ fn forge_read(url: &str, token: &str, max_time: &str) -> Option<String> {
         resume: false,
         args: &["--max-time", max_time, "-H", &authorization],
         environment: None,
+        // What these reads answer is advice: without it the run goes on and checks more.
+        wait: false,
     })
     .map_err(|error| eprintln!("ccid job-run: {error}"))
     .ok()?;
@@ -640,32 +642,41 @@ fn fetch_rounds(dir: &Path, want: &str, token: &str, pace: &Pace, depth: &str) -
                 .env("GIT_CONFIG_SYSTEM", "/dev/null")
                 .env("GIT_CONFIG_COUNT", "0");
         }
-        command
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
+        ask(&mut command)
     };
     // A commit a push created seconds ago may not be visible to the fetch yet ("upload-pack: not our ref": the nightly Renovate branches were red for exactly that on 2026-11-19 to
     // 11-23, 12 pull requests, each run started 4-6 s after its push, nothing ever reran them). Each round asks the near copy, then the forge itself; the wait before the next round
     // grows (5, 10, 15, 20, 25 s: a wait, not a limit), so a commit that appears within about 75 s is fetched and only a commit that is really gone fails the job.
-    for round in 0..FETCH_ROUNDS {
+    // A forge that does not answer has said nothing about the commit: such a round does not count, and is waited out.
+    let mut waits = Waits::new(pace, want);
+    let mut round = 0;
+    let mut first = true;
+    while round < FETCH_ROUNDS {
         if round > 0 {
             std::thread::sleep(pace.fetch_wait * round as u32);
         }
-        if attempt(false, want, &[]) {
+        if attempt(false, want, &[]) == Answer::Fetched {
             return Ok(());
         }
-        if round == 0 {
+        if first {
             eprintln!("local copy lacks {want}, fetching from the forge");
             // A copy that lags still holds nearly all of a history: take that from it, and the rest from the forge. A
             // copy that is broken or gone changes nothing. Only for the whole history: a shallow tip taken here would
             // leave the clone shallow for a check that reads history.
-            if depth == EVERYTHING && attempt(false, &format!("+HEAD:{NEAR}"), &["--no-tags"]) {
+            if depth == EVERYTHING
+                && attempt(false, &format!("+HEAD:{NEAR}"), &["--no-tags"]) == Answer::Fetched
+            {
                 eprintln!("its history is taken from the local copy");
             }
         }
-        if attempt(true, want, &[]) {
-            return Ok(());
+        match attempt(true, want, &[]) {
+            Answer::Fetched => return Ok(()),
+            Answer::Silent => {
+                first = false;
+                waits.pause();
+                continue;
+            }
+            Answer::Failed => {}
         }
         // A kept directory that lost an object is offered as whole all the same, and the server leaves that object out:
         // without the names everything comes again, which also repairs it.
@@ -674,8 +685,81 @@ fn fetch_rounds(dir: &Path, want: &str, token: &str, pace: &Pace, depth: &str) -
                 update_ref(dir, pace, &["-d", name]);
             }
         }
+        first = false;
+        round += 1;
     }
     Err(failure(format!("cannot fetch {want}")))
+}
+
+/// How one fetch ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Fetched,
+    /// The server answered, or git failed on its own: what it asked for is not to be had this way.
+    Failed,
+    /// No answer at all: a silent or refused connection.
+    Silent,
+}
+
+/// What git says when no answer came.
+const SILENCE: &[&str] = &[
+    "Could not resolve host",
+    "Failed to connect",
+    "Couldn't connect",
+    "Connection refused",
+    "Connection reset",
+    "Connection timed out",
+    "Operation timed out",
+    "Operation too slow",
+    "Empty reply from server",
+    "Recv failure",
+    "SSL_ERROR_SYSCALL",
+];
+
+/// Run a git fetch, passing on what it says. A connection that moves nothing for a minute is ended.
+fn ask(command: &mut Command) -> Answer {
+    command
+        .env("GIT_HTTP_LOW_SPEED_LIMIT", "1")
+        .env("GIT_HTTP_LOW_SPEED_TIME", "60");
+    let Ok(output) = command.stderr(Stdio::piped()).output() else {
+        return Answer::Failed;
+    };
+    let said = String::from_utf8_lossy(&output.stderr);
+    eprint!("{said}");
+    if output.status.success() {
+        Answer::Fetched
+    } else if SILENCE.iter().any(|words| said.contains(words)) {
+        Answer::Silent
+    } else {
+        Answer::Failed
+    }
+}
+
+/// The waits for a forge that does not answer: growing pauses, no total limit.
+struct Waits<'a> {
+    pace: &'a Pace,
+    what: String,
+    pauses: u32,
+    waiting: Option<ccidl::wait::Waiting>,
+}
+
+impl<'a> Waits<'a> {
+    fn new(pace: &'a Pace, want: &str) -> Self {
+        Self {
+            pace,
+            what: format!("an answer of the forge to the fetch of {want}"),
+            pauses: 0,
+            waiting: None,
+        }
+    }
+
+    fn pause(&mut self) {
+        self.waiting
+            .get_or_insert_with(|| ccidl::wait::begin("forge", self.what.clone(), None));
+        self.pauses = (self.pauses + 1).min(12);
+        eprintln!("no {}; waiting", self.what);
+        std::thread::sleep(self.pace.fetch_wait * self.pauses);
+    }
 }
 
 /// git's depth for the whole history; it also makes a shallow clone complete.
@@ -683,14 +767,19 @@ const EVERYTHING: &str = "2147483647";
 
 /// One fetch from the forge itself, past every near copy.
 pub(crate) fn fetch_from_forge(dir: &Path, want: &str, token: &str, pace: &Pace) -> Result<()> {
-    run_ok(
-        git(pace, dir)
+    let mut waits = Waits::new(pace, want);
+    loop {
+        let answer = ask(git(pace, dir)
             .args(fetch_auth_args(token))
             .args(["fetch", "--quiet", "--depth", "2147483647", "origin", want])
             .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .env("GIT_CONFIG_COUNT", "0"),
-        "git fetch (default branch)",
-    )
+            .env("GIT_CONFIG_COUNT", "0"));
+        match answer {
+            Answer::Fetched => return Ok(()),
+            Answer::Silent => waits.pause(),
+            Answer::Failed => return Err(failure("git fetch (default branch) failed")),
+        }
+    }
 }
 
 /// Rounds of `fetch_depth` (near copy, then the forge): see there.

@@ -51,7 +51,49 @@ fn read(url: &str, output: &Path, resume: bool) -> Result<(), String> {
         resume,
         args: &["--noproxy", "*"],
         environment: Some(&environment),
+        wait: false,
     })
+}
+
+#[test]
+fn a_server_that_is_not_there_is_waited_for_when_the_job_needs_it() {
+    let port = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let url = format!("http://127.0.0.1:{port}/file");
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("file");
+    // Asked once it is given up as before.
+    let error = read(&url, &output, false).unwrap_err();
+    assert!(error.ends_with("curl exit 7"), "{error}");
+    let server = std::thread::spawn(move || {
+        // Longer than all the attempts of a caller that does not wait.
+        std::thread::sleep(Duration::from_millis(1500));
+        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap() > 0 && !line.ends_with("\r\n\r\n") {}
+        stream.write_all(&answer("200 OK", 2, "ok")).unwrap();
+    });
+    let environment: Environment = [("PATH", std::env::var_os("PATH").unwrap())]
+        .into_iter()
+        .map(|(name, value)| (name.into(), value))
+        .collect();
+    let mut environment = environment;
+    environment.insert("CCID_RETRY_PAUSE".into(), "0".into());
+    fetch(&Get {
+        url: &url,
+        output: &output,
+        resume: false,
+        args: &["--noproxy", "*"],
+        environment: Some(&environment),
+        wait: true,
+    })
+    .unwrap();
+    assert_eq!(fs::read_to_string(&output).unwrap(), "ok");
+    server.join().unwrap();
 }
 
 #[test]
@@ -175,6 +217,7 @@ fn a_credential_of_the_configuration_stays_with_the_host_it_was_given_for() {
             resume: false,
             args: &["--noproxy", "*"],
             environment: Some(&environment),
+            wait: false,
         },
         "header = \"Authorization: token abc\"\n",
     )

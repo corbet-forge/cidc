@@ -220,3 +220,45 @@ fn no_rendered_text_gives_a_token_to_a_program_as_an_argument() {
     }
     assert!(read >= 12, "{read}");
 }
+
+#[test]
+fn a_server_that_is_not_there_is_waited_for_unless_there_is_something_else() {
+    let port = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let url = format!("http://127.0.0.1:{port}/file");
+    // With something else to go on it is given up after the usual attempts.
+    let directory = tempfile::tempdir().unwrap();
+    let script = format!(
+        "set -eu\n{}\nccid_fallback=1\nccid_get \"$1\" \"$2\" --noproxy '*'\n",
+        include_str!("fetch.sh")
+    );
+    let result = Command::new("bash")
+        .args(["-c", &script, "step"])
+        .arg(directory.path().join("file"))
+        .arg(&url)
+        .env("CCID_RETRY_PAUSE", "0")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{said}");
+    assert!(said.contains("after 5 attempt(s): HTTP 000"), "{said}");
+    let server = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        for line in BufReader::new(stream.try_clone().unwrap()).lines() {
+            if line.unwrap().is_empty() {
+                break;
+            }
+        }
+        stream.write_all(WHOLE.as_bytes()).unwrap();
+    });
+    let (result, body) = get(&url);
+    let said = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{said}");
+    assert!(said.contains("waiting"), "{said}");
+    assert_eq!(body, "0123456789");
+    server.join().unwrap();
+}

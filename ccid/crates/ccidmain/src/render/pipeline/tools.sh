@@ -14,7 +14,10 @@ CCID_FETCH
 channel_url="${CIDR_CHANNEL_URL:-${CCID_CHANNEL_URL:-}}"
 if [ -n "$channel_url" ]; then
   answer=$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ccid-channel.XXXXXX")
+  # With a channel seen before, or a release named by the runner, a silent forge is not waited for.
+  if [ -r "$state/last-good.json" ] || [ -n "${CCID_TOOL_REVISION:-}" ]; then ccid_fallback=1; fi
   if ccid_token_get "$CCID_FORGE_TOKEN" "$answer" "$channel_url" --max-time 30; then chan=$(cat "$answer"); fi
+  ccid_fallback=
   rm -f "$answer"
   if [ -n "$chan" ] && part=$(mktemp "$state/last-good.json.XXXXXX" 2>/dev/null); then if printf '%s' "$chan" > "$part" 2>/dev/null; then mv -f "$part" "$state/last-good.json" 2>/dev/null || rm -f "$part" || true; else rm -f "$part" || true; fi; fi
 fi

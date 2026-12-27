@@ -295,6 +295,32 @@ const TRANSITIONS: &[Transition] = &[
         since: "3838a7cebda63868ad6bd552946048c9245f0f3a",
         previous: "",
     },
+    // A silent or refused connection is waited for, not given up after 5 attempts. The bodies 0.1.8 renders.
+    Transition {
+        template: Template::ForgejoShim,
+        since: "acacae3157e9c59b90d56c8e1965dc376bd1dff5",
+        previous: include_str!("render/previous/forgejo-shim-0.1.8.yml"),
+    },
+    Transition {
+        template: Template::PipelineTools,
+        since: "acacae3157e9c59b90d56c8e1965dc376bd1dff5",
+        previous: include_str!("render/previous/tools-0.1.8.sh"),
+    },
+    Transition {
+        template: Template::ForgejoSteps,
+        since: "acacae3157e9c59b90d56c8e1965dc376bd1dff5",
+        previous: include_str!("render/previous/forgejo-steps-0.1.8.yml"),
+    },
+    Transition {
+        template: Template::UpstreamSyncMerge,
+        since: "acacae3157e9c59b90d56c8e1965dc376bd1dff5",
+        previous: include_str!("render/previous/upstream-sync-merge-0.1.8.sh"),
+    },
+    Transition {
+        template: Template::UpstreamSyncPublish,
+        since: "acacae3157e9c59b90d56c8e1965dc376bd1dff5",
+        previous: include_str!("render/previous/upstream-sync-publish-0.1.8.sh"),
+    },
 ];
 
 /// `[check_shell]` opts a repository in. The table is intentionally empty:

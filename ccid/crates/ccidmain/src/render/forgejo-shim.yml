@@ -18,7 +18,10 @@
           CCID_FETCH
           if [ -n "${CCID_CHANNEL_URL:-}" ]; then
             answer=$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ccid-channel.XXXXXX")
+            # With a channel seen before, or a release named by the runner, a silent forge is not waited for.
+            if [ -r "$state/last-good.json" ] || [ -n "${CCID_TOOL_REVISION:-}" ]; then ccid_fallback=1; fi
             if ccid_token_get "$CCID_FORGE_TOKEN" "$answer" "$CCID_CHANNEL_URL" --max-time 30; then chan=$(cat "$answer"); fi
+            ccid_fallback=
             rm -f "$answer"
             # Atomic: a concurrent job reading the copy never sees it half written (a temporary file in the same directory, then a rename).
             if [ -n "$chan" ] && part=$(mktemp "$state/last-good.json.XXXXXX" 2>/dev/null); then if printf '%s' "$chan" > "$part" 2>/dev/null; then mv -f "$part" "$state/last-good.json" 2>/dev/null || rm -f "$part" || true; else rm -f "$part" || true; fi; fi

@@ -13,7 +13,7 @@ use std::{
 
 use ccidl::Environment;
 
-/// Requests made for one address before it is given up.
+/// Requests made of a server that answers badly before the address is given up.
 pub const ATTEMPTS: u32 = 5;
 
 /// The pause before attempt n+1 is n times this; `CCID_RETRY_PAUSE` (whole seconds) replaces it.
@@ -29,7 +29,15 @@ pub struct Get<'a> {
     pub args: &'a [&'a str],
     /// The environment curl runs in; `None` for this process's own.
     pub environment: Option<&'a Environment>,
+    /// Without this the job cannot go on: no answer at all (a silent or refused connection) is then waited for, without
+    /// a total limit. A caller that can do without the answer leaves it off.
+    pub wait: bool,
 }
+
+/// curl's exits for a connection that said nothing: the name, the connect, a broken or silent transfer.
+const SILENT: &[i32] = &[6, 7, 18, 28, 35, 52, 55, 56];
+/// The pause between two asks of a silent server grows to this many times the first.
+const WAIT_PAUSES: u32 = 30;
 
 /// The address as it may be printed: without credentials and without a query.
 fn printable(url: &str) -> String {
@@ -57,7 +65,7 @@ fn pause(environment: Option<&Environment>) -> Duration {
 }
 
 /// Read `get.url` into `get.output`. Every failure is tried again with a growing pause, except an HTTP answer 4xx other
-/// than 408 and 429. The error is one line naming the address, never a header or a credential.
+/// than 408 and 429; see [`Get::wait`] for a server that does not answer. The error is one line naming the address, never a header or a credential.
 pub fn fetch(get: &Get<'_>) -> Result<(), String> {
     transfer(get, None)
 }
@@ -87,6 +95,8 @@ fn run(mut command: Command, config: Option<&str>) -> std::io::Result<std::proce
 fn transfer(get: &Get<'_>, config: Option<&str>) -> Result<(), String> {
     let step = pause(get.environment);
     let mut attempt = 1;
+    let mut waited = 0;
+    let mut waiting = None;
     loop {
         let mut command = Command::new("curl");
         if let Some(environment) = get.environment {
@@ -94,6 +104,8 @@ fn transfer(get: &Get<'_>, config: Option<&str>) -> Result<(), String> {
         }
         command.args(["-q", "--silent", "--show-error", "--fail", "--location"]);
         command.args(["--connect-timeout", "30", "--write-out", "%{http_code}"]);
+        // A connection that moves nothing for a minute is silent: it is ended and asked again.
+        command.args(["--speed-limit", "1", "--speed-time", "60"]);
         command.args(get.args);
         if config.is_some() {
             command.args(["--config", "-"]);
@@ -122,6 +134,24 @@ fn transfer(get: &Get<'_>, config: Option<&str>) -> Result<(), String> {
         let refused = status.len() == 3
             && status.starts_with('4')
             && !matches!(status.as_str(), "408" | "429");
+        // An error answer of the server (4xx, 5xx) is an answer; a transfer that broke under a good one is not.
+        let silent = SILENT.contains(&exit) && !status.starts_with(['4', '5']);
+        if get.wait && silent && !restart {
+            waiting.get_or_insert_with(|| {
+                ccidl::wait::begin(
+                    "forge",
+                    format!("an answer from {}", printable(get.url)),
+                    None,
+                )
+            });
+            waited = (waited + 1).min(WAIT_PAUSES);
+            eprintln!(
+                "ccid: no answer from {} (curl exit {exit}); waiting",
+                printable(get.url)
+            );
+            std::thread::sleep(step * waited);
+            continue;
+        }
         if attempt >= ATTEMPTS || (refused && !restart) {
             return Err(format!(
                 "download of {} failed after {attempt} attempt(s): HTTP {status}, curl exit {exit}",

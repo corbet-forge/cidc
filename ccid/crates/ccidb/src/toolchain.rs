@@ -720,6 +720,7 @@ fn fetch(url: &str, output: &Path, resume: bool, environment: &Environment) -> R
         resume,
         args: &["-A", "ci-dependency-fetch/1.0"],
         environment: Some(environment),
+        wait: true,
     })
     .map_err(failure)
 }

@@ -176,6 +176,7 @@ fn kept(tool: &Tool, store: &Path, access: &Access<'_>) -> Result<PathBuf> {
             "300",
         ],
         environment: None,
+        wait: true,
     };
     match &config {
         Some(config) => ccidb::download::fetch_with_config(&get, config),

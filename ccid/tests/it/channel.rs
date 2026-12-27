@@ -144,8 +144,8 @@ fn channel_json_entries_are_published_with_the_named_digest() {
     );
 }
 
-/// The number of attempts the published-digest check makes at a forge that looks down before it calls the forge
-/// unreachable (see `fetch_release`): about a minute of waiting between them.
+/// The number of requests the published-digest check makes of a forge that answers with an error before it calls the
+/// forge unreachable (see `fetch_release`).
 const FORGE_FETCH_ATTEMPTS: usize = 6;
 
 /// The backoff between forge-fetch attempts in `fetch_release`: 2, 4, 8, 16, 32 s (five pauses for six attempts,
@@ -164,29 +164,36 @@ struct Fetched {
     attempts: usize,
 }
 
-/// Fetch a release from the package registry at `url` with curl, telling a forge outage from a wrong channel: a
-/// transport failure (curl exit 5, 6, 7, 28, 35, 52, 55 or 56) or an HTTP 5xx is retried — the pause before the
-/// second attempt is `delays[0]`, before the third `delays[1]` and so on, with `attempts` the most tries made — and
-/// once they are spent the error reads `forge unreachable: ...`. An HTTP 4xx is never retried: the release is not
-/// there, and the error keeps the `cannot be fetched from the package registry` text. The code comes from
-/// `--write-out '%{http_code}'`, appended to curl's stdout: on an HTTP error `--fail` leaves only that code there,
-/// on success the body's own bytes precede it, and a transport failure reports `000`.
+/// Fetch a release from the package registry at `url` with curl, telling a forge outage from a wrong channel. No answer
+/// (curl exit 5, 6, 7, 18, 28, 35, 52, 55 or 56) is waited for without a total limit, the pauses growing along `delays`
+/// and then staying at its last. An HTTP 5xx is retried, `attempts` requests at most, and then reads
+/// `forge unreachable: ...`. An HTTP 4xx is never retried: the release is not there, and the error keeps the
+/// `cannot be fetched from the package registry` text. The code comes from `--write-out '%{http_code}'`, appended to
+/// curl's stdout: on an HTTP error `--fail` leaves only that code there, on success the body's own bytes precede it,
+/// and a transport failure reports `000`.
 fn fetch_release(
     url: &str,
     attempts: usize,
     delays: &[std::time::Duration],
 ) -> Result<Fetched, String> {
     assert!(attempts >= 1, "fetch_release: at least one attempt");
-    let mut last: Option<String> = None;
-    for attempt in 1..=attempts {
+    // Attempts are counted against a server that answers badly. No answer at all is waited for, without a total limit:
+    // the push job of a forge that is silent for some minutes must not go red.
+    let mut attempt = 0;
+    let mut waited = 0;
+    loop {
+        attempt += 1;
         let output = std::process::Command::new("curl")
             .args([
                 "--fail",
                 "--silent",
                 "--show-error",
                 "--location",
-                "--max-time",
-                "300",
+                // A connection that moves nothing for a minute is silent: ended and asked again.
+                "--speed-limit",
+                "1",
+                "--speed-time",
+                "60",
                 "--write-out",
                 "%{http_code}",
             ])
@@ -217,33 +224,41 @@ fn fetch_release(
                 "cannot be fetched from the package registry: {url} returned HTTP {code}: {stderr}"
             ));
         }
-        let retryable = matches!(exit, Some(5 | 6 | 7 | 28 | 35 | 52 | 55 | 56))
-            || (500..600).contains(&code)
-            // `--fail` turns every HTTP error into exit 22; the code above, not the exit, decides those.
-            || (code == 0 && exit.is_none());
-        if !retryable {
+        // `--fail` turns every HTTP error into exit 22; the code above, not the exit, decides those.
+        let busy = (500..600).contains(&code);
+        let silent = !busy
+            && (matches!(exit, Some(5 | 6 | 7 | 18 | 28 | 35 | 52 | 55 | 56))
+                || (code == 0 && exit.is_none()));
+        if !busy && !silent {
             return Err(format!(
                 "cannot be fetched from the package registry: {url}: curl exit {:?}: {stderr}",
                 exit
             ));
         }
-        let what = if (500..600).contains(&code) {
-            format!("HTTP {code}")
-        } else {
-            format!("curl exit {}", exit.unwrap_or(-1))
-        };
-        last = Some(format!(
-            "forge unreachable: {url}: {what} after {attempt} attempt(s): {stderr}"
-        ));
-        if attempt < attempts {
-            let pause = delays
-                .get(attempt - 1)
+        let pause = |index: usize| {
+            delays
+                .get(index)
+                .or(delays.last())
                 .copied()
-                .unwrap_or(std::time::Duration::ZERO);
-            std::thread::sleep(pause);
+                .unwrap_or_default()
+        };
+        if silent {
+            eprintln!(
+                "forge silent: {url}: curl exit {}; waiting: {stderr}",
+                exit.unwrap_or(-1)
+            );
+            std::thread::sleep(pause(waited));
+            waited += 1;
+            attempt -= 1;
+            continue;
         }
+        if attempt >= attempts {
+            return Err(format!(
+                "forge unreachable: {url}: HTTP {code} after {attempt} attempt(s): {stderr}"
+            ));
+        }
+        std::thread::sleep(pause(attempt - 1));
     }
-    Err(last.expect("attempts >= 1 leaves a last failure"))
 }
 
 /// Refuses a channel row whose revision has no release record, or whose sha256 differs from the record.
@@ -692,32 +707,29 @@ fn serve_script(script: &[(u16, &[u8])]) -> (String, std::sync::Arc<std::sync::M
 }
 
 #[test]
-fn a_closed_port_fails_as_forge_unreachable_after_the_given_attempts() {
+fn a_port_that_is_closed_for_a_while_is_waited_for() {
+    use std::io::{Read, Write};
     let port = {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.local_addr().unwrap().port()
     };
     let url = format!("http://127.0.0.1:{port}/some/revision/ccid-x86_64-unknown-linux-gnu");
-    let error = fetch_release(&url, 3, &[std::time::Duration::ZERO; 2])
-        .err()
-        .expect("a closed port cannot be fetched");
-    assert!(
-        error.starts_with("forge unreachable:"),
-        "a forge outage must not read as a missing release: {error}"
-    );
-    assert!(error.contains(&url), "the base URL is named: {error}");
-    assert!(
-        error.contains("after 3 attempt(s)"),
-        "the attempt count is named: {error}"
-    );
-    assert!(
-        error.contains("curl exit 7"),
-        "the exit code is named: {error}"
-    );
-    assert!(
-        error.contains("Failed to connect"),
-        "curl's stderr is named: {error}"
-    );
+    let server = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0u8; 8192];
+        let _ = stream.read(&mut request).unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            .unwrap();
+    });
+    // Two attempts are allowed: waiting for an answer takes none of them.
+    let fetched = fetch_release(&url, 2, &[std::time::Duration::from_millis(100)])
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(fetched.bytes, b"ok");
+    assert_eq!(fetched.attempts, 1);
+    server.join().unwrap();
 }
 
 #[test]
