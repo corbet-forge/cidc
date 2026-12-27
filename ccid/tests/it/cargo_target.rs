@@ -284,7 +284,13 @@ fn a_cargo_check_names_wild_cc_only_where_it_is_on_path() {
             .unwrap();
         let said = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{said}");
-        assert_eq!(said.contains("wild-cc is not on PATH"), !linked, "{said}");
-        assert_eq!(used.exists(), linked, "{said}");
+        // `profiles/dev.toml` sets `linker = "wild-cc"` under `[target.x86_64-unknown-linux-gnu]` only.
+        let applies = cfg!(target_arch = "x86_64");
+        assert_eq!(
+            said.contains("wild-cc is not on PATH"),
+            applies && !linked,
+            "{said}"
+        );
+        assert_eq!(used.exists(), applies && linked, "{said}");
     }
 }

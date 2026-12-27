@@ -723,7 +723,8 @@ fn the_store_is_group_writable_when_the_root_is() {
     let store = tempfile::tempdir().unwrap();
     let directory = store.path().join(STORE_DIR);
     fs::create_dir_all(&directory).unwrap();
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o2775)).unwrap();
+    // Only group-writability (`0o020`) decides the record mode; setting `S_ISGID` (`0o2000`) under `/tmp` fails with EPERM where directories inherit `gid 0`.
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o775)).unwrap();
     let mut env = environment();
     env.insert(
         "CCID_RESULT_CACHE".into(),
@@ -2561,6 +2562,7 @@ impl ProofRun {
         fs::write(root.join(".ci/check.sh"), script("true")).unwrap();
         let mut declared = check();
         declared.commands = vec![vec!["sh".into(), ".ci/check.sh".into()]];
+        declared.cache_tools = vec![vec!["git".into(), "--version".into()]];
         declared.cache_inputs = Some(vec!["src/**".into(), "Cargo.toml".into(), ".ci/**".into()]);
         declared.cache_env = cache_env.iter().map(|&name| name.into()).collect();
         let globs = declared.cache_inputs.clone().unwrap();
@@ -2570,7 +2572,7 @@ impl ProofRun {
             root.join(".ci/ccid.toml"),
             format!(
                 "schema = 1\nproject = 'proof-run'\n[checks.verify]\nkind = 'commands'\n\
-                 commands = [['sh', '.ci/check.sh']]\ncache_tools = [['sh', '--version']]\n\
+                 commands = [['sh', '.ci/check.sh']]\ncache_tools = [['git', '--version']]\n\
                  cache_env = {cache_env:?}\n\
                  cache_inputs = ['src/**', 'Cargo.toml', '.ci/**']\n\
                  cache_inputs_measured = {{ tool = '{}', commands = '{}', inputs = '{}', layout = '{}', date = '{}' }}\n",
@@ -4820,7 +4822,12 @@ fn a_cargo_key_says_whether_wild_cc_linked() {
         prepare(root, "verify", &check, env, &commit_id, &[]).unwrap()
     };
     assert_eq!(of("cargo", &with).components.profile, whole);
-    assert_ne!(of("cargo", &without).components.profile, whole);
-    assert_ne!(of("cargo", &without).key, of("cargo", &with).key);
+    if cfg!(target_arch = "x86_64") {
+        assert_ne!(of("cargo", &without).components.profile, whole);
+        assert_ne!(of("cargo", &without).key, of("cargo", &with).key);
+    } else {
+        assert_eq!(of("cargo", &without).components.profile, whole);
+        assert_eq!(of("cargo", &without).key, of("cargo", &with).key);
+    }
     assert_eq!(of("commands", &without).components.profile, whole);
 }

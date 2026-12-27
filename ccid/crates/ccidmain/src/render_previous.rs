@@ -339,17 +339,28 @@ mod tests {
 
     fn world(script: &str, tamper: bool) -> (tempfile::TempDir, Environment) {
         let dir = tempfile::tempdir().unwrap();
-        let triple = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+        let triple = own_system();
         let tool = dir.path().join("ccid").join(OLD).join(&triple);
         fs::create_dir_all(&tool).unwrap();
         let binary = tool.join("ccid");
         ccidl::testkit::write_program(&binary, script);
         let sha = sha256_file(&binary).unwrap();
         let sha = if tamper { "0".repeat(64) } else { sha };
+        let previous_row = if triple.starts_with("aarch64-") {
+            let mut systems = serde_json::Map::new();
+            systems.insert(triple, Value::String(sha));
+            serde_json::json!({
+                "revision": OLD,
+                "sha256": "b".repeat(64),
+                "systems": systems,
+            })
+        } else {
+            serde_json::json!({"revision": OLD, "sha256": sha})
+        };
         let channel = serde_json::json!({
             "default": {"revision": OWN, "sha256": "a".repeat(64)},
             "classes": {"linux": {"revision": OWN, "sha256": "a".repeat(64)}},
-            "previous": {"default": {"revision": OLD, "sha256": sha}, "classes": {"linux": {"revision": OLD, "sha256": sha}}}
+            "previous": {"default": previous_row.clone(), "classes": {"linux": previous_row}}
         });
         let file = dir.path().join("channel.json");
         fs::write(&file, channel.to_string()).unwrap();
@@ -376,14 +387,13 @@ mod tests {
             "wrong digest"
         );
         let (dir, environment) = world("#!/bin/sh\nexit 0\n", false);
-        fs::remove_file(
-            dir.path()
-                .join("ccid")
-                .join(OLD)
-                .join(format!("{}-unknown-linux-gnu", std::env::consts::ARCH))
-                .join("ccid"),
-        )
-        .unwrap();
+        let held = dir
+            .path()
+            .join("ccid")
+            .join(OLD)
+            .join(own_system())
+            .join("ccid");
+        fs::remove_file(held).unwrap();
         assert!(
             previous_binaries(&environment, OWN).is_empty(),
             "missing binary"
@@ -416,7 +426,7 @@ mod tests {
     fn an_empty_room_fetches_the_previous_release_and_keeps_it_only_with_its_digest() {
         for tampered in [false, true] {
             let (dir, mut environment) = world("#!/bin/sh\nexit 0\n", tampered);
-            let system = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+            let system = own_system();
             // the release leaves the tool root and is served from a folder instead: the room holds nothing
             let held = dir.path().join("ccid").join(OLD).join(&system).join("ccid");
             let served = dir.path().join("served").join(OLD);
@@ -466,7 +476,7 @@ mod tests {
             environment.insert("CCID_RETRY_PAUSE".into(), "0".into());
             environment.insert("XDG_CACHE_HOME".into(), dir.path().join("cache").into());
             environment.insert("PATH".into(), std::env::var_os("PATH").unwrap());
-            let system = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+            let system = own_system();
             // The room holds nothing: the held binary exists only as the file the URL would serve.
             let held = dir.path().join("ccid").join(OLD).join(&system).join("ccid");
             fs::remove_file(&held).unwrap();
@@ -500,7 +510,7 @@ mod tests {
         // A fetched release that refuses is drift (Ok(None)), not unknown.
         let (dir, mut environment) = world("#!/bin/sh\nexit 2\n", false);
         environment.insert("CCID_RETRY_PAUSE".into(), "0".into());
-        let system = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+        let system = own_system();
         let held = dir.path().join("ccid").join(OLD).join(&system).join("ccid");
         let served = dir.path().join("served").join(OLD);
         fs::create_dir_all(&served).unwrap();
