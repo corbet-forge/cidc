@@ -1547,8 +1547,8 @@ fn batch_forge(sha: String, batch: std::sync::Arc<std::sync::Mutex<String>>) -> 
             let status = batch.lock().unwrap().clone();
             let body = if request.contains("/branches/main") {
                 format!("{{\"commit\":{{\"id\":\"{sha}\"}}}}")
-            } else if request.contains("/compare/") {
-                "{\"total_commits\":0}".into()
+            } else if request.contains("/commits?sha=") {
+                format!("[{{\"sha\":\"{sha}\"}},{{\"sha\":\"{BEFORE}\"}}]")
             } else if request.contains(&format!("head_sha={BEFORE}")) {
                 format!(
                     "{{\"total_count\":1,\"workflow_runs\":[{{\"id\":3,\"workflow_id\":\"ci.yml\",\"commit_sha\":\"{BEFORE}\",\
