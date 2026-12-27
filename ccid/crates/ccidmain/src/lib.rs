@@ -164,6 +164,9 @@ struct Manifest {
     /// The release flow (`render_schema = 3`): `ccid release` and the rendered `release.yml`.
     #[serde(default)]
     release: Option<release::Releases>,
+    /// `[queue]`: the landing queue, `.forgejo/workflows/queue.yml`. An older ccid refuses the key.
+    #[serde(default)]
+    queue: Option<render::Queue>,
     /// The delivery job of `.ci/delivery.toml` (`render_schema` 2 and 3): `.forgejo/workflows/deliver.yml`. An older ccid refuses the key.
     #[serde(default)]
     deliver: Option<render::pipeline::Deliver>,

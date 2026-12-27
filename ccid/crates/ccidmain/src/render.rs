@@ -13,6 +13,8 @@ use std::{
 mod cached_fetch;
 #[cfg(all(test, unix))]
 mod fetch_tests;
+mod queue;
+pub use queue::Queue;
 mod labels;
 pub mod pipeline;
 mod release;
@@ -320,6 +322,32 @@ const TRANSITIONS: &[Transition] = &[
         template: Template::UpstreamSyncPublish,
         since: "acacae3157e9c59b90d56c8e1965dc376bd1dff5",
         previous: include_str!("render/previous/upstream-sync-publish-0.1.8.sh"),
+    },
+    // A broken tool download is continued. The bodies 0.1.9 renders.
+    Transition {
+        template: Template::ForgejoShim,
+        since: "cb2917946574943c39b8bdb4ab421e66754b54a1",
+        previous: include_str!("render/previous/forgejo-shim-0.1.9.yml"),
+    },
+    Transition {
+        template: Template::PipelineTools,
+        since: "cb2917946574943c39b8bdb4ab421e66754b54a1",
+        previous: include_str!("render/previous/tools-0.1.9.sh"),
+    },
+    Transition {
+        template: Template::ForgejoSteps,
+        since: "cb2917946574943c39b8bdb4ab421e66754b54a1",
+        previous: include_str!("render/previous/forgejo-steps-0.1.9.yml"),
+    },
+    Transition {
+        template: Template::UpstreamSyncMerge,
+        since: "cb2917946574943c39b8bdb4ab421e66754b54a1",
+        previous: include_str!("render/previous/upstream-sync-merge-0.1.9.sh"),
+    },
+    Transition {
+        template: Template::UpstreamSyncPublish,
+        since: "cb2917946574943c39b8bdb4ab421e66754b54a1",
+        previous: include_str!("render/previous/upstream-sync-publish-0.1.9.sh"),
     },
 ];
 
@@ -708,7 +736,7 @@ fn render_outputs_with_stamp(
                 &gating,
             )
         };
-        if *workflow == "ci" && enrolled_in_the_queue(repo)? {
+        if *workflow == "ci" && (parsed.queue.is_some() || enrolled_in_the_queue(repo)?) {
             body.push_str(&queue_job(templates.queue_job, plans)?);
         }
         outputs.insert(
@@ -716,11 +744,24 @@ fn render_outputs_with_stamp(
             body,
         );
     }
+    // the workflows that judge a queue batch, named before the planned release jobs join the inventory
+    let gates: Vec<String> = forgejo
+        .iter()
+        .filter(|(_, plans)| plans.iter().any(|plan| gating.contains(&plan.job)))
+        .map(|(workflow, _)| (*workflow).to_owned())
+        .collect();
     // `[release]`: the jobs of the release workflow are planned, not declared; they belong to the inventory
     // and their workflow is rendered by `release`, not by the generic grouping above.
     inventory.jobs.extend(release::plans(parsed)?);
     refuse_tool_tokens(parsed, central, &inventory.jobs)?;
     outputs.extend(release::outputs(parsed, templates)?);
+    if let Some(queue) = &parsed.queue {
+        let body = queue::workflow(repo, queue, &gates, &outputs)?;
+        outputs.insert(
+            PathBuf::from(format!("{FORGEJO_DIRECTORY}/queue.yml")),
+            body,
+        );
+    }
     // The pipeline workflows (`.ci/delivery.toml`): native Forgejo jobs that run our own tools; none without their tables.
     if parsed.deliver.is_some() && !central {
         return Err(failure(
@@ -2396,6 +2437,87 @@ mod tests {
             .find(|(name, _)| *name == "central")
             .unwrap();
         assert!(!rendered(plain.path(), &Templates::CURRENT)[&ci].contains("\n  queue:\n"));
+    }
+
+    #[test]
+    fn a_declared_queue_is_rendered_and_starts_what_a_push_would() {
+        let fixtures = transition_fixtures();
+        let (_, root) = fixtures
+            .iter()
+            .find(|(name, _)| *name == "central")
+            .unwrap();
+        let manifest = root.path().join(".ci/ccid.toml");
+        let declared = fs::read_to_string(&manifest).unwrap();
+        fs::write(
+            &manifest,
+            format!("{declared}[queue]\nafter_land=['deep.yml','all.yml']\n"),
+        )
+        .unwrap();
+        let workflows = root.path().join(".forgejo/workflows");
+        fs::create_dir_all(&workflows).unwrap();
+        fs::write(
+            workflows.join("deep.yml"),
+            "on:\n  push:\n    branches: [main]\n    paths:\n      - \"src/**\"\n      - 'Cargo.*'\n  workflow_dispatch:\n",
+        )
+        .unwrap();
+        fs::write(workflows.join("all.yml"), "on:\n  workflow_dispatch:\n").unwrap();
+        let outputs = rendered(root.path(), &Templates::CURRENT);
+        let body = &outputs[&PathBuf::from(".forgejo/workflows/queue.yml")];
+        assert!(body.starts_with(GENERATED_MARKER));
+        assert!(!body.contains("CCID_AFTER_LAND") && !body.contains("CCID_WORKFLOWS"));
+        assert!(body.contains("QUEUE_CI_WORKFLOWS: \"ci.yml\""), "{body}");
+        assert!(body.contains(
+            "\n          git diff --quiet \"$base\" \"$sha\" -- ':(glob)src/**' ':(glob)Cargo.*' || start deep.yml\n          start all.yml\n          exit \"$late\"\n          EOF\n"
+        ), "{body}");
+        assert!(outputs[&PathBuf::from(".forgejo/workflows/ci.yml")].contains("\n  queue:\n"));
+        // every shell text of the workflow parses, the lander's here-document too
+        let script: String = body
+            .split("        run: |\n")
+            .nth(2)
+            .unwrap()
+            .lines()
+            .map(|line| format!("{}\n", line.strip_prefix("          ").unwrap_or(line)))
+            .collect();
+        let lander = script
+            .split("<<'EOF'\n")
+            .nth(1)
+            .unwrap()
+            .split("\nEOF\n")
+            .next()
+            .unwrap();
+        for text in [script.as_str(), lander] {
+            let status = std::process::Command::new("sh")
+                .args(["-n", "-c", text])
+                .status()
+                .unwrap();
+            assert!(status.success(), "{text}");
+        }
+        for (name, content, said) in [
+            ("gone.yml", None, "no workflow"),
+            ("pushed.yml", Some("on:\n  push:\n"), "no manual start"),
+        ] {
+            fs::write(
+                &manifest,
+                format!("{declared}[queue]\nafter_land=['{name}']\n"),
+            )
+            .unwrap();
+            if let Some(content) = content {
+                fs::write(workflows.join(name), content).unwrap();
+            }
+            let (parsed, bytes) = load_manifest(root.path(), Path::new(".ci/ccid.toml")).unwrap();
+            let config = parsed.render.as_ref().unwrap();
+            let error = render_outputs(
+                root.path(),
+                Path::new(".ci/ccid.toml"),
+                &parsed,
+                &bytes,
+                config,
+                Schema::of(config).unwrap(),
+                &Templates::CURRENT,
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains(said), "{error}");
+        }
     }
 
     /// A job killed while it takes a slot leaves nothing that holds it: a lock comes into being with its owner in it.
