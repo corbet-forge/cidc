@@ -348,6 +348,14 @@ pub fn claim_slot(base: &Path, slots: usize, pid: u32, pace: &Pace) -> Result<Pa
     }
 }
 
+/// Whether a superseded run ends at once. A check that reads history judges the commits of its own push, which no later
+/// run looks at again: on the default branch such a run is carried out. An event that names no default branch counts as
+/// one of it.
+fn ends_superseded(git_ref: &str, event: Option<&serde_json::Value>, history: bool) -> bool {
+    let default = event.and_then(|event| event.get("repository")?.get("default_branch")?.as_str());
+    !history || default.is_some_and(|name| git_ref != format!("refs/heads/{name}"))
+}
+
 /// A push run whose commit is no longer the tip of its branch is superseded: the newer push has its own run of this workflow, and that run checks everything the older one would
 /// (one checkout of the whole tree). On the default branch a new push does not cancel the runs before it (cancel-in-progress is off there on purpose), so with many pushes every
 /// one queued and waited its turn serially (careervector main, 2026-11-24: 31 waiting runs, the revert's checks 3 h behind them). Such a run now ends successfully at once, before the
@@ -2149,6 +2157,8 @@ pub fn run(options: &Options, pace: &Pace) -> Result<ExitCode> {
     };
     let token = token.ok_or_else(|| failure("CCID_FORGE_TOKEN (the job token) is required"))?;
     std::env::set_current_dir(&dir)?;
+    // A superseded run of the default branch: it ends once the plan shows that no check of it reads history.
+    let mut superseded = None;
     if std::env::var("CCID_SUPERSEDE")
         .map(|v| v != "0")
         .unwrap_or(true)
@@ -2168,8 +2178,14 @@ pub fn run(options: &Options, pace: &Pace) -> Result<ExitCode> {
                             .is_some_and(|f| tip_has_workflow_run(options, newer, f, &token))
                 });
             if let Some(newer) = newer {
-                eprintln!("ccid job-run: superseded: {git_ref} is at {newer} now, whose own run of this workflow checks everything this one would; nothing to do for {}", options.sha);
-                return Ok(ExitCode::SUCCESS);
+                let notice = format!("ccid job-run: superseded: {git_ref} is at {newer} now, whose own run of this workflow checks everything this one would; nothing to do for {}", options.sha);
+                // Off the default branch nothing needs the plan, and no checkout is made.
+                if !ends_superseded(&git_ref, event_payload().as_ref(), true) {
+                    superseded = Some(notice);
+                } else {
+                    eprintln!("{notice}");
+                    return Ok(ExitCode::SUCCESS);
+                }
             }
         }
     }
@@ -2191,6 +2207,13 @@ pub fn run(options: &Options, pace: &Pace) -> Result<ExitCode> {
             return Err(error);
         }
     };
+    if let Some(notice) = superseded {
+        let git_ref = std::env::var("GITHUB_REF").unwrap_or_default();
+        if ends_superseded(&git_ref, event_payload().as_ref(), plan.history) {
+            eprintln!("{notice}");
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
     let fetch_command = prepare_job_fetch_keys(&plan, &secrets)?;
     let mut plan = plan;
     if plan.submodules {
@@ -2697,6 +2720,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(hit, ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn a_superseded_run_of_the_default_branch_still_judges_the_commits_of_its_push() {
+        let manifest = |history: &str| {
+            let text = format!("schema = 1\nproject = 'x'\n[checks.signed]\nkind = 'commands'\ncommands = [['true']]\ncache = false\n{history}\n[jobs.history]\nscheduler = 'forgejo'\nruns_on = 'linux'\nchecks = ['signed']\nworkflow = 'history'\ncommand = ['ccid:run-declared-checks']\n");
+            let parsed = crate::parse_manifest(text.as_bytes()).unwrap();
+            jobs::plan_parsed(&parsed, "history", None).unwrap().history
+        };
+        // two pushes, the first one's run starting after the second push
+        let (first, second) = ("a".repeat(40), "b".repeat(40));
+        let newer = superseded_by("push", "refs/heads/trunk", &first, Some(&second));
+        assert_eq!(newer, Some(second));
+        let event = serde_json::json!({"repository": {"default_branch": "trunk"}});
+        let ends = |git_ref: &str, history: &str| {
+            ends_superseded(git_ref, Some(&event), manifest(history))
+        };
+        for reading in ["history = true", "history = 'push'"] {
+            assert!(!ends("refs/heads/trunk", reading), "{reading}");
+            // another branch reaches the default one only through a run over all of it
+            assert!(ends("refs/heads/work", reading), "{reading}");
+        }
+        assert!(ends("refs/heads/trunk", ""));
+        assert!(!ends_superseded("refs/heads/trunk", None, true));
     }
 
     #[test]

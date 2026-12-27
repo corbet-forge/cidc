@@ -17,6 +17,8 @@
 - A checkout into a kept directory offers the server its last commit, so a fetch brings only what is new (before, every
   fetch from the forge brought the whole tree or history). Where the runner's near copy lags and a whole history is
   asked for, the history is taken from the copy first.
+- A run of the default branch with a check that reads history is no longer ended as superseded: the commits of its push
+  were looked at by no other run.
 
 ## 0.1.7 — 2026-12-27
 
