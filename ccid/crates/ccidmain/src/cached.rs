@@ -1575,20 +1575,34 @@ pub(crate) fn verdict_epoch_label() -> String {
 }
 
 /// What the executor's own result cache binds into its keys (cmnp's `tool_revision`): the epoch, and whether the run is on
-/// a runner. The executor passes no runner marker on to a cargo check and keys none for it, so without this a runner
-/// would replay a result made elsewhere and store it as its own.
+/// a runner, and whether on the machine's own tools (`[runtime]` without nix). The executor passes no marker of either
+/// on to a cargo check and keys none for it, so without this a runner would replay a result made elsewhere and store
+/// it as its own.
 fn executor_semantics(environment: &Environment) -> String {
-    let epoch = verdict_epoch_label();
+    let mut label = verdict_epoch_label();
     if cached_verdict::on_runner(environment) {
-        format!("{epoch} runner")
-    } else {
-        epoch
+        label.push_str(" runner");
     }
+    if crate::value(environment, crate::runtime::TOOLS_ENV).is_some() {
+        label.push_str(" machine-tools");
+    }
+    label
 }
 
 #[cfg(test)]
 mod epoch_tests {
     use super::*;
+
+    #[test]
+    fn a_result_made_with_the_machines_tools_has_a_key_of_its_own() {
+        let mut environment = Environment::new();
+        let ours = executor_semantics(&environment);
+        environment.insert(crate::runtime::TOOLS_ENV.into(), "machine".into());
+        assert_eq!(
+            executor_semantics(&environment),
+            format!("{ours} machine-tools")
+        );
+    }
 
     /// The executor waits for another run of the same key inside itself and reports it: that is waiting, and the time
     /// for it is in the room the executor gets (the test below).

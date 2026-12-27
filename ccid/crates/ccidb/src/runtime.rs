@@ -104,6 +104,12 @@ pub(crate) const NIXPKGS_NAR_HASH: &str = "sha256-IItrdb7Puk05RqOBWZYFC5X6Wl1sJm
 /// runtime never runs nix and installs nothing: it uses what is provisioned there and refuses, naming what is
 /// missing, otherwise (a host without the nix daemon, such as the release publish host's build unit).
 pub const PROVISIONED_ENV: &str = "CCID_RUNTIME_PROVISIONED";
+/// Set by the runtime, never by a caller, when the job runs on the machine's own tools: every result key holds it, so
+/// a pass won with them never answers for one won with the tools ccid provides.
+pub const TOOLS_ENV: &str = "CCID_RUNTIME_TOOLS";
+/// A Linux runner that is meant to run `[runtime]` jobs without nix says so with `1` here. Without it such a job is
+/// refused: there nix is expected. macOS and the BSDs need no word.
+pub const WITHOUT_NIX_ENV: &str = "CCID_RUNTIME_WITHOUT_NIX";
 /// What `ccid runtime-provision --toolchain FILE` provides when given: the exact tools a release record
 /// names for the build that produced it, so a later provisioned `runtime-run` hands the command exactly
 /// those tools (a rustup toolchain through `RUSTUP_TOOLCHAIN`, a nix store path through its `bin`).
@@ -258,7 +264,7 @@ pub use setup::{
 mod setup {
     use super::{
         namespace, Runtime, BASE_TOOLS, FREEBSD_CC, FREEBSD_SUFFIX, NIXPKGS_NAR_HASH,
-        NIXPKGS_REVISION, NIX_STORE, PROVISIONED_ENV,
+        NIXPKGS_REVISION, NIX_STORE, PROVISIONED_ENV, TOOLS_ENV, WITHOUT_NIX_ENV,
     };
     use crate::{failure, toolchain, Environment, Result};
     use std::{
@@ -1166,6 +1172,8 @@ mod setup {
         let store_dir =
             Path::new(get(environment, "NIX_STORE_DIR").unwrap_or(OsStr::new(NIX_STORE)))
                 .to_owned();
+        let machine_tools =
+            provisioned.is_none() && crate::compile_cache::executable(environment, "nix").is_none();
         let tool_paths = match &provisioned {
             Some(dir) => match provisioned_tools(dir, &tools, &store_dir) {
                 Ok(paths) => paths,
@@ -1173,6 +1181,13 @@ mod setup {
             },
             None if crate::compile_cache::executable(environment, "nix").is_some() => {
                 build_tools(&tools, environment, None)?
+            }
+            None if cfg!(target_os = "linux")
+                && get(environment, WITHOUT_NIX_ENV) != Some(OsStr::new("1")) =>
+            {
+                return Ok(Setup::Refused(format!(
+                    "[runtime] nix is not on PATH; a runner that is meant to use its own tools sets {WITHOUT_NIX_ENV}=1"
+                )))
             }
             // A machine without nix brings its own programs. They are not looked for: an attribute name is not a
             // program name, and a check that misses one fails with that program's own name.
@@ -1202,6 +1217,9 @@ mod setup {
         };
         let proto_home = toolchains.join("proto");
         let mut variables: BTreeMap<String, String> = BTreeMap::new();
+        if machine_tools {
+            variables.insert(TOOLS_ENV.into(), "machine".into());
+        }
         // PATH as the script built it: each tool's bin in front (the last one first), then the
         // directory of this ccid and proto's shims and bin.
         let mut path: OsString = get(environment, "PATH").unwrap_or_default().to_owned();

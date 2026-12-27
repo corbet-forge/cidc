@@ -1693,6 +1693,11 @@ fn check_identity_payload(
             .filter(|name| name.starts_with("CARGO_PROFILE_"))?;
         Some((name.to_owned(), Some(value.to_string_lossy().into_owned())))
     }));
+    // Set by the runtime for a job on the machine's own tools: its results are its own. Absent otherwise, so other keys
+    // stay as they were.
+    if let Some(tools) = value(environment, crate::runtime::TOOLS_ENV) {
+        declared.insert(crate::runtime::TOOLS_ENV.to_owned(), Some(tools));
+    }
     Ok(on_processor(
         json!({"declaration": check, "env": declared}),
         std::env::consts::ARCH,

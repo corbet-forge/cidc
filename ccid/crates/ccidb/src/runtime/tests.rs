@@ -221,21 +221,31 @@ mod unix {
             config: super::config(&["nodejs_24"]),
             toolchain: None,
         };
-        let env = environment(&[
+        let mut env = environment(&[
             ("CI_CACHE_ROOT", &text(root.path())),
             ("PATH", &text(&empty)),
         ]);
         let exe = root.path().join("ccid/ccid");
-        let setup = super::super::setup::prepare(
-            &runtime,
-            &env,
-            "https://forge.example/o/r",
-            &exe,
-            std::ffi::OsStr::new("git"),
-            &[],
-        )
-        .unwrap();
-        let super::super::setup::Setup::Ready(prepared) = setup else {
+        let prepare = |env: &crate::Environment| {
+            super::super::setup::prepare(
+                &runtime,
+                env,
+                "https://forge.example/o/r",
+                &exe,
+                std::ffi::OsStr::new("git"),
+                &[],
+            )
+            .unwrap()
+        };
+        // On Linux nix is expected: a runner that is meant to do without it says so.
+        if cfg!(target_os = "linux") {
+            let super::super::setup::Setup::Refused(message) = prepare(&env) else {
+                panic!("a Linux runner without nix was not refused");
+            };
+            assert!(message.contains("CCID_RUNTIME_WITHOUT_NIX=1"), "{message}");
+            env.insert("CCID_RUNTIME_WITHOUT_NIX".into(), "1".into());
+        }
+        let super::super::setup::Setup::Ready(prepared) = prepare(&env) else {
             panic!("the runtime refused");
         };
         // Nothing of a tool's is put in front: only proto's directories and ccid's own.
@@ -245,6 +255,7 @@ mod unix {
             prepared.environment["PATH"]
         );
         assert!(!prepared.environment["PATH"].contains("/nix/store"));
+        assert_eq!(prepared.environment["CCID_RUNTIME_TOOLS"], "machine");
     }
 
     #[test]
