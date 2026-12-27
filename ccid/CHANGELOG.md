@@ -1,8 +1,6 @@
 # Changelog
 
-## Unreleased
-
-## Unreleased
+## 0.1.10 — 2026-12-27
 
 - On macOS, Windows and FreeBSD a run says before its first command that a command standing still cannot be watched there.
 - ccid's own tests ask the forge about a channel row once per target directory and again when the row changes; before, every run fetched every release of the channel, and that one test took as long as the whole suite. Two waiting cases run side by side.
@@ -10,6 +8,7 @@
   `rev-list` limited to a path skips the commits that did not touch it. A write that fails is said and nothing more.
 - A job says how long each step of its preparation took, one line per step on stderr: `ccid step: <name>: <seconds> s`.
 - What `nix-store` says about the store paths of a tool set is remembered below the result cache (`toolsets/`): cargo jobs after the first ask nothing (1.6 to 6.8 s of each before). Result keys are unchanged.
+- Dependencies: toml 1 and sha2 0.11.
 
 ## 0.1.9 — 2026-12-27
 
