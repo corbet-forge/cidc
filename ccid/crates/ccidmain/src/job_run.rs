@@ -16,6 +16,7 @@
 //! The module does not know the forge's name or any operator address: the caller passes the server URL and the token
 //! comes from the environment.
 
+use crate::batch_verdict::compare_says_contained;
 use crate::{failure, jobs, Result};
 use std::{
     collections::BTreeMap,
@@ -533,14 +534,6 @@ fn branch_tip_from_json(json: &str) -> Option<String> {
     let doc = serde_json::from_str::<serde_json::Value>(json).ok()?;
     let id = doc.get("commit")?.get("id")?.as_str()?;
     (id.len() >= 40 && id.bytes().all(|b| b.is_ascii_hexdigit())).then(|| id.to_string())
-}
-
-/// Is `sha` an ancestor of the tip? The forge's compare `tip...sha` lists the commits of `sha` the tip lacks: none means `sha` is contained in the tip. Unreadable or absent: false.
-pub(crate) fn compare_says_contained(json: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(json)
-        .ok()
-        .and_then(|doc| doc.get("total_commits")?.as_u64())
-        == Some(0)
 }
 
 /// The current tip of the branch, asked of the forge API itself. A git mirror or copy of the repository may lag the forge (nixnet runs 64 and 65, 2026-11-24: the copy
@@ -2990,19 +2983,6 @@ mod tests {
         assert_eq!(branch_tip_from_json("{}"), None);
         assert_eq!(branch_tip_from_json(r#"{"commit":{"id":"short"}}"#), None);
         assert_eq!(branch_tip_from_json("not json"), None);
-    }
-
-    #[test]
-    fn only_a_tip_that_contains_the_commit_may_supersede_it() {
-        assert!(compare_says_contained(
-            r#"{"total_commits":0,"commits":[]}"#
-        ));
-        assert!(
-            !compare_says_contained(r#"{"total_commits":2,"commits":[]}"#),
-            "the commit has work the tip lacks (an ancestor tip, or a forced branch)"
-        );
-        assert!(!compare_says_contained("{}"));
-        assert!(!compare_says_contained("garbage"));
     }
 
     /// The lag that skipped nixnet runs 64 and 65: the older commit shown as the tip while the forge is at the run's own commit.

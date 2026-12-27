@@ -117,7 +117,7 @@ fn same_range(
         return false;
     }
     let forward = get(&format!("compare/{}...{before}", push.sha))
-        .is_some_and(|json| crate::job_run::compare_says_contained(&json));
+        .is_some_and(|json| compare_says_contained(&json));
     forward
         && get(&format!("actions/runs?head_sha={before}&page=1&limit=50"))
             .and_then(|json| serde_json::from_str::<Value>(&json).ok())
@@ -136,6 +136,14 @@ fn field(run: &Value, name: &str) -> Option<String> {
 /// A time of the record in the one form that compares as text (`2026-12-27T03:06:26Z`).
 fn time(run: &Value, name: &str) -> Option<String> {
     field(run, name).filter(|time| time.len() == 20 && time.ends_with('Z'))
+}
+
+/// Is `sha` an ancestor of the tip? The forge's compare `tip...sha` lists the commits of `sha` the tip lacks: none means `sha` is contained in the tip. Unreadable or absent: false.
+pub(crate) fn compare_says_contained(json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(json)
+        .ok()
+        .and_then(|doc| doc.get("total_commits")?.as_u64())
+        == Some(0)
 }
 
 #[cfg(test)]
@@ -428,5 +436,18 @@ mod tests {
         let list = json!({"total_count": 1, "workflow_runs": [run(7, "success")]}).to_string();
         let get = |path: &str| (!path.ends_with("/jobs")).then(|| list.clone());
         assert_eq!(green_batch_run(&push(), get), None);
+    }
+
+    #[test]
+    fn only_a_tip_that_contains_the_commit_may_supersede_it() {
+        assert!(compare_says_contained(
+            r#"{"total_commits":0,"commits":[]}"#
+        ));
+        assert!(
+            !compare_says_contained(r#"{"total_commits":2,"commits":[]}"#),
+            "the commit has work the tip lacks (an ancestor tip, or a forced branch)"
+        );
+        assert!(!compare_says_contained("{}"));
+        assert!(!compare_says_contained("garbage"));
     }
 }

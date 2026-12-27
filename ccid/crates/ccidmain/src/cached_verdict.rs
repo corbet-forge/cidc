@@ -764,6 +764,9 @@ fn mode_for_meta(meta: &fs::Metadata) -> &'static str {
             return "100755";
         }
     }
+    // Windows has no executable bit to read.
+    #[cfg(not(unix))]
+    let _ = meta;
     "100644"
 }
 
