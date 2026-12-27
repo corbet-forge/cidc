@@ -379,10 +379,21 @@ fn claim_slot_on(base: &Path, slots: usize, pid: u32, pace: &Pace, host: &Host) 
                 if !(ownerless || owner_gone(&held, made, host)) {
                     break;
                 }
+                // Lock directories (not flock) are kept so background daemons never inherit a lock file descriptor.
                 // The owner crashed or was killed: one process wins the rename and reclaims, the others retry.
                 let dead = base.join(format!("slot-{n}.dead.{pid}"));
-                if fs::rename(&lock, &dead).is_ok() {
-                    let _ = fs::remove_dir_all(&dead);
+                match fs::rename(&lock, &dead) {
+                    Ok(()) => {
+                        let _ = fs::remove_dir_all(&dead);
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        let _ = fs::remove_dir_all(&new);
+                        return Err(failure(format!(
+                            "cannot move stale lock {} aside: {error}",
+                            lock.display()
+                        )));
+                    }
                 }
             }
         }
@@ -3284,6 +3295,34 @@ mod tests {
         fs::write(left.join("owner"), "v2 4294967295 1 -").unwrap();
         claim_slot(base.path(), 1, me, &quick()).unwrap();
         assert!(claim_slot(base.path(), 1, me, &quick()).is_err());
+        assert!(!base.path().join(format!("slot.new.{me}")).exists());
+    }
+
+    #[test]
+    fn an_unmovable_stale_lock_errors_instead_of_spinning() {
+        let base = tempfile::tempdir().unwrap();
+        let me = std::process::id();
+        let lock = base.path().join("slot-1.lock");
+        fs::create_dir_all(&lock).unwrap();
+        fs::write(lock.join("owner"), "").unwrap();
+        let dead = base.path().join(format!("slot-1.dead.{me}"));
+        fs::create_dir_all(&dead).unwrap();
+        fs::write(dead.join("blocker"), "").unwrap();
+        let path = base.path().to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let gone = Host {
+                maker_may_live: |_, _| false,
+                ..Host::real()
+            };
+            let result = claim_slot_on(&path, 1, me, &quick(), &gone);
+            let _ = tx.send((result, base));
+        });
+        let (result, base) = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("claim_slot spun when moving a stale lock failed");
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("slot-1.lock"), "{err}");
         assert!(!base.path().join(format!("slot.new.{me}")).exists());
     }
 
