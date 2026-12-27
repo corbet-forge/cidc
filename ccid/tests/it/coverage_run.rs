@@ -91,6 +91,8 @@ if [ "$2" = --version ]; then
   exit 0
 fi
 for out; do :; done
+if [ -e {s}/skip_line ]; then echo "test live ... SKIPPED: no key"; fi
+if [ -e {s}/skip_file ]; then echo "live: no key" >> "$CCID_SKIPS"; fi
 case " $* " in
   *" --json "*) kind=json ;;
   *" --lcov "*) kind=lcov ;;
@@ -1222,4 +1224,73 @@ fn the_wasm_measurement_is_kept_beside_the_native_one() {
         1,
         "the native one is not measured again"
     );
+}
+
+/// A skipped test is not laundered: its run is not kept, however it says so, and the next one runs the tests again.
+#[test]
+#[cfg(unix)]
+fn a_run_with_a_skipped_test_keeps_no_measurement() {
+    for said in ["skip_line", "skip_file"] {
+        let fixture = Fixture::new(FLOOR);
+        let store = fixture.root.join("store");
+        floor(&fixture, "");
+        fixture.touch(said);
+        let skips = fixture.root.join("skips");
+        fs::write(&skips, "").unwrap();
+        for runs in [1, 2] {
+            let output = fixture
+                .command(&["coverage", "run"])
+                .env("CCID_COVERAGE_STORE", &store)
+                .env("CCID_COVERAGE_SOURCES", "a")
+                .env("CCID_SKIPS", &skips)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(0), "{said}: {}", text(&output));
+            assert_eq!(executions(&fixture), runs, "{said}");
+            assert!(
+                said != "skip_line" || text(&output).contains("SKIPPED: no key"),
+                "the output is passed on: {}",
+                text(&output)
+            );
+        }
+    }
+}
+
+/// A red from chance does not stay: the same floors measure anew, and so does a forced run.
+#[test]
+#[cfg(unix)]
+fn a_red_judgement_and_a_forced_run_measure_anew() {
+    let fixture = Fixture::new(FLOOR);
+    let store = fixture.root.join("store");
+    floor(&fixture, "");
+    for (sources, status, runs) in [
+        ("a", 1, 1),
+        // the same floors again
+        ("a", 1, 2),
+    ] {
+        fixture.reports(0);
+        let output = shared(&fixture, &store, sources);
+        assert_eq!(output.status.code(), Some(status), "{}", text(&output));
+        assert_eq!(executions(&fixture), runs);
+    }
+    fixture.reports(1);
+    for (sources, runs) in [("a", 3), ("a", 3), ("a anew", 4), ("a", 4)] {
+        let output = shared(&fixture, &store, sources);
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+        assert_eq!(executions(&fixture), runs, "{sources}");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_store_holds_the_newest_measurement_only() {
+    let fixture = Fixture::new(FLOOR);
+    let store = fixture.root.join("store");
+    floor(&fixture, "");
+    for (sources, runs) in [("a", 1), ("b", 2), ("b", 2), ("a", 3)] {
+        let output = shared(&fixture, &store, sources);
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+        assert_eq!(executions(&fixture), runs, "{sources}");
+        assert_eq!(fs::read_dir(store.join("native")).unwrap().count(), 1);
+    }
 }

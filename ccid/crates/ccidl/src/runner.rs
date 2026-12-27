@@ -249,9 +249,27 @@ impl Received {
 /// gone.
 #[cfg(unix)]
 pub fn status_in_group(command: Command) -> std::io::Result<std::process::ExitStatus> {
+    status_in_group_heard(command, None)
+}
+
+/// [`status_in_group`], with the output passed on through [`crate::notices::forward`] when `found` is given.
+#[cfg(unix)]
+pub fn status_in_group_heard(
+    mut command: Command,
+    found: Option<&crate::notices::Notices>,
+) -> std::io::Result<std::process::ExitStatus> {
+    if found.is_some() {
+        command
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+    }
     let mut command = CommandWrap::from(command);
     command.wrap(process_wrap::std::ProcessGroup::leader());
     let mut child = OwnedChild(command.spawn()?);
+    let forwarding = found.map(|found| {
+        let (out, err) = (child.0.stdout().take(), child.0.stderr().take());
+        (crate::notices::forward(out, err, found), found)
+    });
     let group = i32::try_from(child.0.id())
         .ok()
         .and_then(rustix::process::Pid::from_raw);
@@ -273,6 +291,9 @@ pub fn status_in_group(command: Command) -> std::io::Result<std::process::ExitSt
         && Instant::now() < gone
     {
         thread::sleep(Duration::from_millis(5));
+    }
+    if let Some((forwarding, found)) = forwarding {
+        forwarding.settle(found);
     }
     Ok(status)
 }

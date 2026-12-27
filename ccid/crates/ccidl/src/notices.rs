@@ -293,6 +293,50 @@ impl<W: Write> Drop for Watched<W> {
     }
 }
 
+/// The forwarding of one command's output, listened to for skip notices.
+#[cfg(unix)]
+pub struct Forwarding(Vec<std::thread::JoinHandle<(Vec<u8>, crate::tee::Tail)>>);
+
+/// Pass the piped streams of `child` on as they are written and note the skip notices in them into `found`.
+#[cfg(unix)]
+pub fn forward(
+    stdout: Option<std::process::ChildStdout>,
+    stderr: Option<std::process::ChildStderr>,
+    found: &Notices,
+) -> Forwarding {
+    if stdout.is_none() || stderr.is_none() {
+        unheard(found);
+    }
+    let out =
+        stdout.map(|out| crate::tee::spawn_tee(out, Watched::new(std::io::stdout(), found), false));
+    let err =
+        stderr.map(|err| crate::tee::spawn_tee(err, Watched::new(std::io::stderr(), found), false));
+    Forwarding(out.into_iter().chain(err).collect())
+}
+
+#[cfg(unix)]
+impl Forwarding {
+    /// After the command ended. A process it left behind may hold a pipe open: then not all of it was read.
+    pub fn settle(self, found: &Notices) {
+        let until = std::time::Instant::now() + crate::tee::READER_GRACE;
+        while self.0.iter().any(|reader| !reader.is_finished()) && std::time::Instant::now() < until
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if self.0.iter().any(|reader| !reader.is_finished()) {
+            unheard(found);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn unheard(found: &Notices) {
+    found
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .incomplete = true;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

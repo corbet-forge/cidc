@@ -6,7 +6,7 @@
 use super::{display, failure, variable, Config, Wasm, REPORTS};
 use crate::{Environment, Result};
 use ccidb::toolchain::wasm::test_runner_directory;
-use ccidl::runner::status_in_group;
+use ccidl::{notices::Notices, runner::status_in_group_heard};
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
@@ -81,7 +81,12 @@ pub(super) fn prepare(root: &Path, own_runner: bool, environment: &mut Environme
 
 /// Run one command of this stage in a process group of its own, which a signal ends as a whole;
 /// `Ok(false)` after printing its failure.
-fn execute(command: &[OsString], environment: &Environment, root: &Path) -> Result<bool> {
+fn execute(
+    command: &[OsString],
+    environment: &Environment,
+    root: &Path,
+    heard: Option<&Notices>,
+) -> Result<bool> {
     let interrupted = || failure("ccid coverage run: interrupted");
     if crate::INTERRUPTED.load(Ordering::SeqCst) {
         return Err(interrupted());
@@ -93,7 +98,7 @@ fn execute(command: &[OsString], environment: &Environment, root: &Path) -> Resu
         .env_clear()
         .envs(environment)
         .stdin(Stdio::null());
-    let status = status_in_group(child)
+    let status = status_in_group_heard(child, heard)
         .map_err(|error| failure(format!("cannot start {}: {error}", display(command))))?;
     if crate::INTERRUPTED.load(Ordering::SeqCst) {
         return Err(interrupted());
@@ -113,6 +118,7 @@ fn execute(command: &[OsString], environment: &Environment, root: &Path) -> Resu
 
 /// Run every command and write the three reports over all of them into `out`; `Ok(false)` after
 /// saying why there is no report.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run(
     root: &Path,
     wasm: &Wasm,
@@ -121,6 +127,7 @@ pub(super) fn run(
     mut environment: Environment,
     out: &Path,
     parent: &Path,
+    heard: Option<&Notices>,
 ) -> Result<bool> {
     let target = tempfile::Builder::new()
         .prefix("ccid-coverage-wasm-target-")
@@ -129,11 +136,21 @@ pub(super) fn run(
         "CARGO_LLVM_COV_TARGET_DIR".into(),
         target.path().as_os_str().to_owned(),
     );
-    let outcome = in_target(root, wasm, runs, config, &environment, out, target.path());
+    let outcome = in_target(
+        root,
+        wasm,
+        runs,
+        config,
+        &environment,
+        out,
+        target.path(),
+        heard,
+    );
     target.close()?;
     outcome
 }
 
+#[allow(clippy::too_many_arguments)]
 fn in_target(
     root: &Path,
     wasm: &Wasm,
@@ -142,6 +159,7 @@ fn in_target(
     environment: &Environment,
     out: &Path,
     target: &Path,
+    heard: Option<&Notices>,
 ) -> Result<bool> {
     let mut kept = BTreeMap::new();
     for (index, run) in runs.iter().enumerate() {
@@ -152,7 +170,7 @@ fn in_target(
             runs.len(),
             display(&argv)
         );
-        if !execute(&argv, environment, root)? {
+        if !execute(&argv, environment, root, heard)? {
             return Ok(false);
         }
         let mut now = BTreeMap::new();
@@ -196,7 +214,7 @@ fn in_target(
         }
         command.extend([kind, "--output-path"].map(OsString::from));
         command.push(out.join(name).into_os_string());
-        if !execute(&command, environment, root)? {
+        if !execute(&command, environment, root, heard)? {
             return Ok(false);
         }
     }

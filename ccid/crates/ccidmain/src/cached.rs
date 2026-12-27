@@ -757,7 +757,8 @@ fn run_selection(
 }
 
 /// Name the store of coverage measurements to the run of the one check among `running` that measures, with what a
-/// measurement must have been made from. Not under `--force`, and not where two checks measure: each has its own.
+/// measurement must have been made from. Under `--force` what is stored is not read and the new one replaces it. Not
+/// where two checks of the selection measure: the run has one store to name.
 fn offer_measurement(
     environment: &mut Environment,
     prepared: &[cached_verdict::Prepared],
@@ -765,14 +766,14 @@ fn offer_measurement(
     checks: &BTreeMap<String, crate::Check>,
     force: bool,
 ) {
-    use ccidc::coverage::measurement::{SOURCES, STORE};
+    use ccidc::coverage::measurement::{ANEW, SOURCES, STORE};
     for name in [STORE, SOURCES] {
         environment.remove(std::ffi::OsStr::new(name));
     }
     let mut measuring = running
         .iter()
         .filter(|name| checks.get(*name).is_some_and(crate::runs_coverage));
-    let (Some(name), None, false) = (measuring.next(), measuring.next(), force) else {
+    let (Some(name), None) = (measuring.next(), measuring.next()) else {
         return;
     };
     let Some(entry) = prepared.iter().find(|entry| entry.check == *name) else {
@@ -782,8 +783,12 @@ fn offer_measurement(
         return;
     };
     match entry.measured_sources() {
-        Ok(sources) => {
-            set(environment, STORE, format!("{cache}/measurements"));
+        Ok(mut sources) => {
+            if force {
+                sources.push_str(ANEW);
+            }
+            let slot = entry.measured_slot();
+            set(environment, STORE, format!("{cache}/measurements/{slot}"));
             set(environment, SOURCES, sources);
         }
         Err(error) => eprintln!("ccid: no stored coverage measurement is used: {error}"),

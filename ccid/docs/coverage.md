@@ -61,18 +61,23 @@ and renders exactly as before.
 
 ## One measurement, judged separately
 
-`ccid cached` names a store to the one coverage check it runs (`<CCID_RESULT_CACHE>/measurements`). When every test of an
-execution passed (the documentation examples too), its three reports are kept there before any gate judges them. A later
-run of the same sources judges the stored reports and runs no test: a commit that only moves a floor file, the commit
-after `ccid coverage floor --write` among them, and a repetition of a run that was red at a gate.
+`ccid cached` names a store to the one coverage check it runs (`<CCID_RESULT_CACHE>/measurements/<check>`, one folder per
+check of a repository). When every test of an execution ran and passed (the documentation examples too), its three reports
+are kept there before any gate judges them. A later run of the same sources judges the stored reports and runs no test: a
+commit that only moves a floor file, the commit after `ccid coverage floor --write` among them. An execution in which a
+test was skipped is not kept.
 
 The reports stand for: every committed file but the `.ci/coverage-floor.*.tsv`, the git dependency commits, the check's
 declaration and declared environment, its tools, the nightly `rustc`, `cargo` and `cargo llvm-cov`, this ccid binary and,
 for the wasm execution, the versions of the browser and of the programs around it. Anything else is another measurement.
 A test that reads a floor file is the exception to reckon with: its answer is not measured again.
 
-Nothing is kept or read under `--force`, in a run without a result cache, where two checks of the selection run coverage,
-or in the run that proves a narrowed key. Stored measurements are not pruned.
+A red judgement may come from chance, so the next run over the same sources and floor files measures anew, and so does a
+run under `--force`; what it measures replaces what was there. The newest measurement replaces the one before it (one per
+target), so the store does not grow with the history. Nothing is kept or read in a run without a result cache, where two
+checks of the selection run coverage, or in the run that proves a narrowed key.
+
+The verdict key of a check that runs `ccid coverage run` holds the nightly toolchain's releases, declared or not.
 
 ## Documentation examples
 

@@ -19,6 +19,7 @@
 //! produced itself.
 
 use crate::{Environment, Result};
+use ccidl::notices::Notices;
 use clap::Subcommand;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -2925,17 +2926,23 @@ fn nightly_tool(environment: &Environment, tool: &str) -> Result<PathBuf> {
 }
 
 /// Run one tool command in `root`; `Ok(false)` after printing its failure.
-fn execute(command: &[OsString], environment: &Environment, root: &Path) -> Result<bool> {
+fn execute(
+    command: &[OsString],
+    environment: &Environment,
+    root: &Path,
+    heard: Option<&Notices>,
+) -> Result<bool> {
     if crate::INTERRUPTED.load(Ordering::SeqCst) {
         return Err(failure("ccid coverage run: interrupted"));
     }
-    let status = Command::new(&command[0])
+    let mut child = Command::new(&command[0]);
+    child
         .args(&command[1..])
         .current_dir(root)
         .env_clear()
         .envs(environment)
-        .stdin(std::process::Stdio::null())
-        .status()
+        .stdin(std::process::Stdio::null());
+    let status = status_heard(child, heard)
         .map_err(|error| failure(format!("cannot start {}: {error}", display(command))))?;
     if status.success() {
         return Ok(true);
@@ -2948,6 +2955,34 @@ fn execute(command: &[OsString], environment: &Environment, root: &Path) -> Resu
         display(command)
     );
     Ok(false)
+}
+
+/// The exit of `command`; its output is listened to for skipped tests when `heard` is given.
+#[cfg(unix)]
+fn status_heard(
+    mut command: Command,
+    heard: Option<&Notices>,
+) -> std::io::Result<std::process::ExitStatus> {
+    let Some(found) = heard else {
+        return command.status();
+    };
+    command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command.spawn()?;
+    let forwarding = ccidl::notices::forward(child.stdout.take(), child.stderr.take(), found);
+    let status = child.wait()?;
+    forwarding.settle(found);
+    Ok(status)
+}
+
+/// Nothing is measured apart off unix ([`measurement::Measurement::of`]), so nothing is listened to.
+#[cfg(not(unix))]
+fn status_heard(
+    mut command: Command,
+    _heard: Option<&Notices>,
+) -> std::io::Result<std::process::ExitStatus> {
+    command.status()
 }
 
 /// The options of the configured execution that decide what is selected and how it is built, for `cargo test --doc`:
@@ -3119,6 +3154,7 @@ fn doc_examples(
     child: &Environment,
     root: &Path,
     target: &Path,
+    heard: Option<&Notices>,
 ) -> Result<bool> {
     let arguments = config.llvm_cov_arguments();
     let selection = doctest_selection(&arguments).map_err(failure)?;
@@ -3162,7 +3198,7 @@ fn doc_examples(
     let mut command = vec![cargo.as_os_str().to_owned()];
     command.extend(["test", "--locked", "--doc"].map(OsString::from));
     command.extend(selection.iter().map(OsString::from));
-    execute(&command, &environment, root)
+    execute(&command, &environment, root, heard)
 }
 
 /// Whether a gate newer than 0.1.3 is named: only then are the required sources judged by the
@@ -3399,6 +3435,10 @@ fn produce(
         directory.path().display()
     );
     let measurement = measurement::Measurement::of(&child, root, target, &[&rustc, &cargo]);
+    let heard = measurement
+        .as_ref()
+        .map(|_| measurement::Heard::new(&child));
+    let notices = heard.as_ref().map(|heard| &heard.notices);
     let kept = measurement
         .as_ref()
         .is_some_and(|stored| stored.restore("first", root, root));
@@ -3410,7 +3450,7 @@ fn produce(
         .into_iter()
         .filter(|_| !kept)
     {
-        match execute(&command, &child, root) {
+        match execute(&command, &child, root, notices) {
             Ok(true) => {}
             Ok(false) => {
                 outcome = Ok(1);
@@ -3424,12 +3464,17 @@ fn produce(
     }
     if config.doctests && !kept && matches!(outcome, Ok(0)) {
         // After the reports: nothing the examples build or run can reach them.
-        outcome = doc_examples(&cargo, config, &child, root, directory.path())
+        outcome = doc_examples(&cargo, config, &child, root, directory.path(), notices)
             .map(|passed| u8::from(!passed));
     }
     if let Some(stored) = measurement
         .as_ref()
         .filter(|_| !kept && matches!(outcome, Ok(0)))
+        .filter(|_| {
+            heard
+                .as_ref()
+                .is_some_and(measurement::Heard::every_test_ran)
+        })
     {
         // Every test passed, the documentation examples included: kept before any gate judges it.
         stored.save("first", root, root);
@@ -3488,6 +3533,9 @@ fn produce(
     }
     if matches!(outcome, Ok(0)) {
         outcome = Ok(write_plans(plans));
+    }
+    if let Some(stored) = &measurement {
+        stored.judged(matches!(outcome, Ok(0)));
     }
     let used = directory.path().to_path_buf();
     if let Err(error) = directory.close() {
@@ -3581,6 +3629,8 @@ fn wasm_stage(
     }
     let part = measurement::Measurement::wasm_part(&environment, root);
     let kept = measurement.is_some_and(|stored| stored.restore(&part, root, out.path()));
+    let heard = measurement.map(|_| measurement::Heard::new(&environment));
+    let notices = heard.as_ref().map(|heard| &heard.notices);
     let reported = match (&wasm.command, &wasm.runs) {
         _ if kept => Ok(true),
         (Some(command), _) => {
@@ -3594,17 +3644,33 @@ fn wasm_stage(
                 out.path().display()
             );
             let argv: Vec<OsString> = command.iter().map(OsString::from).collect();
-            execute(&argv, &environment, root)
+            execute(&argv, &environment, root, notices)
         }
         #[cfg(unix)]
         (None, Some(runs)) => {
             wasm_runs::prepare(root, own_runner, &mut environment).and_then(|()| {
-                wasm_runs::run(root, wasm, runs, config, environment, out.path(), parent)
+                wasm_runs::run(
+                    root,
+                    wasm,
+                    runs,
+                    config,
+                    environment,
+                    out.path(),
+                    parent,
+                    notices,
+                )
             })
         }
         _ => Err(failure("[coverage.wasm] needs command or runs")),
     };
-    if let Some(stored) = measurement.filter(|_| !kept && matches!(reported, Ok(true))) {
+    if let Some(stored) = measurement
+        .filter(|_| !kept && matches!(reported, Ok(true)))
+        .filter(|_| {
+            heard
+                .as_ref()
+                .is_some_and(measurement::Heard::every_test_ran)
+        })
+    {
         stored.save(&part, root, out.path());
     }
     let outcome = match reported {

@@ -187,6 +187,53 @@ fn a_coverage_measurement_stands_for_the_sources_less_the_floor_files() {
     );
 }
 
+/// `ccid coverage run` uses the nightly toolchain without any command naming it: it is in the key of such a check, and
+/// only of such a check, whatever `cache_tools` declares.
+#[cfg(unix)]
+#[test]
+fn the_key_of_a_coverage_check_holds_the_nightly_it_uses() {
+    let fixture = fixture("coverage-nightly");
+    let root = fixture.path();
+    let tools = tempfile::tempdir().unwrap();
+    let program = |name: &str, body: String| {
+        ccidl::testkit::write_program(&tools.path().join(name), body);
+    };
+    let nightly = |release: &str| {
+        program(
+            "rustc",
+            format!("#!/bin/sh\necho 'rustc 1.99.0-nightly {release}'\n"),
+        );
+    };
+    nightly("one");
+    program("cargo", "#!/bin/sh\necho 'cargo 1.99.0-nightly'\n".into());
+    program("ccid", "#!/bin/sh\necho 'ccid 0.0.0'\n".into());
+    program(
+        "rustup",
+        format!("#!/bin/sh\necho {}/\"$4\"\n", tools.path().display()),
+    );
+    let mut env = environment();
+    env.insert(
+        "PATH".into(),
+        std::env::join_paths(
+            std::iter::once(tools.path().to_path_buf())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap(),
+    );
+    let mut coverage = check();
+    coverage.commands = vec![vec!["ccid".into(), "coverage".into(), "run".into()]];
+    let plain = check();
+    let measured = prepared_for(root, &env, &coverage);
+    assert!(measured.components.toolchain.contains_key("nightly-rustc"));
+    assert!(measured.components.toolchain.contains_key("nightly-cargo"));
+    assert!(!prepared_for(root, &env, &plain)
+        .components
+        .toolchain
+        .contains_key("nightly-rustc"));
+    nightly("two");
+    assert_ne!(prepared_for(root, &env, &coverage).key, measured.key);
+}
+
 #[test]
 fn every_key_component_changes_the_key_and_none_is_provenance() {
     let fixture = fixture("key");

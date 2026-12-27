@@ -466,8 +466,12 @@ impl Prepared {
         }
     }
 
-    /// The stored files for this key's check definition, `None` for a whole-tree key or a run
-    /// without a store.
+    /// Where the one measurement of this check of this repository is kept, whatever its sources are.
+    pub(crate) fn measured_slot(&self) -> String {
+        let named = format!("{}\0{}", self.repository, self.check);
+        format!("{:x}", Sha256::digest(named.as_bytes()))
+    }
+
     /// What a coverage measurement of this check may be reused for: the key with the whole tree in it, less the floor files,
     /// which only the judgement reads. A narrowed key is not asked: a measurement stands for the sources it was made from.
     pub(crate) fn measured_sources(&self) -> Result<String> {
@@ -482,6 +486,8 @@ impl Prepared {
         components.key_hex()
     }
 
+    /// The stored files for this key's check definition, `None` for a whole-tree key or a run
+    /// without a store.
     pub(crate) fn slot(&self) -> Option<read_sets::Slot> {
         let read_set = self.components.read_set.as_ref()?;
         Some(read_sets::Slot::new(
@@ -1492,6 +1498,18 @@ fn toolchain(check: &crate::Check, environment: &Environment) -> Result<BTreeMap
                 // probed verbatim. An empty argv is refused below, never sliced here.
                 let query: &[String] = if argv.is_empty() { &[] } else { &argv[1..] };
                 add_command_tool(&mut tools, argv, Some(query), environment)?;
+            }
+            // `ccid coverage run` builds and tests with the nightly toolchain, which no command names: a newer one
+            // is another check.
+            if crate::runs_coverage(check) {
+                for words in [&["rustc"][..], &["cargo", "llvm-cov"]] {
+                    let argv: Vec<String> = ["rustup", "run", "nightly"]
+                        .iter()
+                        .chain(words)
+                        .map(|word| (*word).to_owned())
+                        .collect();
+                    add_command_tool(&mut tools, &argv, None, environment)?;
+                }
             }
             // A check script resolves dependencies with Git; its release decides the resolution.
             if let Some(path) = crate::compile_cache::executable(environment, "git") {
