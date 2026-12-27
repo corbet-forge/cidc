@@ -182,8 +182,11 @@ struct RawProgram {
     /// Platform to the file a user installs (`artifacts = { macos-arm64 = "..." }`); its keys are platforms too.
     #[serde(default)]
     artifacts: BTreeMap<String, toml::Value>,
+    /// The release tool's own keys: taken here so that the file parses, validated by the tool.
+    #[allow(dead_code)]
     #[serde(default)]
     platforms: Vec<String>,
+    #[allow(dead_code)]
     #[serde(default)]
     supported: Vec<String>,
 }
@@ -271,20 +274,6 @@ pub(crate) fn release(repo: &Path) -> Result<Option<Vec<Program>>> {
         if !legs.is_empty() && kind != Kind::Binary {
             return Err(failure(format!(
                 "{RELEASE_FILE}: program {} is not a binary and has no platform legs",
-                program.name
-            )));
-        }
-        // Platforms are the tool's to validate; one is refused here because of where it would run: the `macos` label is an
-        // Apple-silicon machine, and an Intel build is never made on it (a standing rule; no Intel runner exists).
-        if let Some(intel) = program
-            .platforms
-            .iter()
-            .chain(&program.supported)
-            .chain(program.artifacts.keys())
-            .find(|id| id.starts_with("macos-x"))
-        {
-            return Err(failure(format!(
-                "{RELEASE_FILE}: program {} lists {intel}: the macos runner is Apple silicon and an Intel build is never made on it",
                 program.name
             )));
         }
@@ -648,23 +637,13 @@ mod tests {
             .contains("a channel of libraries"));
     }
 
+    /// Which processors a platform is built for follows from what builds it (a cross build on Linux makes both macOS
+    /// ones), not from the machine behind a runner label: the declaration names them and the build answers for them.
     #[test]
-    fn an_intel_macos_platform_is_refused_whatever_the_key() {
-        for line in [
-            "platforms = [\"linux-x86_64\", \"macos-x86_64\"]",
-            "supported = [\"macos-x64\"]",
-            "artifacts = { linux-x86_64 = \"t-linux\", macos-x86_64 = \"t-intel\" }",
-        ] {
-            let repo = repo_with(&[(
-                RELEASE_FILE,
-                &format!("[[program]]\nname = \"t\"\nkind = \"binary\"\n{line}\n"),
-            )]);
-            let error = release(repo.path()).unwrap_err().to_string();
-            assert!(error.contains("Apple silicon"), "{line}: {error}");
-        }
+    fn both_macos_processors_are_declarable() {
         let repo = repo_with(&[(
             RELEASE_FILE,
-            "[[program]]\nname = \"t\"\nkind = \"binary\"\nplatforms = [\"linux-x86_64\", \"macos-arm64\", \"windows-x86_64\"]\n",
+            "[[program]]\nname = \"t\"\nkind = \"binary\"\nplatforms = [\"linux-x86_64\", \"macos-x86_64\", \"macos-arm64\"]\n",
         )]);
         assert!(release(repo.path()).is_ok());
     }

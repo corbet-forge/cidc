@@ -156,8 +156,8 @@ JSR was refused by ccid and failed on the publisher host: `deno publish` takes t
 goes into a command line. The table accepts `jsr` in `[release] registries` now; the upload through JSR's HTTP API (the
 `Authorization` header read from a file) is the unit's.
 
-`platforms` and `supported` of a program are the tool's to validate, with one exception: an Intel macOS platform is refused (the
-`macos` label is an Apple-silicon machine, and an Intel build is never made on it).
+`platforms` and `supported` of a program are the tool's to validate. Both macOS processors can be declared: which of them exist
+follows from the build (a cross build on Linux, such as `mac-cross`, makes both).
 
 An upstream bundle entry of `artifacts` (`{ upstream = "<name>" }`) may name a pin file (`pin = "<path>"`): each `{key}` of the name is then replaced by that key's value from the pin file (the shell-style file the build script sources: `#` comment lines and `key=value` lines, values optionally in double quotes), so a pin bump changes one file and the asset name follows. `ccid render` (and every verify's `render --check`) resolves the name the same way and refuses, naming the file and the key: a `{key}` the pin file lacks; a `pin` that is absolute, holds `..` or is missing; a `{` in an upstream name without a `pin` (an upstream name holds no placeholder otherwise), and a `pin` whose name holds no placeholder. An upstream entry without `pin` and without placeholders is unchanged.
 
