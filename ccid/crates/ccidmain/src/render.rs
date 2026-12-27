@@ -1058,20 +1058,28 @@ pub(crate) fn render_in_with_stamp(
     {
         eprintln!("ccid render: notice: {said}");
     }
-    let outputs = render_outputs_with_stamp(
+    // Every label a job needs is rendered; a write then keeps those the release channel offers.
+    let mut outputs = render_outputs_with_stamp(
         repo,
         manifest,
         &parsed,
         &bytes,
         config,
         schema,
-        &Templates::CURRENT.offering(if check {
-            labels::ALL
-        } else {
-            labels::offered(crate::render_previous::channel_document(environment).as_ref())
-        }),
+        &Templates::CURRENT.offering(labels::ALL),
         stamp,
     )?;
+    if !check {
+        let offered =
+            labels::offered(crate::render_previous::channel_document(environment).as_ref());
+        let missing = labels::restrict(&mut outputs, offered);
+        if !missing.is_empty() {
+            eprintln!(
+                "ccid render: notice: the release channel lists no runner label {} (runner_labels): the jobs that need it keep their system label",
+                missing.join(", ")
+            );
+        }
+    }
     // `scheduler = "remote"` is retired at every schema (`retired.rs`); render_schema = 3 refused it above. Schemas 1
     // and 2 keep accepting the declaration as a transition: the render drops the job from the inventory, a check
     // accepts the declaration and an inventory that still records it. Remove this (and `Templates::remote_inventory`)

@@ -3,16 +3,15 @@
 //! asked for, so a repository rendered without our channel keeps plain `runs-on: <label>` and no job waits for ever.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// The labels a render writes, in the order it writes them. The bit of a label is its position.
-pub(super) const LABELS: [&str; 4] = ["nix", "signing", "registry", "waits"];
+pub(super) const LABELS: [&str; 3] = ["nix", "signing", "waits"];
 const NIX: u8 = 1;
 const SIGNING: u8 = 2;
-const REGISTRY: u8 = 4;
-const WAITS: u8 = 8;
+const WAITS: u8 = 4;
 /// Every label offered: what `--check` renders, to know all a job may ask for.
-pub(super) const ALL: u8 = NIX | SIGNING | REGISTRY | WAITS;
+pub(super) const ALL: u8 = NIX | SIGNING | WAITS;
 
 /// The labels of `channel` (the parsed release channel); unknown names and a missing list offer nothing.
 pub(super) fn offered(channel: Option<&serde_json::Value>) -> u8 {
@@ -26,19 +25,16 @@ pub(super) fn offered(channel: Option<&serde_json::Value>) -> u8 {
 
 /// What one job of one rendered workflow needs.
 fn needs(
-    file: &Path,
     pipeline: bool,
     job: &str,
     parsed: &crate::Manifest,
     jobs: &BTreeMap<String, crate::jobs::Plan>,
 ) -> u8 {
     if pipeline {
-        // The hand-off jobs start the host unit that holds the keys; the others named here make something public.
-        let release_job = job == "release" && file.ends_with("deliver.yml");
+        // The hand-off jobs start the host unit that holds the keys. No job writes to a package registry: the job token
+        // cannot, and that unit publishes there.
         return if job.starts_with("deliver-") || job.starts_with("rollback-") || job == "handoff" {
             SIGNING
-        } else if job == "promote" || release_job {
-            REGISTRY
         } else {
             0
         };
@@ -47,19 +43,17 @@ fn needs(
         // The one job the render adds to a workflow of declared jobs.
         return if job == "queue" { WAITS } else { 0 };
     };
-    let mut bits = 0;
-    if job.starts_with("release") && job.ends_with("-promote") {
-        bits |= REGISTRY;
-    }
-    if plan.checks.iter().any(|check| {
+    let nix = plan.checks.iter().any(|check| {
         parsed
             .checks
             .get(check)
             .is_some_and(|check| check.kind == "nix")
-    }) {
-        bits |= NIX;
+    });
+    if nix {
+        NIX
+    } else {
+        0
     }
-    bits
 }
 
 /// Write the offered labels a job needs into its `runs-on`.
@@ -91,7 +85,7 @@ pub(super) fn apply(
                 {
                     job = name.to_owned();
                 } else if let Some(label) = line.strip_prefix("    runs-on: ").filter(|_| in_jobs) {
-                    let bits = needs(file, pipeline, &job, parsed, jobs) & offered;
+                    let bits = needs(pipeline, &job, parsed, jobs) & offered;
                     if bits != 0 {
                         let extra: Vec<&str> = LABELS
                             .iter()
@@ -107,6 +101,49 @@ pub(super) fn apply(
             .collect();
         *body = lines.join("\n");
     }
+}
+
+/// Take the labels the channel does not offer out of every `runs-on` list, and name the ones taken out.
+pub(super) fn restrict(outputs: &mut BTreeMap<PathBuf, String>, offered: u8) -> Vec<&'static str> {
+    let mut missing = 0u8;
+    for body in outputs.values_mut() {
+        let lines: Vec<String> = body
+            .split('\n')
+            .map(|line| {
+                let Some(list) = line
+                    .strip_prefix("    runs-on: [")
+                    .and_then(|rest| rest.strip_suffix(']'))
+                else {
+                    return line.to_owned();
+                };
+                let mut entries = list.split(", ");
+                let base = entries.next().unwrap_or_default();
+                let kept: Vec<&str> = entries
+                    .filter(
+                        |entry| match LABELS.iter().position(|label| label == entry) {
+                            Some(index) if offered & (1 << index) == 0 => {
+                                missing |= 1 << index;
+                                false
+                            }
+                            _ => true,
+                        },
+                    )
+                    .collect();
+                if kept.is_empty() {
+                    format!("    runs-on: {base}")
+                } else {
+                    format!("    runs-on: [{base}, {}]", kept.join(", "))
+                }
+            })
+            .collect();
+        *body = lines.join("\n");
+    }
+    LABELS
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| missing & (1 << index) != 0)
+        .map(|(_, label)| *label)
+        .collect()
 }
 
 /// Whether `actual` is `expected` with any of the extra labels of a `runs-on` list left out: a committed file stays
@@ -154,6 +191,7 @@ fn runs_on_fits(actual: &str, expected: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn the_channel_offers_only_the_labels_it_lists() {
@@ -164,6 +202,19 @@ mod tests {
                 &serde_json::json!({"runner_labels": ["waits", "nix", "linux"]})
             )),
             NIX | WAITS
+        );
+    }
+
+    #[test]
+    fn what_the_channel_does_not_offer_is_left_out_and_named() {
+        let mut outputs = BTreeMap::from([(
+            PathBuf::from("ci.yml"),
+            "    runs-on: [linux, nix, waits]\n    runs-on: [linux, signing]\n".to_owned(),
+        )]);
+        assert_eq!(restrict(&mut outputs, WAITS), ["nix", "signing"]);
+        assert_eq!(
+            outputs[Path::new("ci.yml")],
+            "    runs-on: [linux, waits]\n    runs-on: linux\n"
         );
     }
 

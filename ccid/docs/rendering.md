@@ -481,11 +481,11 @@ upstream commit and mirrors its release tags. See [upstream-sync.md](upstream-sy
 A job that needs something not every runner of its system offers gets a list in `runs-on`, `[linux, nix]`, but only with the
 labels the release channel lists in its top-level `runner_labels`. Without that list, or without a channel, `runs-on` stays
 the job's plain label. `render --check` accepts a committed job with any of its extra labels, or none: changing the list turns
-no repository red, and the next render writes it.
+no repository red, and the next render writes it. A render that leaves a needed label out says so in one line.
+No job asks for a registry label: none writes to a package registry (the job token cannot; the host unit publishes).
 
 | Label | Which jobs ask for it |
 |---|---|
 | `nix` | a declared job with a check of `kind = "nix"` |
 | `signing` | the hand-off jobs of the pipeline: `deliver-*`, `rollback-*`, `handoff` |
-| `registry` | the jobs that make a release public: `promote`, the delivery workflow's `release`, `release-*promote` |
 | `waits` | the closing `queue` job |
