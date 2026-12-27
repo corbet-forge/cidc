@@ -17,7 +17,7 @@
   },
   "pinned-forgejo": {
     ".ci/jobs.json": "4d64cfd44c81f6f4f332b4d166209a6c9b2ae058f512b161df59f190ede1193e",
-    ".forgejo/workflows/ci.yml": "cf954a762ba8086d374782c6b472356f36e6aac43a1a17a2793490c7d383ebcd"
+    ".forgejo/workflows/ci.yml": "dbe4338c36876cbd75b92b0a0bc91b334a149ded576b93e04b7ed287f8bf3eb9"
   },
   "push-pr": {
     ".ci/jobs.json": "2c2d53462a3f31f9c6e7607e11c5336e6139d0724f1a06af660026d91bb7a474",

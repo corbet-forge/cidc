@@ -307,7 +307,6 @@ jobs:
     runs-on: linux
     permissions:
       contents: read
-    timeout-minutes: 5
     concurrency:
       group: deliver-site
       cancel-in-progress: false
@@ -329,7 +328,6 @@ jobs:
     runs-on: linux
     permissions:
       contents: read
-    timeout-minutes: 5
     concurrency:
       group: deliver-site
       cancel-in-progress: false

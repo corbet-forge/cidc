@@ -1060,7 +1060,6 @@ jobs:
     runs-on: linux
     permissions:
       contents: read
-    timeout-minutes: 5
     steps:
       # ccid-role: handoff
       - name: Hand the release to the publication unit
