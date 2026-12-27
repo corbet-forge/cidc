@@ -16,7 +16,7 @@ tempfile = "3"
 rustix = { version = "1.1.4", features = ["fs", "process"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-cida = { git = "https://git.corbet.ch/corbet-forge/cida.git", rev = "2cfc14637815b2a98249326e665acc8e0102991f" }
+cida = { git = "https://git.corbet.ch/corbet-forge/cida.git", rev = "31d96c959619ae0399a14a02e004fddfb7f98391" }
 
 [lints.rust]
 unsafe_code = "forbid"
