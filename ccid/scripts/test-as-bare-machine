@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Run cargo test as on a bare Linux machine, so that a test which leans on what a workstation has goes red here instead of on such a machine:
+#   no MemAvailable in /proc/meminfo, no /proc/pressure, a moon that cannot `run`, and an `sh` that answers no `--version` (dash).
+#   scripts/test-as-bare-machine [cargo test arguments]      (needs bubblewrap; from anywhere, it tests the ccid workspace)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+dir=$(mktemp -d)
+trap 'rm -rf -- "$dir"' EXIT
+grep -v '^MemAvailable:' /proc/meminfo > "$dir/meminfo"
+mkdir "$dir/bin"
+cat > "$dir/bin/sh" <<'STUB'
+#!/bin/bash
+[ "$1" = --version ] && exit 2
+exec /bin/sh "$@"
+STUB
+if moon=$(command -v moon); then
+  printf '#!/bin/bash\n[ "$1" = run ] && { echo "Error: unable to make memory executable (os error 38)" >&2; exit 1; }\nexec %q "$@"\n' "$moon" > "$dir/bin/moon"
+fi
+chmod +x "$dir"/bin/*
+bwrap --dev-bind / / --ro-bind "$dir/meminfo" /proc/meminfo --tmpfs /proc/pressure -- env PATH="$dir/bin:$PATH" CI_MIN_AVAILABLE_MB=1 cargo test "$@"
