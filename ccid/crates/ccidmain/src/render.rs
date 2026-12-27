@@ -49,11 +49,12 @@ enum Template {
     ReleaseHistory,
     GeneratedGit,
     JobTimeLimit,
+    QueueJob,
 }
 
 impl Template {
     #[cfg(test)]
-    const ALL: [Template; 12] = [
+    const ALL: [Template; 13] = [
         Template::ForgejoSteps,
         Template::ForgejoShim,
         Template::ForgejoArchive,
@@ -66,6 +67,7 @@ impl Template {
         Template::ReleaseHistory,
         Template::GeneratedGit,
         Template::JobTimeLimit,
+        Template::QueueJob,
     ];
 
     /// The template's file under `crates/ccidmain/src/render/`.
@@ -83,6 +85,7 @@ impl Template {
             Template::ReleaseHistory => "the release jobs' source step",
             Template::GeneratedGit => "git-auth.sh",
             Template::JobTimeLimit => "the hand-off jobs' time limit",
+            Template::QueueJob => "queue-job.yml",
         }
     }
 }
@@ -106,6 +109,8 @@ struct Templates {
     generated_git: &'static str,
     /// The minutes a hand-off job (delivery, rollback, publication) was limited to; empty now that no job has a limit.
     job_time_limit: &'static str,
+    /// The job that ends a queue batch; empty before it was rendered.
+    queue_job: &'static str,
     /// The inventory as releases before the retirement of `scheduler = "remote"` wrote it: remote jobs recorded.
     /// Only a check at schemas 1 and 2 renders it, to recognise a committed inventory of that kind.
     remote_inventory: bool,
@@ -125,6 +130,7 @@ impl Templates {
         release_history: "whole",
         generated_git: include_str!("render/git-auth.sh"),
         job_time_limit: "",
+        queue_job: include_str!("render/queue-job.yml"),
         remote_inventory: false,
     };
 
@@ -149,6 +155,7 @@ impl Templates {
             Template::ReleaseHistory => self.release_history,
             Template::GeneratedGit => self.generated_git,
             Template::JobTimeLimit => self.job_time_limit,
+            Template::QueueJob => self.queue_job,
         }
     }
 
@@ -166,6 +173,7 @@ impl Templates {
             Template::ReleaseHistory => &mut self.release_history,
             Template::GeneratedGit => &mut self.generated_git,
             Template::JobTimeLimit => &mut self.job_time_limit,
+            Template::QueueJob => &mut self.queue_job,
         };
         *slot = body;
         self
@@ -271,6 +279,12 @@ const TRANSITIONS: &[Transition] = &[
         template: Template::JobTimeLimit,
         since: "3838a7cebda63868ad6bd552946048c9245f0f3a",
         previous: "5",
+    },
+    // A repository enrolled in the landing queue gets the job that ends a batch. 0.1.7 renders none.
+    Transition {
+        template: Template::QueueJob,
+        since: "3838a7cebda63868ad6bd552946048c9245f0f3a",
+        previous: "",
     },
 ];
 
@@ -647,20 +661,24 @@ fn render_outputs_with_stamp(
                 "fetch_keys requires render_schema = 2 or 3: only the ccid job-run shim consumes the key files",
             ));
         }
+        let mut body = if central {
+            forgejo_workflow_central(templates, workflow, plans, &gating)
+        } else {
+            forgejo_workflow(
+                templates,
+                &config.tool_revision,
+                config.tool_sha256.as_deref(),
+                workflow,
+                plans,
+                &gating,
+            )
+        };
+        if *workflow == "ci" && enrolled_in_the_queue(repo)? {
+            body.push_str(&queue_job(templates.queue_job, plans)?);
+        }
         outputs.insert(
             PathBuf::from(format!("{FORGEJO_DIRECTORY}/{workflow}.yml")),
-            if central {
-                forgejo_workflow_central(templates, workflow, plans, &gating)
-            } else {
-                forgejo_workflow(
-                    templates,
-                    &config.tool_revision,
-                    config.tool_sha256.as_deref(),
-                    workflow,
-                    plans,
-                    &gating,
-                )
-            },
+            body,
         );
     }
     // `[release]`: the jobs of the release workflow are planned, not declared; they belong to the inventory
@@ -1789,6 +1807,32 @@ fn forgejo_workflow_central(
     forgejo_workflow(templates, "", None, workflow, plans, gating)
 }
 
+/// A repository is enrolled in the landing queue when it holds the queue's workflow and no line of it says that the
+/// queue only watches.
+fn enrolled_in_the_queue(repo: &Path) -> Result<bool> {
+    let path = repo.join(FORGEJO_DIRECTORY).join("queue.yml");
+    if metadata(&path)?.is_none() {
+        return Ok(false);
+    }
+    Ok(!fs::read_to_string(path)?
+        .lines()
+        .any(|line| line.starts_with("# WATCH ONLY")))
+}
+
+/// The last job of a queue batch starts the queue again. The jobs of a workflow run one after the other, so waiting
+/// for the last one waits for all. It gates nothing and never fails.
+fn queue_job(body: &str, plans: &[&jobs::Plan]) -> Result<String> {
+    if plans.iter().any(|plan| plan.job == "queue") {
+        return Err(failure(
+            "The job name queue is taken in a repository enrolled in the landing queue: the render writes that job",
+        ));
+    }
+    Ok(match plans.last() {
+        Some(last) => body.replace("CCID_NEEDS", &last.job),
+        None => String::new(),
+    })
+}
+
 /// The jobs that gate landing: the manifest's `[verdict] jobs`, else `verify`
 /// when the repository declares such a job, else none (no verdict is posted).
 fn gating_jobs(parsed: &crate::Manifest) -> Result<Vec<String>> {
@@ -1925,7 +1969,9 @@ mod tests {
             [jobs.verify]\nscheduler='forgejo'\nruns_on='linux'\nchecks=['test']\nworkflow='ci'\ncommand=['ccid:run-declared-checks']\n\
             [deliver]\n[publish]\n"
             .to_owned();
+        let queued = central.clone();
         [
+            ("queued", queued),
             ("central", central),
             ("pinned", pinned),
             ("downstream", downstream),
@@ -1940,6 +1986,14 @@ mod tests {
                 fs::write(
                     root.path().join("ccvl-downstream.json"),
                     "{\"schema_version\":1,\"upstream\":{\"remote\":\"upstream\",\"branch\":\"main\",\"url\":\"https://forge.example/team/up.git\"}}\n",
+                )
+                .unwrap();
+            }
+            if name == "queued" {
+                fs::create_dir_all(root.path().join(".forgejo/workflows")).unwrap();
+                fs::write(
+                    root.path().join(".forgejo/workflows/queue.yml"),
+                    "name: queue\non:\n  workflow_dispatch:\n",
                 )
                 .unwrap();
             }
@@ -2253,6 +2307,28 @@ mod tests {
         let mut rest = String::new();
         std::io::Read::read_to_string(&mut said, &mut rest).unwrap();
         assert!(status.success() && rest.is_empty(), "{status}: {rest}");
+    }
+
+    #[test]
+    fn only_an_enrolled_repository_gets_the_queue_job() {
+        let fixtures = transition_fixtures();
+        let ci = PathBuf::from(".forgejo/workflows/ci.yml");
+        let (_, root) = fixtures.iter().find(|(name, _)| *name == "queued").unwrap();
+        let body = rendered(root.path(), &Templates::CURRENT)[&ci].clone();
+        let job = &body[body.find("\n  queue:\n").expect("the queue job")..];
+        assert!(job.contains("\n    needs: [verify]\n"), "{job}");
+        assert!(job.contains("\n    runs-on: linux\n"), "{job}");
+        fs::write(
+            root.path().join(".forgejo/workflows/queue.yml"),
+            "# WATCH ONLY\nname: queue\n",
+        )
+        .unwrap();
+        assert!(!rendered(root.path(), &Templates::CURRENT)[&ci].contains("\n  queue:\n"));
+        let (_, plain) = fixtures
+            .iter()
+            .find(|(name, _)| *name == "central")
+            .unwrap();
+        assert!(!rendered(plain.path(), &Templates::CURRENT)[&ci].contains("\n  queue:\n"));
     }
 
     #[test]

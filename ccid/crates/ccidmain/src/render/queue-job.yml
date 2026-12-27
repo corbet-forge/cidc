@@ -1,0 +1,12 @@
+  queue:
+    if: ${{ always() && startsWith(github.ref_name, 'queue-batch/') }}
+    needs: [CCID_NEEDS]
+    runs-on: linux
+    steps:
+      - env:
+          TOKEN: ${{ github.token }}
+        run: |
+          printf 'Authorization: token %s\n' "$TOKEN" | curl -q -fsS --retry 3 --max-time 60 -H @- -H 'Content-Type: application/json' \
+            -d '{"ref":"main","inputs":{"after":"${{ github.run_id }}"}}' \
+            "${{ github.server_url }}/api/v1/repos/${{ github.repository }}/actions/workflows/queue.yml/dispatches" \
+            || echo "queue: not started; the next push to queue/** takes this result"
