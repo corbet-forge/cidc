@@ -241,14 +241,13 @@ branch). The variable is never part of a key. For a job whose check runs the dif
 `origin/HEAD` where the event names no previous tip, and asks the forge for the previous tip where it is no ancestor (a
 forced push). A manifest without `history` renders and keys exactly as before.
 
-**Only what is new.** A check with `history = true` that names `history_whole_on = [<paths>]` (its own script, what that
-script runs, the list of signers) gets `CCID_HISTORY_ANCHOR`, and has to verify the commits after it only: on a branch or
-batch the merge base with the default branch as the forge has it, on a push to the default branch the previous tip, where
-that is an ancestor. What is already on the default branch went through this gate when it came in; no store is trusted.
-The variable is empty, and the whole history is meant, where there is no such commit (a new branch without a base, a
-forced push, a scheduled or started run of the default branch), for a tag and a release job, and where one of the listed
-paths or `.ci/ccid.toml` differs from the anchor. A job hands it out only when every history check in it names the list.
-A check run outside `job-run` has no such variable.
+**Only what is new, off the default branch.** A check with `history = true` that names `history_whole_on = [<paths>]` (its
+own script, what that script runs, the list of signers) gets `CCID_HISTORY_ANCHOR`. On a branch, a batch or a pull request
+it is the merge base with the default branch as the forge has it, and the check has to verify the commits after it only.
+The variable is empty, and the whole history is meant, on the default branch (every run of it, so that a commit no run
+verified keeps it red), where there is no merge base, for a tag and a release job, and where one of the listed paths or
+`.ci/ccid.toml` differs from the anchor. A job hands it out only when every history check in it names the list. A check
+run outside `job-run` has no such variable.
 
 `history = "push"` fetches only what `CCID_PUSH_BEFORE..HEAD` needs: `job-run` deepens the depth-1 checkout in steps
 (50, 500, 5000 commits) until the push's previous tip is an ancestor of the commit, and takes the whole history only when

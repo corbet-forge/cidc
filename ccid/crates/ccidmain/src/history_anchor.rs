@@ -11,8 +11,7 @@ pub(crate) const VARIABLE: &str = "CCID_HISTORY_ANCHOR";
 /// commit takes a path off the list unseen.
 const MANIFEST: &str = ".ci/ccid.toml";
 
-/// The anchor of this run, or `None` for the whole history: a tag, a run of the default branch that is no push of a
-/// descendant, a commit with no base on the default branch, or a change to a path of `whole_on` since the anchor.
+/// The anchor of this run, or `None` for the whole history: a tag, a run of the default branch, a commit with no base on the default branch, or a change to a path of `whole_on` since the anchor.
 /// `dir` holds the whole history of `sha`.
 pub(crate) fn find(
     dir: &Path,
@@ -39,27 +38,19 @@ pub(crate) fn find(
             .success()
             .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
     };
-    let anchor = if git_ref == format!("refs/heads/{default}") {
-        let event = event?;
-        let before = event.get("before")?.as_str()?;
-        let pushed = event.get("after")?.as_str()? == sha
-            && before.len() == 40
-            && before.bytes().all(|byte| byte.is_ascii_hexdigit());
-        if !pushed {
-            return None;
-        }
-        git(&["merge-base", "--is-ancestor", before, sha])?;
-        before.to_owned()
-    } else {
-        let spec = format!("+refs/heads/{default}:refs/ccid/default");
-        if let Err(error) = fetch_from_forge(dir, &spec, token, pace) {
-            eprintln!("ccid job-run: no anchor, the whole history: {error}");
-            return None;
-        }
-        git(&["merge-base", sha, "refs/ccid/default"])?
-            .trim()
-            .to_owned()
-    };
+    // The default branch is always verified whole: a previous tip need not have been verified (its run was superseded,
+    // cancelled or red), so nothing a push names is trusted.
+    if git_ref == format!("refs/heads/{default}") {
+        return None;
+    }
+    let spec = format!("+refs/heads/{default}:refs/ccid/default");
+    if let Err(error) = fetch_from_forge(dir, &spec, token, pace) {
+        eprintln!("ccid job-run: no anchor, the whole history: {error}");
+        return None;
+    }
+    let anchor = git(&["merge-base", sha, "refs/ccid/default"])?
+        .trim()
+        .to_owned();
     let changed = git(&["diff", "--name-only", "--no-renames", "-z", &anchor, sha])?;
     let listed = |path: &str| {
         std::iter::once(MANIFEST)
@@ -135,29 +126,15 @@ mod tests {
         // a batch or branch: the merge base with the default branch, whatever the event calls the previous tip
         let new = event(&zeros, &batch);
         assert_eq!(find(&batch, &new, "refs/heads/batch"), Some(second.clone()));
-        // a push to the default branch: the previous tip
+        // the default branch, also with a previous tip that is an ancestor: the whole history
         let push = event(&first, &second);
-        assert_eq!(
-            find(&second, &push, "refs/heads/trunk"),
-            Some(first.clone())
-        );
-        // no anchor: a new default branch, a previous tip that is no ancestor or unknown, a run with no push,
-        // a commit with no base, a tag, an event that names no default branch
-        for before in [&zeros, &batch, &"1".repeat(40)] {
-            assert_eq!(
-                find(&second, &event(before, &second), "refs/heads/trunk"),
-                None
-            );
-        }
-        let schedule = json!({"repository": {"default_branch": "trunk"}});
-        assert_eq!(find(&second, &schedule, "refs/heads/trunk"), None);
-        assert_eq!(
-            find(&alone, &event(&zeros, &alone), "refs/heads/alone"),
-            None
-        );
+        assert_eq!(find(&second, &push, "refs/heads/trunk"), None);
+        // no anchor: a commit with no base, a tag, an event that names no default branch
+        let lone = event(&zeros, &alone);
+        assert_eq!(find(&alone, &lone, "refs/heads/alone"), None);
         assert_eq!(find(&batch, &new, "refs/tags/v1"), None);
-        let unnamed = json!({"before": first, "after": second});
-        assert_eq!(find(&second, &unnamed, "refs/heads/trunk"), None);
+        let unnamed = json!({"before": first, "after": batch});
+        assert_eq!(find(&batch, &unnamed, "refs/heads/batch"), None);
         // a path of the list, or the manifest, differs from the anchor
         for sha in [&judge, &manifest] {
             assert_eq!(find(sha, &event(&zeros, sha), "refs/heads/batch"), None);
