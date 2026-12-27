@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `runs-on` gets the labels `nix`, `signing`, `registry` and `waits` where a job needs them and the release channel lists them in `runner_labels` (`docs/rendering.md`); `--check` accepts any of them left out.
 - `.ci/mac-cross.toml`: `mac-cross build` makes ccid for both macOS processors on Linux.
 - A source slot lock of `job-run` is made with its owner in it, so a killed claim holds no slot; an ownerless lock an earlier release left is taken over once no ccid process that could have made it is left.
 - On a machine without nix a `[runtime]` job runs on the machine's `PATH`, and one line names the tools ccid does not provide.

@@ -13,6 +13,7 @@ use std::{
 mod cached_fetch;
 #[cfg(all(test, unix))]
 mod fetch_tests;
+mod labels;
 pub mod pipeline;
 mod release;
 mod retired;
@@ -114,6 +115,8 @@ struct Templates {
     /// The inventory as releases before the retirement of `scheduler = "remote"` wrote it: remote jobs recorded.
     /// Only a check at schemas 1 and 2 renders it, to recognise a committed inventory of that kind.
     remote_inventory: bool,
+    /// The extra runner labels offered ([`labels::offered`]); none unless the release channel lists some.
+    labels: u8,
 }
 
 impl Templates {
@@ -132,7 +135,13 @@ impl Templates {
         job_time_limit: "",
         queue_job: include_str!("render/queue-job.yml"),
         remote_inventory: false,
+        labels: 0,
     };
+
+    fn offering(mut self, labels: u8) -> Templates {
+        self.labels = labels;
+        self
+    }
 
     /// These bodies with the remote jobs recorded in the inventory, as before their retirement.
     fn with_remote_inventory(mut self) -> Templates {
@@ -708,6 +717,7 @@ fn render_outputs_with_stamp(
             job_minutes: templates.job_time_limit.parse().ok(),
         },
     )?);
+    labels::apply(&mut outputs, parsed, &inventory.jobs, templates.labels);
     // No workflow ccid writes maps a registry, provider or signing credential as an Actions secret (a fetch key named like one is refused
     // here too): those live in a host unit that a job only starts.
     for (path, text) in &outputs {
@@ -873,6 +883,11 @@ fn without_stamp(text: &str) -> String {
     } else {
         text.to_owned()
     }
+}
+
+/// [`same_body`] for a check: a `runs-on` list may lack any of its extra labels.
+fn fitting_body(actual: &str, expected: &str) -> bool {
+    labels::fits(&without_stamp(actual), &without_stamp(expected))
 }
 
 /// Whether the bodies of `actual` and `expected` agree, stamp lines excluded.
@@ -1050,7 +1065,11 @@ pub(crate) fn render_in_with_stamp(
         &bytes,
         config,
         schema,
-        &Templates::CURRENT,
+        &Templates::CURRENT.offering(if check {
+            labels::ALL
+        } else {
+            labels::offered(crate::render_previous::channel_document(environment).as_ref())
+        }),
         stamp,
     )?;
     // `scheduler = "remote"` is retired at every schema (`retired.rs`); render_schema = 3 refused it above. Schemas 1
@@ -1141,7 +1160,12 @@ pub(crate) fn render_in_with_stamp(
                     relative.display()
                 )));
             }
-            if !same_body(&actual, expected) {
+            let same = if check {
+                fitting_body(&actual, expected)
+            } else {
+                same_body(&actual, expected)
+            };
+            if !same {
                 drift.push(relative.clone());
                 committed.insert(relative.clone(), actual);
             }
@@ -1255,8 +1279,9 @@ pub(crate) fn render_in_with_stamp(
     // A check accepts a file this release renders from a declared transition's previous body.
     if check && !committed.is_empty() {
         let accepted = transitions(&committed, |templates| {
+            let templates = templates.offering(labels::ALL);
             render_outputs_with_stamp(
-                repo, manifest, &parsed, &bytes, config, schema, templates, stamp,
+                repo, manifest, &parsed, &bytes, config, schema, &templates, stamp,
             )
         })?;
         for (relative, declared) in &accepted {
@@ -1420,14 +1445,14 @@ pub fn surface_plan(repo: &Path, manifest: &Path) -> surface::Plan {
             edited.as_bytes(),
             config,
             Schema::Surface,
-            &Templates::CURRENT,
+            &Templates::CURRENT.offering(labels::ALL),
         )?;
         let entries = surface::assess(repo, &parsed, &outputs)?;
         plan.writes = outputs
             .iter()
             .filter(|(relative, body)| {
                 fs::read_to_string(repo.join(relative))
-                    .map(|actual| !same_body(&actual, body))
+                    .map(|actual| !fitting_body(&actual, body))
                     .unwrap_or(true)
             })
             .map(|(relative, _)| relative.clone())
@@ -1459,7 +1484,7 @@ fn transitions(
             let rendered = rendered_with(&mut renders, part, &render)?;
             if rendered
                 .get(relative)
-                .is_some_and(|body| same_body(actual, body))
+                .is_some_and(|body| fitting_body(actual, body))
             {
                 accepted.insert(relative.clone(), declared(part));
                 break;
@@ -2386,6 +2411,37 @@ mod tests {
                 rendered(root.path(), &Templates::CURRENT)[Path::new(INVENTORY)].clone();
             assert!(!inventory.contains("history"), "{name}: {inventory}");
         }
+    }
+
+    #[test]
+    fn a_render_writes_the_listed_labels_and_a_check_takes_any_subset() {
+        let (_, root) = transition_fixtures()
+            .into_iter()
+            .find(|(name, _)| *name == "queued")
+            .unwrap();
+        let ci = root.path().join(".forgejo/workflows/ci.yml");
+        let channel = root.path().join("channel.json");
+        let mut environment = fixture_environment();
+        environment.insert("CCID_CHANNEL_FILE".into(), channel.clone().into());
+        let render = |environment: &crate::Environment, check: bool| {
+            render_in(root.path(), Path::new(".ci/ccid.toml"), check, environment)
+        };
+        for (listed, queue) in [("[]", "linux"), ("[\"waits\"]", "[linux, waits]")] {
+            fs::write(&channel, format!("{{\"runner_labels\": {listed}}}")).unwrap();
+            render(&environment, false).unwrap();
+            let body = fs::read_to_string(&ci).unwrap();
+            let job = &body[body.find("\n  queue:\n").unwrap()..];
+            assert!(job.contains(&format!("\n    runs-on: {queue}\n")), "{job}");
+            assert_eq!(
+                body.matches("runs-on: linux\n").count(),
+                usize::from(queue == "linux")
+            );
+            // Whatever the channel lists when the check runs, the committed file stands.
+            assert!(render(&fixture_environment(), true).is_ok(), "{listed}");
+        }
+        let body = fs::read_to_string(&ci).unwrap();
+        fs::write(&ci, body.replace("[linux, waits]", "[linux, nix]")).unwrap();
+        assert!(render(&fixture_environment(), true).is_err());
     }
 
     #[test]

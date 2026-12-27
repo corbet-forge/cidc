@@ -79,7 +79,7 @@ fn run_check(binary: &Path, repo: &Path, manifest: &Path) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-fn channel_document(environment: &Environment) -> Option<Value> {
+pub(crate) fn channel_document(environment: &Environment) -> Option<Value> {
     let path = match crate::value(environment, "CCID_CHANNEL_FILE") {
         Some(path) => PathBuf::from(path),
         None => crate::fleet::shim_channel_copy(environment),
