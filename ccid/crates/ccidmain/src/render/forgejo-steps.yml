@@ -16,10 +16,15 @@ CCID_TOOL_SHA_LINE        run: |
             deadline=${CI_TIMEOUT:+$(( $(date +%s) + ${CI_TIMEOUT:-0} ))}
             told=
             slot=
+            # A lock is never without its owner: the owner is written into a directory of this job, which is then renamed
+            # onto the lock name. The rename fails on a lock that is held, as that directory is not empty.
+            new="$base/slot.new.$$"
+            mkdir -p "$new"
+            echo "$me" > "$new/owner"
             while [ -z "$slot" ]; do
               n=1
               while [ "$n" -le "$slots" ]; do
-                if mkdir "$base/slot-$n.lock" 2>/dev/null; then slot=$n; break; fi
+                if mv -T "$new" "$base/slot-$n.lock" 2>/dev/null; then slot=$n; break; fi
                 held=$(cat "$base/slot-$n.lock/owner" 2>/dev/null || true)
                 pid=${held%% *}; start=${held#* }
                 if [ -n "$pid" ] && [ "$(cut -d' ' -f22 "/proc/$pid/stat" 2>/dev/null || true)" != "$start" ]; then
@@ -31,12 +36,11 @@ CCID_TOOL_SHA_LINE        run: |
               done
               if [ -z "$slot" ]; then
                 if [ -n "$deadline" ]; then
-                  [ "$(date +%s)" -lt "$deadline" ] || { echo "no free source slot under $base" >&2; exit 2; }
+                  [ "$(date +%s)" -lt "$deadline" ] || { rm -r "$new"; echo "no free source slot under $base" >&2; exit 2; }
                 elif [ -z "$told" ]; then echo "waiting for a free source slot under $base" >&2; told=1; fi
                 sleep 5
               fi
             done
-            echo "$me" > "$base/slot-$slot.lock/owner"
             mkdir -p "$base/slot-$slot"
             cd "$base/slot-$slot"
             echo "CCID_SOURCE_DIR=$PWD" >> "${GITHUB_ENV:-/dev/null}"

@@ -1502,6 +1502,8 @@ fn rendered_with<'a>(
 /// For every file the transitions that occur in it: those that change it on
 /// their own, and those whose absence changes it when all others are in place
 /// (a template that only a previous body of another one brings in).
+/// Of a template with several previous bodies "all" holds the last one, so the
+/// second test sees only what that one brings in.
 fn occurring(
     renders: &mut Renders,
     render: &impl Fn(&Templates) -> Result<BTreeMap<PathBuf, String>>,
@@ -2329,6 +2331,44 @@ mod tests {
             .find(|(name, _)| *name == "central")
             .unwrap();
         assert!(!rendered(plain.path(), &Templates::CURRENT)[&ci].contains("\n  queue:\n"));
+    }
+
+    /// A job killed while it takes a slot leaves nothing that holds it: a lock comes into being with its owner in it.
+    /// An empty lock directory, which an earlier form of the step could leave, is taken too.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_job_killed_while_taking_a_source_slot_leaves_it_free() {
+        let steps = Templates::CURRENT.forgejo_steps;
+        let from = steps
+            .find("          if [ -n \"${CCID_SOURCE_ROOT:-}\" ]")
+            .unwrap();
+        let to = steps.find("          git init --quiet .").unwrap();
+        let script = steps[from..to]
+            .replace("${{ github.repository }}", "o/r")
+            .replace("${{ github.job }}", "j");
+        let taking = "            while [ -z \"$slot\" ]; do\n";
+        assert!(script.contains(taking));
+        let root = tempfile::tempdir().unwrap();
+        let lock = root.path().join("o/r/j/slot-1.lock");
+        let run = |script: &str| {
+            std::process::Command::new("sh")
+                .args(["-c", &format!("set -eu\n{script}")])
+                .env("CCID_SOURCE_ROOT", root.path())
+                .env("CCID_SOURCE_SLOTS", "1")
+                .env("CI_TIMEOUT", "0")
+                .env_remove("GITHUB_ENV")
+                .status()
+                .unwrap()
+        };
+        let killed = run(&script.replace(taking, &format!("kill -9 $$\n{taking}")));
+        assert_eq!(killed.code(), None);
+        assert!(!lock.exists());
+        assert!(run(&script).success());
+        assert!(fs::read_to_string(lock.join("owner")).is_ok_and(|held| !held.trim().is_empty()));
+        fs::remove_dir_all(&lock).unwrap();
+        fs::create_dir(&lock).unwrap();
+        assert!(run(&script).success());
+        assert!(lock.join("owner").exists());
     }
 
     #[test]
