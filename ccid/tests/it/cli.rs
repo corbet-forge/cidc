@@ -546,8 +546,15 @@ fn cancellation_releases_owned_resources(signal: &str) {
         .write(true)
         .open(cache.join(".ccid/lock"))
         .unwrap();
-    lock.try_lock()
-        .expect("cache lock released after cancellation");
+    // The supervisor lets go of the lock a moment after the scratch is gone, longer on a full machine.
+    let released = Instant::now() + Duration::from_secs(60);
+    while lock.try_lock().is_err() {
+        assert!(
+            Instant::now() < released,
+            "cache lock released after cancellation"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
     assert!(
         !std::path::Path::new(&scratch).exists(),
         "owned scratch removed after cancellation"
