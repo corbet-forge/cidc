@@ -443,7 +443,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 [[package]]
 name = "cmnp"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidb.git?rev=2c2aec96bfa23dc036552797173733fd9c61c115#2c2aec96bfa23dc036552797173733fd9c61c115"
+source = "git+https://git.corbet.ch/corbet-forge/cidb.git?rev=d0b37c5aaaa331a752b9feb1e34c0a0e8e74cd85#d0b37c5aaaa331a752b9feb1e34c0a0e8e74cd85"
 dependencies = [
  "hex",
  "process-wrap",
