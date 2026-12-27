@@ -396,13 +396,18 @@ mod tests {
         .is_err());
         // ... another pool file is free
         rustix::fs::flock(&fb, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
-        // an ancestor (here: this very process) holding a pool file makes a nested call pass through
-        let proc_locks = fs::read_to_string("/proc/locks").unwrap();
-        assert!(ancestor_holds(
-            &b,
-            &proc_locks,
-            &ancestors(std::process::id())
-        ));
+        // an ancestor (here: this very process) holding a pool file makes a nested call pass through; a Linux layer on
+        // another kernel (the arm64 room is a FreeBSD jail) has no /proc/locks, so there is no ancestor to find there
+        if Path::new("/proc/locks").exists() {
+            let proc_locks = fs::read_to_string("/proc/locks").unwrap();
+            assert!(ancestor_holds(
+                &b,
+                &proc_locks,
+                &ancestors(std::process::id())
+            ));
+        } else {
+            eprintln!("ancestor not checked: this system has no /proc/locks");
+        }
         // No negative check after the drop: a sibling test thread that forks while these descriptors are open keeps the open file description, and so the lock, alive until its child execs.
         drop((fa, fb, second));
         fs::remove_dir_all(&tmp).unwrap();

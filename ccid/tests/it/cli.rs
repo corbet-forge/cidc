@@ -59,9 +59,17 @@ fn cached_is_optional_and_never_hides_product_failures() {
         );
         assert!(String::from_utf8_lossy(&output.stdout).contains("cache-bypass"));
         if success {
-            assert!(fs::read_to_string(root.join(".ccid/results/test.jsonl"))
-                .unwrap()
-                .contains("check-success"));
+            // The executor writes a receipt. With storage and an opted-out check it does not run, so the success is only
+            // on stdout, and the receipt the round before left in this checkout must be gone, not taken for this run's.
+            let receipt = root.join(".ccid/results/test.jsonl");
+            if storage {
+                assert!(String::from_utf8_lossy(&output.stdout).contains("check-success"));
+                assert!(!receipt.exists(), "a receipt of an earlier run is left");
+            } else {
+                assert!(fs::read_to_string(&receipt)
+                    .unwrap()
+                    .contains("check-success"));
+            }
             assert!(fs::read_to_string(root.join("marker"))
                 .unwrap()
                 .contains("ran = yes"));

@@ -3017,6 +3017,14 @@ mod own_tool_tests {
 
     #[test]
     fn identity_survives_the_binary_path_vanishing_while_it_runs() {
+        // Only the kernel's own /proc can answer this. A Linux layer on another kernel (the arm64 room is a FreeBSD jail)
+        // has no /proc/locks and shows neither a deleted program nor a foreign descriptor: nothing to check there. Every real Linux has the file.
+        if !Path::new("/proc/locks").exists() {
+            eprintln!(
+                "not checked: this system has no /proc/locks, its /proc is not the Linux kernel's"
+            );
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let bash = std::env::split_paths(&std::env::var_os("PATH").unwrap())
             .map(|d| d.join("bash"))

@@ -3224,6 +3224,14 @@ mod tests {
     #[test]
     fn a_lock_a_running_process_holds_open_is_left_in_the_claimed_slot() {
         use std::io::BufRead;
+        // Only the kernel's own /proc can answer this. A Linux layer on another kernel (the arm64 room is a FreeBSD jail)
+        // has no /proc/locks and shows neither a deleted program nor a foreign descriptor: nothing to check there. Every real Linux has the file.
+        if !Path::new("/proc/locks").exists() {
+            eprintln!(
+                "not checked: this system has no /proc/locks, its /proc is not the Linux kernel's"
+            );
+            return;
+        }
         let base = tempfile::tempdir().unwrap();
         let git_dir = base.path().join("slot-1/.git");
         fs::create_dir_all(&git_dir).unwrap();

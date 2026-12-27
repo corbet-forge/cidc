@@ -1,6 +1,6 @@
 {
   "dead-label": {
-    ".ci/check-shell.nix": "d13e76b16ecbde0a06b49d0131e1e81d92e62f0dd414f2984db9941407e48d9f",
+    ".ci/check-shell.nix": "44505bb3abe9e860fc69ce32ef0a8c4c328c0d2d14707007e18ae8240c23c15f",
     ".ci/jobs.json": "9d1b7040e097cdf76eb96aae6a3a8634c5d705e9b47be5c2210dc8a144e258ea",
     ".forgejo/workflows/ci.yml": "16f6244bf85c2bc93a85e4fa079a2302397df9307c7691830263399682e9a782",
     ".forgejo/workflows/deep.yml": "a1d99f3f284e3866bf858a75156b89f9ae0e7fd4dc86a4ec96f1e5003300a64f"
