@@ -35,6 +35,13 @@ if [ "${PROBE_IN_SHELL:-}" != 1 ]; then
   work=$(mktemp -d "${TMPDIR:-/tmp}/check-shell-probe.XXXXXXXX")
   trap 'rm -rf -- "$work"' EXIT
   cp -R "$probe/rust" "$work/rust"
+  # The template names its nixpkgs pin by placeholder; ccid fills in the runtime's two constants when it renders, and so does this.
+  runtime="$root/crates/ccidb/src/runtime.rs"
+  revision=$(sed -n 's/^pub const NIXPKGS_REVISION: &str = "\(.*\)";$/\1/p' "$runtime")
+  nar_hash=$(sed -n 's/^pub const NIXPKGS_NAR_HASH: &str = "\(.*\)";$/\1/p' "$runtime")
+  [ -n "$revision" ] && [ -n "$nar_hash" ] || { echo "check-shell-probe: no nixpkgs pin in $runtime" >&2; exit 2; }
+  sed "s|CCID_NIXPKGS_REVISION|$revision|; s|CCID_NIXPKGS_NAR_HASH|$nar_hash|" "$shell" >"$work/check-shell.nix"
+  shell="$work/check-shell.nix"
   previous="$work/previous-shell.nix"
   sed "s|^  rpathDirs = lib.unique (|  rpathDirs = [ \"$work/previous-shell/lib\" ] ++ lib.unique (|" "$shell" >"$previous"
   if cmp -s "$shell" "$previous"; then
