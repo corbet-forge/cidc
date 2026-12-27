@@ -23,6 +23,7 @@ pub(crate) use ccidl::{event, failure, read_named, set, strings, validate_comman
 pub use ccidl::{Check, Environment, HistoryMode, Result, INTERRUPTED, SOURCE_REVISION};
 
 pub mod advisories;
+mod batch_verdict;
 mod cached;
 mod cached_outputs;
 mod cached_verdict;

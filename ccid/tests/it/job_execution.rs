@@ -1526,3 +1526,143 @@ fn a_job_command_ignoring_sigterm_is_killed_after_the_grace() {
         "the job command after the SIGKILL past the grace",
     );
 }
+
+/// The forge API's answers for one commit, on the loopback address. `batch` is the status of the queue's run of `ci.yml`.
+fn batch_forge(sha: String, batch: std::sync::Arc<std::sync::Mutex<String>>) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            let request = lines.next().unwrap().unwrap();
+            for line in lines {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            let status = batch.lock().unwrap().clone();
+            let body = if request.contains("/branches/main") {
+                format!("{{\"commit\":{{\"id\":\"{sha}\"}}}}")
+            } else if request.contains("/actions/runs/7/jobs") {
+                "[{\"name\":\"verify\",\"status\":\"success\"}]".into()
+            } else {
+                format!(
+                    "{{\"total_count\":1,\"workflow_runs\":[{{\"id\":7,\"workflow_id\":\"ci.yml\",\"commit_sha\":\"{sha}\",\
+                     \"trigger_event\":\"workflow_dispatch\",\"prettyref\":\"queue-batch/1-1\",\"status\":\"{status}\"}}]}}"
+                )
+            };
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    url
+}
+
+#[test]
+fn a_push_of_a_commit_the_queue_checked_green_ends_without_the_command() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let repo = root.join("served/o/r.git");
+    fs::create_dir_all(repo.join(".ci")).unwrap();
+    let out = root.join("computed");
+    fs::write(
+        repo.join(".ci/ccid.toml"),
+        format!(
+            "schema = 1\nproject = 'fixture'\n[render]\nrender_schema = 2\n\
+             [checks.test]\nkind = 'commands'\ncommands = [['true']]\n\
+             [jobs.verify]\nscheduler = 'forgejo'\nchecks = ['test']\nworkflow = 'ci'\n\
+             reuse_batch_verdict = true\ncommand = ['touch', '{}']\n",
+            out.display()
+        ),
+    )
+    .unwrap();
+    crate::render_with_fixture(&repo, Path::new(".ci/ccid.toml"), false).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["add", "."]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "one",
+        ],
+    );
+    let sha = git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+    let batch = std::sync::Arc::new(std::sync::Mutex::new("success".to_owned()));
+    let server = batch_forge(sha.clone(), batch.clone());
+    let event = root.join("event.json");
+    fs::write(&event, "{\"repository\":{\"default_branch\":\"main\"}}").unwrap();
+    let env_file = root.join("github-env");
+
+    let run = |status: &str| {
+        *batch.lock().unwrap() = status.to_owned();
+        let work = tempfile::tempdir_in(&root).unwrap();
+        fs::write(&env_file, "").unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_ccid"))
+            .current_dir(work.path())
+            .args([
+                "job-run",
+                "--job",
+                "verify",
+                "--repository",
+                "o/r",
+                "--owner",
+                "o",
+                "--sha",
+                &sha,
+                "--server-url",
+                &server,
+            ])
+            .env("CCID_FORGE_TOKEN", "unused")
+            .env("GITHUB_EVENT_NAME", "push")
+            .env("GITHUB_REF", "refs/heads/main")
+            .env(
+                "GITHUB_WORKFLOW_REF",
+                "o/r/.forgejo/workflows/ci.yml@refs/heads/main",
+            )
+            .env("GITHUB_EVENT_PATH", &event)
+            .env("GITHUB_ENV", &env_file)
+            // the git fetch of the forge's address is served from the fixture directory
+            .env("GIT_CONFIG_COUNT", "1")
+            .env(
+                "GIT_CONFIG_KEY_0",
+                format!("url.file://{}/.insteadOf", root.join("served").display()),
+            )
+            .env("GIT_CONFIG_VALUE_0", format!("{server}/"))
+            .env_remove("CCID_SOURCE_ROOT")
+            .env_remove("CCID_SANDBOX")
+            .env_remove("CCID_RESULT_CACHE")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{stderr}");
+        stderr
+    };
+
+    let said = run("success");
+    assert!(
+        said.contains(&format!(
+            "{server}/o/r/actions/runs/7 checked this very commit"
+        )),
+        "{said}"
+    );
+    assert!(!out.exists(), "{said}");
+    assert!(fs::read_to_string(&env_file)
+        .unwrap()
+        .contains("CCID_FLAKE_ARCHIVE_PUSH=\n"));
+
+    let said = run("failure");
+    assert!(!said.contains("already green"), "{said}");
+    assert!(out.exists(), "{said}");
+}

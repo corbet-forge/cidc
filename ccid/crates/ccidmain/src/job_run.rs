@@ -488,6 +488,27 @@ fn tip_has_workflow_run(options: &Options, tip: &str, file: &str, token: &str) -
     .unwrap_or(false)
 }
 
+/// The queue's green run that stands for this run (`reuse_batch_verdict`), asked of the forge API.
+fn batch_run_of(options: &Options, job: &str, token: &str) -> Option<u64> {
+    let event = std::env::var("GITHUB_EVENT_NAME").ok()?;
+    let git_ref = std::env::var("GITHUB_REF").ok()?;
+    let workflow = std::env::var("GITHUB_WORKFLOW_REF")
+        .ok()
+        .and_then(|reference| workflow_file(&reference));
+    let payload = event_payload();
+    let push = crate::batch_verdict::Push {
+        event: &event,
+        git_ref: &git_ref,
+        default_branch: payload
+            .as_ref()
+            .and_then(|event| event.get("repository")?.get("default_branch")?.as_str()),
+        sha: &options.sha,
+        workflow: workflow.as_deref(),
+        job,
+    };
+    crate::batch_verdict::green_batch_run(&push, |path| forge_api_get(options, path, token))
+}
+
 /// The commit id of a branch from the forge API's `GET branches/{name}` answer. Anything unreadable answers `None`.
 fn branch_tip_from_json(json: &str) -> Option<String> {
     let doc = serde_json::from_str::<serde_json::Value>(json).ok()?;
@@ -2371,6 +2392,19 @@ pub fn run(options: &Options, pace: &Pace) -> Result<ExitCode> {
         let git_ref = std::env::var("GITHUB_REF").unwrap_or_default();
         if ends_superseded(&git_ref, event_payload().as_ref(), plan.history) {
             eprintln!("{notice}");
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
+    if plan.reuse_batch_verdict {
+        if let Some(run) = batch_run_of(options, &plan.job, &token) {
+            eprintln!("ccid job-run: {} of {} is already green: the landing queue's run {}/{}/actions/runs/{run} checked this very commit; nothing to compute", plan.job, options.sha, options.server_url.trim_end_matches('/'), options.repository);
+            // The workflow's later step archives the flake inputs; the queue's run did that for this commit.
+            if let Some(env_file) = std::env::var_os("GITHUB_ENV") {
+                use io::Write;
+                if let Ok(mut file) = fs::OpenOptions::new().append(true).open(env_file) {
+                    let _ = writeln!(file, "CCID_FLAKE_ARCHIVE_PUSH=");
+                }
+            }
             return Ok(ExitCode::SUCCESS);
         }
     }

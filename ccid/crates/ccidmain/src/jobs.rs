@@ -116,6 +116,11 @@ pub struct Job {
     /// archives nothing and says so); `archive_inputs=false` opts a job out.
     #[serde(default)]
     archive_inputs: Option<bool>,
+    /// Forgejo jobs only, of a repository whose landing queue dispatches its checks on `queue-batch/...` and lands the very
+    /// commit with a push that starts workflows again: the run of that push ends at once when the queue's run of this
+    /// workflow on this commit is green (`batch_verdict.rs`). Only for a job that does nothing but check. Off by default.
+    #[serde(default)]
+    reuse_batch_verdict: bool,
     /// Forgejo jobs only: sibling repositories staged read-only next to the
     /// checkout before the checks run. A key is a repository (`name` in the
     /// job's own owner, or `owner/name`); a value is `main` (the default
@@ -225,6 +230,9 @@ pub struct Plan {
     /// Forgejo: archive the locked flake inputs after the checks; skipped when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub archive_inputs: bool,
+    /// Forgejo: a push of a commit the landing queue checked green ends at once; skipped when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reuse_batch_verdict: bool,
     /// Forgejo: sibling repositories staged before the checks; skipped when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub siblings: BTreeMap<String, String>,
@@ -604,9 +612,10 @@ pub(crate) fn plan_parsed(
         || !job.events.is_empty()
         || !job.siblings.is_empty()
         || job.archive_inputs == Some(true)
+        || job.reuse_batch_verdict
     {
         return Err(failure(
-            "runs_on, paths, events, siblings and archive_inputs belong to Forgejo jobs",
+            "runs_on, paths, events, siblings, archive_inputs and reuse_batch_verdict belong to Forgejo jobs",
         ));
     }
     let modes: Vec<crate::HistoryMode> = checks
@@ -662,6 +671,7 @@ pub(crate) fn plan_parsed(
         archive_inputs: job
             .archive_inputs
             .unwrap_or(effective == Scheduler::Forgejo),
+        reuse_batch_verdict: job.reuse_batch_verdict,
         provider: job.provider,
         platform: job.platform.clone(),
         timeout_minutes: if effective == Scheduler::Remote {
@@ -901,6 +911,9 @@ fn validate_remote_job(job: &Job) -> Result<()> {
     }
     if job.archive_inputs == Some(true) {
         return Err(failure("Remote jobs take no archive_inputs"));
+    }
+    if job.reuse_batch_verdict {
+        return Err(failure("Remote jobs take no reuse_batch_verdict"));
     }
     for glob in &job.paths {
         if !plain_token(glob, b"/*") {

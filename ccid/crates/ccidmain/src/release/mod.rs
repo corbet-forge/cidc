@@ -179,6 +179,7 @@ pub(crate) fn job_plan(
         paths: Vec::new(),
         events: vec!["manual".to_owned()],
         archive_inputs: false,
+        reuse_batch_verdict: false,
         siblings: BTreeMap::new(),
         provider: None,
         platform: None,
