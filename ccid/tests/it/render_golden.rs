@@ -238,7 +238,7 @@ fn digests(files: &[(&str, String)]) -> BTreeMap<String, String> {
         let stamped = crate::without_stamp(&text);
         out.insert(
             relative.display().to_string(),
-            format!("{:x}", Sha256::digest(stamped.as_bytes())),
+            hex::encode(Sha256::digest(stamped.as_bytes())),
         );
     }
     // A second render changes nothing and the check is clean.

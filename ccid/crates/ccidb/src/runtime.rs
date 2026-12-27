@@ -252,7 +252,7 @@ pub fn validate(config: Option<&Config>, toolchain: Option<&ToolchainConfig>) ->
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn namespace(repository_url: &str) -> String {
     use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(repository_url.as_bytes()))[..24].to_owned()
+    hex::encode(Sha256::digest(repository_url.as_bytes()))[..24].to_owned()
 }
 
 #[cfg(unix)]
@@ -640,7 +640,7 @@ mod setup {
             "{NIXPKGS_REVISION}\n{NIXPKGS_NAR_HASH}\n{}",
             all_tools(tools).join("\n")
         );
-        format!("{:x}", Sha256::digest(text.as_bytes()))[..24].to_owned()
+        hex::encode(Sha256::digest(text.as_bytes()))[..24].to_owned()
     }
 
     /// `<dir>/tools/<key>.json`: what `ccid runtime-provision` built for one tool set.
@@ -1129,7 +1129,7 @@ mod setup {
         if !status.success() {
             return Err(failure(format!("git archive HEAD failed ({status})")));
         }
-        Ok(Some(format!("{:x}", hasher.finalize())))
+        Ok(Some(hex::encode(hasher.finalize())))
     }
 
     fn prepend(path: &Path, rest: &OsStr) -> Result<String> {

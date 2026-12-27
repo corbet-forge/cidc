@@ -88,7 +88,7 @@ fn once_verified(
     ask: impl FnOnce() -> Result<(), String>,
 ) -> Result<bool, String> {
     use sha2::{Digest, Sha256};
-    let mark = folder.join(format!("{:x}", Sha256::digest(what.join("\n"))));
+    let mark = folder.join(hex::encode(Sha256::digest(what.join("\n"))));
     if mark.exists() {
         return Ok(false);
     }
@@ -175,7 +175,7 @@ fn channel_json_entries_are_published_with_the_named_digest() {
         // "forge unreachable: ...", not as a missing release.
         let asked = once_verified(&verified_folder(), &["published", &url, digest], || {
             let fetched = fetch_release(&url, FORGE_FETCH_ATTEMPTS, &FORGE_RETRY_DELAYS)?;
-            let actual = format!("{:x}", Sha256::digest(&fetched.bytes));
+            let actual = hex::encode(Sha256::digest(&fetched.bytes));
             if actual != digest {
                 return Err(format!(
                     "release {revision} ({file}): the registry's digest {actual} differs from the channel's {digest}"

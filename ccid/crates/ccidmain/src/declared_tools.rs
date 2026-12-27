@@ -82,9 +82,17 @@ fn store() -> PathBuf {
 
 fn digest(path: &Path) -> Option<String> {
     use sha2::{Digest, Sha256};
-    let mut file = fs::File::open(path).ok()?;
+    let mut file = std::io::BufReader::with_capacity(1 << 16, fs::File::open(path).ok()?);
     let mut hash = Sha256::new();
-    std::io::copy(&mut file, &mut hash).ok()?;
+    loop {
+        let read = std::io::BufRead::fill_buf(&mut file).ok()?;
+        if read.is_empty() {
+            break;
+        }
+        hash.update(read);
+        let length = read.len();
+        std::io::BufRead::consume(&mut file, length);
+    }
     Some(
         hash.finalize()
             .iter()

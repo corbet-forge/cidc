@@ -15,7 +15,7 @@ pub(super) struct Declared {
 
 impl Declared {
     pub(super) fn of(identity: &serde_json::Value) -> Self {
-        let digest = |value: &serde_json::Value| format!("{:x}", Sha256::digest(value.to_string()));
+        let digest = |value: &serde_json::Value| hex::encode(Sha256::digest(value.to_string()));
         Self {
             manifest: digest(&identity["declaration"]),
             environment: identity["env"]
@@ -66,7 +66,7 @@ fn path(directory: &Path, prepared: &Prepared) -> PathBuf {
     let check = format!("{}\0{}", prepared.repository, prepared.check);
     directory
         .join(DIRECTORY)
-        .join(format!("{:x}.json", Sha256::digest(check)))
+        .join(format!("{}.json", hex::encode(Sha256::digest(check))))
 }
 
 pub(super) fn remember(directory: &Path, record: &Record, prepared: &Prepared) -> Result<()> {

@@ -155,7 +155,7 @@ impl KeyComponents {
     }
 
     pub fn key_hex(&self) -> Result<String> {
-        Ok(format!("{:x}", Sha256::digest(self.canonical_bytes()?)))
+        Ok(hex::encode(Sha256::digest(self.canonical_bytes()?)))
     }
 }
 
@@ -469,7 +469,7 @@ impl Prepared {
     /// Where the one measurement of this check of this repository is kept, whatever its sources are.
     pub(crate) fn measured_slot(&self) -> String {
         let named = format!("{}\0{}", self.repository, self.check);
-        format!("{:x}", Sha256::digest(named.as_bytes()))
+        hex::encode(Sha256::digest(named.as_bytes()))
     }
 
     /// What a coverage measurement of this check may be reused for: the key with the whole tree in it, less the floor files,
@@ -926,7 +926,7 @@ fn digest_of<'a>(root: &Path, entries: impl IntoIterator<Item = &'a TreeEntry>) 
         hash.update(payload.as_bytes());
         hash.update(b"\n");
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(hex::encode(hash.finalize()))
 }
 
 /// The digest of the path and mode of every entry of a commit's tree, in the order of the paths: the list
@@ -956,7 +956,7 @@ fn names_digest(root: &Path, entries: &[TreeEntry]) -> Result<String> {
         }
         hash.update([0]);
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(hex::encode(hash.finalize()))
 }
 
 /// What a check finds in the folder of a submodule: nothing (an empty text), or the files of its `commit`, with
@@ -1230,7 +1230,7 @@ fn tool_identity(
         // builds of one release then share nothing, which costs a run and reuses nothing wrong.
         None if matches!(program, "sh" | "dash") => {
             let bytes = fs::read(path)?;
-            format!("{program} {:x}", Sha256::digest(&bytes))
+            format!("{program} {}", hex::encode(Sha256::digest(&bytes)))
         }
         None => {
             return Err(
@@ -1277,7 +1277,7 @@ fn add_tool(
             "Verdict key cannot identify tool {role:?}: {error}"
         ))
     })?;
-    let digest = format!("{:x}", Sha256::digest(identity.as_bytes()));
+    let digest = hex::encode(Sha256::digest(identity.as_bytes()));
     bind_tool(tools, role, digest);
     Ok(identity)
 }
@@ -1673,10 +1673,7 @@ fn check_identity_digest(
     root: &Path,
 ) -> Result<String> {
     let identity = check_identity_payload(check, environment, root)?;
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&identity)?)
-    ))
+    Ok(hex::encode(Sha256::digest(serde_json::to_vec(&identity)?)))
 }
 
 /// The check declaration plus the exact values of the environment variables it declares
@@ -1944,13 +1941,13 @@ pub(crate) fn prepare_resolved(
     // store keeps measured read-sets for, so a changed toolchain, lock, declared environment or
     // command starts over from the manifest's measurement (see `read_sets`).
     let identity = check_identity_payload(check, environment, root)?;
-    let check_identity = format!("{:x}", Sha256::digest(serde_json::to_vec(&identity)?));
+    let check_identity = hex::encode(Sha256::digest(serde_json::to_vec(&identity)?));
     let checkout_dependencies = git_dependencies(root, commit_id)?;
     let git_dependencies = resolved
         .cloned()
         .unwrap_or_else(|| checkout_dependencies.clone());
     let toolchain = toolchain(check, environment)?;
-    let profile = format!("{:x}", Sha256::digest(DEV_PROFILE.as_bytes()));
+    let profile = hex::encode(Sha256::digest(DEV_PROFILE.as_bytes()));
     let definition = definition_digest(
         check_name,
         &check_identity,
@@ -2093,10 +2090,7 @@ fn definition_digest(
         "profile": profile,
         "epoch": crate::cached::VERDICT_EPOCH,
     });
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&payload)?)
-    ))
+    Ok(hex::encode(Sha256::digest(serde_json::to_vec(&payload)?)))
 }
 
 /// The output-store subject of one prepared check.
@@ -2647,19 +2641,14 @@ fn machine(environment: &Environment) -> Option<String> {
     let id = fs::read_to_string(file).ok()?;
     let id = id.trim();
     let real = id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit());
-    real.then(|| {
-        format!(
-            "{:x}",
-            Sha256::digest(format!("ccid-runner\0{id}").as_bytes())
-        )
-    })
+    real.then(|| hex::encode(Sha256::digest(format!("ccid-runner\0{id}").as_bytes())))
 }
 
 fn with_skips_path(directory: &Path, key: &str, full_tree: &str, class: &str) -> PathBuf {
     let name = Sha256::digest(format!("{key}\0{full_tree}\0{class}").as_bytes());
     directory
         .join(WITH_SKIPS_DIR)
-        .join(format!("{name:x}.json"))
+        .join(format!("{}.json", hex::encode(name)))
 }
 
 /// `false` where this binary has kept this pass already: a run answered by it keeps it as it is.

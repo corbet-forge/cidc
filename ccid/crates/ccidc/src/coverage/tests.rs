@@ -367,7 +367,7 @@ fn source_map(entries: &[(&str, &str)]) -> toml::Value {
 
 fn branch_exclusion(fixture: &ExceptionFixture) -> Exclusion {
     let bytes = fs::read(fixture.root.join("src/lib.rs")).expect("fixture source");
-    let digest = format!("{:x}", sha2::Sha256::digest(&bytes));
+    let digest = hex::encode(sha2::Sha256::digest(&bytes));
     Exclusion {
         file: "src/lib.rs".to_owned(),
         line: 1,
@@ -1709,7 +1709,7 @@ fn convert_committed_fixtures_round_trip() {
             };
             if stub.branch.is_some() {
                 let bytes = fs::read(root.join(&entry.file)).expect("stub bytes");
-                let digest = format!("{:x}", sha2::Sha256::digest(&bytes));
+                let digest = hex::encode(sha2::Sha256::digest(&bytes));
                 let mut table = toml::map::Map::new();
                 table.insert(entry.file.clone(), toml::Value::String(digest));
                 stub.evidence_sources = Some(toml::Value::Table(table));
@@ -3056,10 +3056,9 @@ fn paths_gate_exclusions_still_apply() {
     ));
     // The branch exclusion needs the source hash pin.
     use sha2::Digest;
-    let digest = format!(
-        "{:x}",
-        sha2::Sha256::digest(fs::read(case.root.join("src/lib.rs")).expect("source bytes"))
-    );
+    let digest = hex::encode(sha2::Sha256::digest(
+        fs::read(case.root.join("src/lib.rs")).expect("source bytes"),
+    ));
     let mut table = toml::map::Map::new();
     table.insert("src/lib.rs".to_owned(), toml::Value::String(digest));
     let sources = toml::Value::Table(table);

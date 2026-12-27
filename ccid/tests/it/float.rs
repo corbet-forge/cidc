@@ -847,7 +847,7 @@ fn cached_twice_hits_and_a_new_dependency_commit_misses() {
 // the tempdir and the first-party git `dep` as a bare repo via insteadOf.
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(bytes))
+    hex::encode(Sha256::digest(bytes))
 }
 
 fn reg_crate(root: &Path, name: &str, version: &str, deps: &[(&str, &str)]) {

@@ -192,7 +192,7 @@ fn text(output: &Output) -> String {
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    hex::encode(Sha256::digest(bytes))
 }
 
 /// The shell that records the compile settings a check sees, one `NAME=[value]` line each, into `$OUT`: `${NAME-unset}`

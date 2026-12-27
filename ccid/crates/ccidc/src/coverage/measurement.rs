@@ -85,14 +85,14 @@ impl Measurement {
         }
         let folder = store
             .join(target.as_str())
-            .join(format!("{:x}", key.finalize()));
+            .join(hex::encode(key.finalize()));
         let mut floors = Sha256::new();
         for floor in [target, Target::Wasm] {
             let text = fs::read(floor_file(root, floor)).unwrap_or_default();
             floors.update((text.len() as u64).to_le_bytes());
             floors.update(text);
         }
-        let red = folder.join(format!("red-{:x}", floors.finalize()));
+        let red = folder.join(format!("red-{}", hex::encode(floors.finalize())));
         Some(Self {
             anew: forced || red.is_file(),
             folder,
@@ -141,7 +141,7 @@ impl Measurement {
             key.update((version.len() as u64).to_le_bytes());
             key.update(version);
         }
-        format!("wasm-{:x}", key.finalize())
+        format!("wasm-{}", hex::encode(key.finalize()))
     }
 
     /// Put the stored reports of the execution `part` into `into`, naming `root`. `false`: there are none to take.

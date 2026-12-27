@@ -529,7 +529,7 @@ fn bash(script: &str, dir: &Path, envs: &[(&str, &str)]) -> std::process::Output
 
 fn sha256(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(bytes))
+    hex::encode(Sha256::digest(bytes))
 }
 
 #[cfg(unix)]

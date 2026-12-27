@@ -147,7 +147,7 @@ pub fn target_directory(root: &Path, identity: &str, env: &Environment) -> Resul
             })
             .take(48)
             .collect();
-        let digest = format!("{:x}", Sha256::digest(identity.as_bytes()));
+        let digest = hex::encode(Sha256::digest(identity.as_bytes()));
         base.join("targets").join(format!("{readable}-{digest}"))
     };
     Ok(if path.is_absolute() {
@@ -359,7 +359,7 @@ pub fn toolchain(root: &Path, environment: &Environment) -> Option<String> {
 }
 
 fn toolchain_file(target: &Path, toolchain: &str) -> PathBuf {
-    let digest = format!("{:x}", Sha256::digest(toolchain.as_bytes()));
+    let digest = hex::encode(Sha256::digest(toolchain.as_bytes()));
     target.join(".ccid").join(TOOLCHAINS).join(digest)
 }
 
@@ -1173,7 +1173,7 @@ impl StableSource {
             ffi::OsStrExt,
             fs::{DirBuilderExt, MetadataExt},
         };
-        let digest = format!("{:x}", Sha256::digest(target.as_os_str().as_bytes()));
+        let digest = hex::encode(Sha256::digest(target.as_os_str().as_bytes()));
         let root = Path::new("/tmp").join(format!("ccid-{}", &digest[..16]));
         prune_asides(&root);
         match fs::symlink_metadata(&root) {
@@ -1303,7 +1303,7 @@ pub fn tracked_digest(root: &Path) -> Result<Option<String>> {
             part(&git_output(&module, &["rev-parse", "--verify", "--quiet", "HEAD"])?.stdout);
         }
     }
-    Ok(Some(format!("{:x}", hash.finalize())))
+    Ok(Some(hex::encode(hash.finalize())))
 }
 
 /// Copy a source tree. `cached` leaves out build output and tool state (see `LEFT_OUT`).
@@ -1455,7 +1455,7 @@ fn scan_except(
             "Source freshness only supports regular files, directories and verified symlinks",
         ));
     };
-    let digest = format!("{:x}", hash.finalize());
+    let digest = hex::encode(hash.finalize());
     let modified = at(metadata.modified(), "inspect", &path)?;
     entries.insert(
         relative.into(),

@@ -43,7 +43,7 @@ fn key(runner: &Runner, system: &str, arguments: &[String]) -> Result<Value, &'s
     let tree = git(&["write-tree"]).ok_or("the tree cannot be written")?;
     let within = git(&["rev-parse", "--show-prefix"]).ok_or("the checkout cannot be read")?;
     let lock = match fs::read(runner.root.join("flake.lock")) {
-        Ok(bytes) => Some(format!("{:x}", Sha256::digest(bytes))),
+        Ok(bytes) => Some(hex::encode(Sha256::digest(bytes))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => return Err("the lock file cannot be read"),
     };
@@ -51,7 +51,7 @@ fn key(runner: &Runner, system: &str, arguments: &[String]) -> Result<Value, &'s
     let config = runner
         .environment
         .get(std::ffi::OsStr::new("NIX_CONFIG"))
-        .map(|value| format!("{:x}", Sha256::digest(value.as_encoded_bytes())));
+        .map(|value| hex::encode(Sha256::digest(value.as_encoded_bytes())));
     Ok(json!({
         "tree": tree,
         "within": within,
