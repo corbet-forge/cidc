@@ -16,10 +16,10 @@
       }
     },
     "macos": {
-      "revision": "cb2917946574943c39b8bdb4ab421e66754b54a1",
-      "sha256": "29f17874e659ecf60c03c613a5f8c3754eae7b436f5bfaa505191795763ea591",
+      "revision": "b37033f006d1911fa837d5cc251c1b9d51e3d3fa",
+      "sha256": "84e37e411df2b8d02c87dcbf4f9e9c285eb10111a05f9c6bddba17b73748926c",
       "systems": {
-        "aarch64-apple-darwin": "47bb88299bd514d4ce64b1d83b39f641c9b3f7d9ac1932322dbb20d81cd5db6f"
+        "aarch64-apple-darwin": "0f069b9d1d91d31fa411bf37264e4e3d5a03992213491ade13b56f4e9d29687b"
       }
     }
   },
