@@ -12,8 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const REVISION: &str = "b7c2ada94fe99c15b0dbcf4d11fd7850b957a436";
-const NAR_HASH: &str = "sha256-IItrdb7Puk05RqOBWZYFC5X6Wl1sJmCfh5MWVHw5iMM=";
+const REVISION: &str = ccid::runtime::NIXPKGS_REVISION;
+const NAR_HASH: &str = ccid::runtime::NIXPKGS_NAR_HASH;
 const REPOSITORY_URL: &str = "https://forge.example/fixtures/repo";
 
 fn git(repo: &Path, args: &[&str]) -> String {

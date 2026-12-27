@@ -93,12 +93,13 @@ pub(crate) const FREEBSD_SUFFIX: &str = ":x86_64-unknown-freebsd";
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) const FREEBSD_CC: &str = "pkgsCross.x86_64-freebsd.stdenv.cc";
 
-/// The nixpkgs revision and NAR hash of the rendered check-shell (`crates/ccidmain/src/render/check-shell.nix`).
-/// One pin for the shell and the runtime's tools; a test keeps the two equal.
-#[cfg_attr(not(unix), allow(dead_code))]
-pub(crate) const NIXPKGS_REVISION: &str = "b7c2ada94fe99c15b0dbcf4d11fd7850b957a436";
-#[cfg_attr(not(unix), allow(dead_code))]
-pub(crate) const NIXPKGS_NAR_HASH: &str = "sha256-IItrdb7Puk05RqOBWZYFC5X6Wl1sJmCfh5MWVHw5iMM=";
+/// The one nixpkgs pin: the revision and NAR hash of the runtime's tools and of the rendered check-shell
+/// (`ccid render` writes both into it). Written here and nowhere else in this repository.
+/// Its glibc must not be older than the one the runners' own compiler links against: a program a job built
+/// outside the shell does not start inside an older one (`GLIBC_2.43 not found`).
+/// Outside this repository, infra locks its `ci-toolchain` input to the same revision: move both together.
+pub const NIXPKGS_REVISION: &str = "1e69be93f90631933f1b6cb823bc985c152d2575";
+pub const NIXPKGS_NAR_HASH: &str = "sha256-HMxPvn+E8xe2pPmMSAfY5wTMsLiTMo8adcwFCTZ0T9A=";
 
 /// The directory an earlier step provisioned runtimes into (`ccid runtime-provision --into`). With it set the
 /// runtime never runs nix and installs nothing: it uses what is provisioned there and refuses, naming what is

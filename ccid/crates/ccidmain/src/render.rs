@@ -205,6 +205,12 @@ fn with_fetch(body: &str) -> String {
     body
 }
 
+/// The check-shell with the runtime's nixpkgs pin where it says `CCID_NIXPKGS_*`. A previous body holds its own pin.
+fn with_pin(body: &str) -> String {
+    body.replace("CCID_NIXPKGS_REVISION", ccidb::runtime::NIXPKGS_REVISION)
+        .replace("CCID_NIXPKGS_NAR_HASH", ccidb::runtime::NIXPKGS_NAR_HASH)
+}
+
 /// A declared template transition. A template change alters the committed
 /// adapters of every repository that renders it, and `render --check` (also
 /// inside `job-run`) compares them byte for byte, so a release with a changed
@@ -348,6 +354,12 @@ const TRANSITIONS: &[Transition] = &[
         template: Template::UpstreamSyncPublish,
         since: "cb2917946574943c39b8bdb4ab421e66754b54a1",
         previous: include_str!("render/previous/upstream-sync-publish-0.1.9.sh"),
+    },
+    // The check-shell moved to a newer nixpkgs pin. The body 0.1.13 renders.
+    Transition {
+        template: Template::CheckShell,
+        since: "b37033f006d1911fa837d5cc251c1b9d51e3d3fa",
+        previous: include_str!("render/previous/check-shell-0.1.13.nix"),
     },
 ];
 
@@ -797,7 +809,7 @@ fn render_outputs_with_stamp(
         serde_json::to_string_pretty(&inventory)? + "\n",
     );
     if parsed.check_shell.is_some() {
-        outputs.insert(PathBuf::from(CHECK_SHELL), templates.check_shell.to_owned());
+        outputs.insert(PathBuf::from(CHECK_SHELL), with_pin(templates.check_shell));
     }
     // No file for the CI of a mirror forge is rendered, for any schema: a mirror runs no CI (R6, R7). The files
     // earlier releases rendered are retired (`retired.rs`).

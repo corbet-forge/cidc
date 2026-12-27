@@ -26,18 +26,10 @@ fn the_namespace_is_the_scripts_sha256sum_prefix() {
 }
 
 #[test]
-fn the_tool_pin_is_the_check_shells_pin() {
+fn the_check_shell_template_writes_no_pin_of_its_own() {
     let shell = include_str!("../../../ccidmain/src/render/check-shell.nix");
-    assert!(
-        shell.contains(&format!(
-            "https://github.com/NixOS/nixpkgs/archive/{NIXPKGS_REVISION}.tar.gz"
-        )),
-        "the runtime's nixpkgs revision must be the check-shell's"
-    );
-    assert!(
-        shell.contains(&format!("sha256 = \"{NIXPKGS_NAR_HASH}\"")),
-        "the runtime's NAR hash must be the check-shell's"
-    );
+    assert!(shell.contains("nixpkgs/archive/CCID_NIXPKGS_REVISION.tar.gz"));
+    assert!(shell.contains("sha256 = \"CCID_NIXPKGS_NAR_HASH\""));
 }
 
 #[test]

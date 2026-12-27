@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `CCID_STATE_DIR` puts the per-run state (receipts, metrics, lock) outside the checkout, in a folder of its own per checkout and job; nothing of an earlier run is left in it. Without it everything stays in `<root>/.ccid`.
+- The nixpkgs pin of the job runtime and the rendered check-shell is 1e69be93 (glibc 2.44, gcc 16.2, moon 2.6.9, proto 0.64.0, openssl 3.5.9): a program built by the runner's compiler starts in the shell again. Repositories with `[check_shell]` render a new `.ci/check-shell.nix`; the one 0.1.13 renders passes `render --check` until then. A directory filled by `ccid runtime-provision` is provisioned anew.
 
 ## 0.1.13 — 2026-12-27
 
