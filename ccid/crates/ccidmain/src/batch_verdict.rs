@@ -18,6 +18,9 @@ pub(crate) struct Push<'a> {
     /// The workflow file of this run.
     pub workflow: Option<&'a str>,
     pub job: &'a str,
+    /// For a job that reads the push range (`history`): `Some` with the push's `before`, `Some(None)` when the event names
+    /// none (a new branch). `None`: the job reads no range.
+    pub range: Option<Option<&'a str>>,
 }
 
 /// The queue's run a person can open: the forge's own address of it (its web address counts per repository, not by the
@@ -47,7 +50,6 @@ pub(crate) fn green_batch_run(push: &Push, get: impl Fn(&str) -> Option<String>)
     if list.get("total_count")?.as_u64()? != runs.len() as u64 {
         return None;
     }
-    let field = |run: &Value, name: &str| run.get(name).and_then(Value::as_str).map(str::to_owned);
     // The newest batch run of this workflow on exactly this commit decides: a red one after a green one computes.
     let newest = runs
         .iter()
@@ -74,7 +76,66 @@ pub(crate) fn green_batch_run(push: &Push, get: impl Fn(&str) -> Option<String>)
         && jobs
             .iter()
             .any(|job| field(job, "name").as_deref() == Some(push.job)))
-    .then_some(found)
+    .then_some(())?;
+    if let Some(before) = push.range {
+        if !before.is_some_and(|before| same_range(push, before, newest, runs, &get)) {
+            eprintln!("ccid job-run: the queue's run of this commit is green, but the push's `before` is not provably the main it judged the range from; computing");
+            return None;
+        }
+    }
+    Some(found)
+}
+
+/// Did the queue's run `batch` judge `before..sha`? It judges the range from where the main branch stands while it runs.
+/// The forge's record shows that this was `before`: a push run of this workflow on `before` existed before the batch run
+/// was made (main stood there or further already), the batch run ended before the push of this commit, whose `before` is
+/// the same commit (main had not moved past it), and main only moves forward (`before` is an ancestor of `sha`, so the
+/// push was not forced). Anything missing answers no.
+fn same_range(
+    push: &Push,
+    before: &str,
+    batch: &Value,
+    runs: &[Value],
+    get: &impl Fn(&str) -> Option<String>,
+) -> bool {
+    let on_main = |run: &Value, sha: &str| {
+        field(run, "commit_sha").as_deref() == Some(sha)
+            && field(run, "workflow_id").as_deref() == push.workflow
+            && field(run, "trigger_event").as_deref() == Some("push")
+            && field(run, "prettyref").as_deref() == push.default_branch
+    };
+    let (Some(made), Some(ended)) = (time(batch, "created"), time(batch, "stopped")) else {
+        return false;
+    };
+    let pushed = runs
+        .iter()
+        .filter(|run| on_main(run, push.sha))
+        .map(|run| time(run, "created"))
+        .collect::<Option<Vec<_>>>()
+        .and_then(|times| times.into_iter().min());
+    if !pushed.is_some_and(|pushed| ended <= pushed) {
+        return false;
+    }
+    let forward = get(&format!("compare/{}...{before}", push.sha))
+        .is_some_and(|json| crate::job_run::compare_says_contained(&json));
+    forward
+        && get(&format!("actions/runs?head_sha={before}&page=1&limit=50"))
+            .and_then(|json| serde_json::from_str::<Value>(&json).ok())
+            .and_then(|list| {
+                Some(list.get("workflow_runs")?.as_array()?.iter().any(|run| {
+                    on_main(run, before) && time(run, "created").is_some_and(|there| there < made)
+                }))
+            })
+            .unwrap_or(false)
+}
+
+fn field(run: &Value, name: &str) -> Option<String> {
+    run.get(name).and_then(Value::as_str).map(str::to_owned)
+}
+
+/// A time of the record in the one form that compares as text (`2026-12-27T03:06:26Z`).
+fn time(run: &Value, name: &str) -> Option<String> {
+    field(run, name).filter(|time| time.len() == 20 && time.ends_with('Z'))
 }
 
 #[cfg(test)]
@@ -92,6 +153,7 @@ mod tests {
             sha: SHA,
             workflow: Some("verify.yml"),
             job: "verify",
+            range: None,
         }
     }
 
@@ -232,6 +294,127 @@ mod tests {
         assert_eq!(ask(&push(), &runs, jobs("success")), None);
         let runs = [run(7, "failure"), run(9, "success")];
         assert_eq!(ask(&push(), &runs, jobs("success")), found(9));
+    }
+
+    const BEFORE: &str = "90c0f5d2f0976ca91501ff387c29cb24bda65c7e";
+
+    fn at(mut run: Value, created: &str, stopped: &str) -> Value {
+        run["created"] = json!(created);
+        run["stopped"] = json!(stopped);
+        run
+    }
+
+    fn pushed(id: u64, sha: &str, created: &str) -> Value {
+        let mut push = at(run(id, "success"), created, created);
+        push["commit_sha"] = json!(sha);
+        push["trigger_event"] = json!("push");
+        push["prettyref"] = json!("main");
+        push
+    }
+
+    /// The record of a landing: the push of `before`, then the batch run, then the push of the commit.
+    #[derive(Clone)]
+    struct Record {
+        before: Option<Vec<Value>>,
+        runs: Vec<Value>,
+        compare: Option<&'static str>,
+    }
+
+    fn record() -> Record {
+        Record {
+            before: Some(vec![pushed(3, BEFORE, "2026-12-27T01:00:00Z")]),
+            runs: vec![
+                pushed(8, SHA, "2026-12-27T03:10:00Z"),
+                at(
+                    run(7, "success"),
+                    "2026-12-27T03:00:00Z",
+                    "2026-12-27T03:05:00Z",
+                ),
+            ],
+            compare: Some("{\"total_commits\":0}"),
+        }
+    }
+
+    fn judged(record: &Record, before: Option<&'static str>) -> bool {
+        let list =
+            |runs: &[Value]| json!({"total_count": runs.len(), "workflow_runs": runs}).to_string();
+        let push = Push {
+            range: Some(before),
+            ..push()
+        };
+        green_batch_run(&push, |path| {
+            if path.ends_with("/jobs") {
+                Some(jobs("success").to_string())
+            } else if path.starts_with("compare/") {
+                record.compare.map(str::to_owned)
+            } else if path.contains(BEFORE) {
+                record.before.as_deref().map(list)
+            } else {
+                Some(list(&record.runs))
+            }
+        })
+        .is_some()
+    }
+
+    #[test]
+    fn a_job_that_reads_the_push_range_reuses_when_before_is_the_main_the_batch_judged_from() {
+        assert!(judged(&record(), Some(BEFORE)));
+    }
+
+    #[test]
+    fn a_before_the_batch_was_not_judged_from_computes() {
+        // main reached `before` only after the batch run was made
+        let mut late = record();
+        late.before = Some(vec![pushed(3, BEFORE, "2026-12-27T03:01:00Z")]);
+        assert!(!judged(&late, Some(BEFORE)));
+        // `before` never was the tip of a push this workflow saw, or only on another branch or workflow
+        let mut unseen = record();
+        unseen.before = Some(vec![]);
+        assert!(!judged(&unseen, Some(BEFORE)));
+        for (name, value) in [
+            ("prettyref", "topic"),
+            ("workflow_id", "render.yml"),
+            ("trigger_event", "workflow_dispatch"),
+        ] {
+            let mut other = pushed(3, BEFORE, "2026-12-27T01:00:00Z");
+            other[name] = json!(value);
+            let mut elsewhere = record();
+            elsewhere.before = Some(vec![other]);
+            assert!(!judged(&elsewhere, Some(BEFORE)), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_missing_before_or_the_first_push_of_a_branch_computes() {
+        assert!(!judged(&record(), None));
+    }
+
+    #[test]
+    fn a_batch_run_that_ended_after_the_push_or_a_forced_push_computes() {
+        // run again after the landing, it saw another main
+        let mut rerun = record();
+        rerun.runs[1]["stopped"] = json!("2026-12-27T03:11:00Z");
+        assert!(!judged(&rerun, Some(BEFORE)));
+        let mut forced = record();
+        forced.compare = Some("{\"total_commits\":2}");
+        assert!(!judged(&forced, Some(BEFORE)));
+    }
+
+    #[test]
+    fn a_range_the_forge_does_not_answer_for_computes() {
+        let mut silent = record();
+        silent.before = None;
+        assert!(!judged(&silent, Some(BEFORE)));
+        let mut compare = record();
+        compare.compare = None;
+        assert!(!judged(&compare, Some(BEFORE)));
+        // no run of this push in the list, or a time in a form that does not compare
+        let mut alone = record();
+        alone.runs.remove(0);
+        assert!(!judged(&alone, Some(BEFORE)));
+        let mut zone = record();
+        zone.runs[1]["created"] = json!("2026-12-27T04:00:00+01:00");
+        assert!(!judged(&zone, Some(BEFORE)));
     }
 
     #[test]

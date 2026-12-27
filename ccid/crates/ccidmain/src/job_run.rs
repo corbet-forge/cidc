@@ -489,13 +489,21 @@ fn tip_has_workflow_run(options: &Options, tip: &str, file: &str, token: &str) -
 }
 
 /// The queue's green run that stands for this run (`reuse_batch_verdict`), asked of the forge API.
-fn batch_run_of(options: &Options, job: &str, token: &str) -> Option<crate::batch_verdict::Green> {
+fn batch_run_of(
+    options: &Options,
+    job: &str,
+    history: bool,
+    token: &str,
+) -> Option<crate::batch_verdict::Green> {
     let event = std::env::var("GITHUB_EVENT_NAME").ok()?;
     let git_ref = std::env::var("GITHUB_REF").ok()?;
     let workflow = std::env::var("GITHUB_WORKFLOW_REF")
         .ok()
         .and_then(|reference| workflow_file(&reference));
     let payload = event_payload();
+    let before = payload
+        .as_ref()
+        .and_then(|event| parse_push_before(event, &options.sha));
     let push = crate::batch_verdict::Push {
         event: &event,
         git_ref: &git_ref,
@@ -505,8 +513,19 @@ fn batch_run_of(options: &Options, job: &str, token: &str) -> Option<crate::batc
         sha: &options.sha,
         workflow: workflow.as_deref(),
         job,
+        range: history.then_some(before.as_deref()),
     };
-    crate::batch_verdict::green_batch_run(&push, |path| forge_api_get(options, path, token))
+    crate::batch_verdict::green_batch_run(&push, |path| batch_read(options, path, token))
+}
+
+/// [`forge_api_get`] for the verdict of the queue: an answer that does not come is said in one line, so that a job token
+/// that may not read the runs record does not go unnoticed (the run computes either way).
+fn batch_read(options: &Options, path: &str, token: &str) -> Option<String> {
+    let answer = forge_api_get(options, path, token);
+    if answer.is_none() {
+        eprintln!("ccid job-run: batch verdict not readable: {path} (the HTTP status is above); computing");
+    }
+    answer
 }
 
 /// The commit id of a branch from the forge API's `GET branches/{name}` answer. Anything unreadable answers `None`.
@@ -517,7 +536,7 @@ fn branch_tip_from_json(json: &str) -> Option<String> {
 }
 
 /// Is `sha` an ancestor of the tip? The forge's compare `tip...sha` lists the commits of `sha` the tip lacks: none means `sha` is contained in the tip. Unreadable or absent: false.
-fn compare_says_contained(json: &str) -> bool {
+pub(crate) fn compare_says_contained(json: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(json)
         .ok()
         .and_then(|doc| doc.get("total_commits")?.as_u64())
@@ -2396,7 +2415,7 @@ pub fn run(options: &Options, pace: &Pace) -> Result<ExitCode> {
         }
     }
     if plan.reuse_batch_verdict {
-        if let Some(run) = batch_run_of(options, &plan.job, &token) {
+        if let Some(run) = batch_run_of(options, &plan.job, plan.history, &token) {
             eprintln!("ccid job-run: {} of {} is already green: the landing queue's run {} (ended {}) checked this very commit; nothing to compute", plan.job, options.sha, run.url, run.ended);
             // The workflow's later step archives the flake inputs; the queue's run did that for this commit.
             if let Some(env_file) = std::env::var_os("GITHUB_ENV") {

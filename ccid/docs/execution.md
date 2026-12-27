@@ -189,7 +189,12 @@ declare `reuse_batch_verdict = true`: its run for a `push` to the default branch
 when the newest `workflow_dispatch` run of the same workflow on a `queue-batch/` branch for exactly this commit succeeded,
 with this job in it and every job of it successful. It prints one line with that run's web address and end time. Only the forge's runs and jobs
 record is read, never a commit status. Anything else computes: no such run, another commit or workflow, red, cancelled,
-skipped or still running, a longer run list than one answer holds, a forge that does not answer. Declare it only for a job
+skipped or still running, a longer run list than one answer holds, a forge that does not answer. A job that reads the push range (`history`) reuses only when the queue's run judged the very range of this push:
+the push names a `before`, a push run of the same workflow on `before` existed before the queue's run was made, the queue's
+run ended before this push, and `before` is an ancestor of the commit (main only moves forward, so it stood at `before` all
+the while). Another `before`, none (a new branch), a forced push or an unreadable answer computes. The job token may read
+these records of its own repository (Forgejo gives it write access there, read for a fork's pull request); when a read
+fails, one line says so. Declare it only for a job
 that does nothing but check, whose answer depends on the commit alone: a job that publishes or deploys, or that reads a
 sibling's `main` or the push range, would skip that work.
 

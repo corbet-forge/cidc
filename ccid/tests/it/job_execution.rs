@@ -1527,6 +1527,8 @@ fn a_job_command_ignoring_sigterm_is_killed_after_the_grace() {
     );
 }
 
+const BEFORE: &str = "1111111111111111111111111111111111111111";
+
 /// The forge API's answers for one commit, on the loopback address. `batch` is the status of the queue's run of `ci.yml`.
 fn batch_forge(sha: String, batch: std::sync::Arc<std::sync::Mutex<String>>) -> String {
     use std::io::{BufRead, BufReader, Write};
@@ -1545,13 +1547,21 @@ fn batch_forge(sha: String, batch: std::sync::Arc<std::sync::Mutex<String>>) -> 
             let status = batch.lock().unwrap().clone();
             let body = if request.contains("/branches/main") {
                 format!("{{\"commit\":{{\"id\":\"{sha}\"}}}}")
+            } else if request.contains("/compare/") {
+                "{\"total_commits\":0}".into()
+            } else if request.contains(&format!("head_sha={BEFORE}")) {
+                format!(
+                    "{{\"total_count\":1,\"workflow_runs\":[{{\"id\":3,\"workflow_id\":\"ci.yml\",\"commit_sha\":\"{BEFORE}\",\
+                     \"trigger_event\":\"push\",\"prettyref\":\"main\",\"created\":\"2026-12-27T01:00:00Z\"}}]}}"
+                )
             } else if request.contains("/actions/runs/7/jobs") {
                 "[{\"name\":\"verify\",\"status\":\"success\"}]".into()
             } else {
                 format!(
-                    "{{\"total_count\":1,\"workflow_runs\":[{{\"id\":7,\"workflow_id\":\"ci.yml\",\"commit_sha\":\"{sha}\",\
+                    "{{\"total_count\":2,\"workflow_runs\":[{{\"id\":8,\"workflow_id\":\"ci.yml\",\"commit_sha\":\"{sha}\",\
+                     \"trigger_event\":\"push\",\"prettyref\":\"main\",\"created\":\"2026-12-27T03:10:00Z\"}},{{\"id\":7,\"workflow_id\":\"ci.yml\",\"commit_sha\":\"{sha}\",\
                      \"trigger_event\":\"workflow_dispatch\",\"prettyref\":\"queue-batch/1-1\",\"status\":\"{status}\",\
-                     \"html_url\":\"https://forge.example/o/r/actions/runs/70\",\"stopped\":\"2026-12-27T03:06:26Z\"}}]}}"
+                     \"html_url\":\"https://forge.example/o/r/actions/runs/70\",\"created\":\"2026-12-27T03:00:00Z\",\"stopped\":\"2026-12-27T03:06:26Z\"}}]}}"
                 )
             };
             write!(
@@ -1567,6 +1577,16 @@ fn batch_forge(sha: String, batch: std::sync::Arc<std::sync::Mutex<String>>) -> 
 
 #[test]
 fn a_push_of_a_commit_the_queue_checked_green_ends_without_the_command() {
+    queue_checked(false);
+}
+
+/// The same for a job that reads the push range: only when the event names the `before` the queue's run judged from.
+#[test]
+fn a_job_with_history_reuses_only_the_range_the_queue_judged() {
+    queue_checked(true);
+}
+
+fn queue_checked(history: bool) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let repo = root.join("served/o/r.git");
@@ -1576,9 +1596,14 @@ fn a_push_of_a_commit_the_queue_checked_green_ends_without_the_command() {
         repo.join(".ci/ccid.toml"),
         format!(
             "schema = 1\nproject = 'fixture'\n[render]\nrender_schema = 2\n\
-             [checks.test]\nkind = 'commands'\ncommands = [['true']]\n\
+             [checks.test]\nkind = 'commands'\n{}commands = [['true']]\n\
              [jobs.verify]\nscheduler = 'forgejo'\nchecks = ['test']\nworkflow = 'ci'\n\
              reuse_batch_verdict = true\ncommand = ['touch', '{}']\n",
+            if history {
+                "history = true\ncache = false\n"
+            } else {
+                ""
+            },
             out.display()
         ),
     )
@@ -1603,7 +1628,14 @@ fn a_push_of_a_commit_the_queue_checked_green_ends_without_the_command() {
     let batch = std::sync::Arc::new(std::sync::Mutex::new("success".to_owned()));
     let server = batch_forge(sha.clone(), batch.clone());
     let event = root.join("event.json");
-    fs::write(&event, "{\"repository\":{\"default_branch\":\"main\"}}").unwrap();
+    let named = |before: &str| {
+        fs::write(
+            &event,
+            format!("{{\"before\":\"{before}\",\"after\":\"{sha}\",\"repository\":{{\"default_branch\":\"main\"}}}}"),
+        )
+        .unwrap()
+    };
+    named(BEFORE);
     let env_file = root.join("github-env");
 
     let run = |status: &str| {
@@ -1664,4 +1696,13 @@ fn a_push_of_a_commit_the_queue_checked_green_ends_without_the_command() {
     let said = run("failure");
     assert!(!said.contains("already green"), "{said}");
     assert!(out.exists(), "{said}");
+
+    // the first push of a branch names no `before`, another push names another one: a job with a range computes
+    for before in [&"0".repeat(40), &"2".repeat(40)] {
+        fs::remove_file(&out).ok();
+        named(before);
+        let said = run("success");
+        assert_eq!(out.exists(), history, "{said}");
+        assert_eq!(said.contains("not provably the main"), history, "{said}");
+    }
 }
