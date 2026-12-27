@@ -22,6 +22,7 @@
   asked for, the history is taken from the copy first.
 - A run of the default branch with a check that reads history is no longer ended as superseded: the commits of its push
   were looked at by no other run.
+- A command with a thread that wants a processor (state `R`) is not ended as stuck: on a full machine a working process can gain no tick for the whole quiet time.
 
 ## 0.1.7 — 2026-12-27
 

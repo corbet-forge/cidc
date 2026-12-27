@@ -823,7 +823,8 @@ mod tests {
         }
         // Output moves; processor time moves; a lock another process holds is waited for.
         run("for i in 1 2 3 4 5 6; do echo $i; sleep 1; done").unwrap();
-        run("end=$(($(date +%s) + 7)); while [ $(date +%s) -lt $end ]; do :; done").unwrap();
+        // A busy loop of the shell itself: it wants a processor all the time, whether a full machine gives it one or not.
+        run("sleep 7 & while kill -0 $! 2>/dev/null; do :; done").unwrap();
         run("flock lock sleep 7 & sleep 0.5; flock lock true; wait").unwrap();
     }
 
