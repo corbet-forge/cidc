@@ -32,6 +32,28 @@ fn the_check_shell_template_writes_no_pin_of_its_own() {
     assert!(shell.contains("sha256 = \"CCID_NIXPKGS_NAR_HASH\""));
 }
 
+#[cfg(unix)]
+#[test]
+fn only_a_download_the_network_broke_is_tried_again() {
+    let url = "https://cache.example/abc.narinfo";
+    for broken in [
+        format!("error: unable to download '{url}': Timeout was reached (28) Resolving timed out after 5000 milliseconds"),
+        format!("error:\n       … while fetching the input '{url}'\n\n       error: unable to download '{url}': Could not resolve hostname (6)"),
+        format!("error: unable to download '{url}': HTTP error 503\nerror: some substitutes for the outputs failed"),
+        format!("error: unable to download '{url}': HTTP error 429"),
+    ] {
+        assert!(setup::download_broke(&broken), "{broken}");
+    }
+    for stands in [
+        format!("error: unable to download '{url}': HTTP error 404"),
+        format!("warning: unable to download '{url}': Timeout was reached (28); retrying in 26 ms (attempt 1/5)\nerror: flake does not provide attribute 'socatt'"),
+        format!("error: unable to download '{url}': Timeout was reached (28)\nerror: builder for '/nix/store/x.drv' failed with exit code 1"),
+        "error: attribute 'socatt' missing".to_owned(),
+    ] {
+        assert!(!setup::download_broke(&stands), "{stands}");
+    }
+}
+
 #[test]
 fn tools_are_attribute_paths_listed_once_without_the_base_tools() {
     for good in [

@@ -87,7 +87,7 @@ pub fn forge_away(url: &str, environment: Option<&Environment>) -> bool {
     !answered
 }
 
-fn pause(environment: Option<&Environment>) -> Duration {
+pub(crate) fn pause(environment: Option<&Environment>) -> Duration {
     let name = OsString::from("CCID_RETRY_PAUSE");
     let set = match environment {
         Some(environment) => environment.get(&name).cloned(),

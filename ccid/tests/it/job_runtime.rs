@@ -936,6 +936,51 @@ fn runtime_run_provisions_the_declared_tools_for_one_command() {
     assert!(!unwrapped.status.success(), "{}", text(&unwrapped));
 }
 
+/// A `nix` which says `failure` and fails until it was asked `asked` times, then prints the store paths.
+fn failing_nix(fixture: &Fixture, asked: u32, failure: &str) {
+    let log = fixture.root.join("log/nix");
+    stub(
+        &fixture.root.join("bin/nix"),
+        &format!(
+            "echo \"$*\" >> {log}\nif [ $(wc -l < {log}) -lt {asked} ]; then echo \"{failure}\" >&2; exit 1; fi\nfor arg in \"$@\"; do case \"$arg\" in *'#'*) echo \"$FAKE_STORE/${{arg##*#}}\";; esac; done",
+            log = log.display()
+        ),
+    );
+}
+
+fn tools_asked_for(failure: &str) -> (Output, usize) {
+    let fixture = Fixture::new("true", RUNTIME);
+    failing_nix(&fixture, 2, failure);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ccid"));
+    command.cleared();
+    command
+        .envs(fixture.environment(&[
+            ("CI_REPOSITORY_URL", REPOSITORY_URL),
+            ("CCID_RETRY_PAUSE", "0"),
+        ]))
+        .current_dir(&fixture.repo)
+        .args(["runtime-run", "--repo", ".", "--", "true"]);
+    let output = command.output().unwrap();
+    let asked = fs::read_to_string(fixture.root.join("log/nix")).unwrap();
+    (output, asked.lines().count())
+}
+
+#[test]
+fn a_tool_download_which_fails_once_does_not_fail_the_job() {
+    let (output, asked) = tools_asked_for(
+        "error: unable to download 'https://cache.example/x.narinfo': Timeout was reached (28)",
+    );
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(asked, 2);
+}
+
+#[test]
+fn a_tool_build_which_fails_is_not_tried_again() {
+    let (output, asked) = tools_asked_for("error: builder for '/nix/store/x.drv' failed");
+    assert!(!output.status.success(), "{}", text(&output));
+    assert_eq!(asked, 1);
+}
+
 #[test]
 fn runtime_run_names_what_is_missing_fleet_data_state_root_and_origin() {
     let fixture = Fixture::new("true", RUNTIME);

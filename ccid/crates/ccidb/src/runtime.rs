@@ -268,7 +268,7 @@ mod setup {
         namespace, Runtime, BASE_TOOLS, FREEBSD_CC, FREEBSD_SUFFIX, NIXPKGS_NAR_HASH,
         NIXPKGS_REVISION, NIX_STORE, PROVISIONED_ENV, TOOLS_ENV, WITHOUT_NIX_ENV,
     };
-    use crate::{failure, toolchain, Environment, Result};
+    use crate::{download, failure, toolchain, Environment, Result};
     use std::{
         collections::BTreeMap,
         ffi::{OsStr, OsString},
@@ -563,14 +563,31 @@ mod setup {
         {
             command.arg(format!("{source}#{tool}"));
         }
-        // nix's progress (stderr) streams to the job log as it is written — a hung build must
-        // leave its output there — while stdout, the store paths ccid parses, is captured.
-        let output = ccidl::tee::run_streamed(
-            &mut command,
-            ccidl::tee::StreamDest::Capture,
-            ccidl::tee::StreamDest::ParentStderr,
-        )
-        .map_err(|error| failure(format!("[runtime] cannot run nix build: {error}")))?;
+        // A download which broke is asked for again, as every other one ccid makes (`download`); what nix already
+        // fetched stays in the store. Anything else nix says is final at once.
+        let mut attempt = 1;
+        let output = loop {
+            // nix's progress (stderr) streams to the job log as it is written — a hung build must
+            // leave its output there — while stdout, the store paths ccid parses, is captured.
+            let output = ccidl::tee::run_streamed(
+                &mut command,
+                ccidl::tee::StreamDest::Capture,
+                ccidl::tee::StreamDest::ParentStderr,
+            )
+            .map_err(|error| failure(format!("[runtime] cannot run nix build: {error}")))?;
+            if output.status.success()
+                || attempt >= download::ATTEMPTS
+                || !download_broke(&output.stderr_tail.joined())
+            {
+                break output;
+            }
+            eprintln!(
+                "[runtime] nix could not download the job's tools, attempt {attempt} of {}; trying again",
+                download::ATTEMPTS
+            );
+            thread::sleep(download::pause(Some(environment)) * attempt);
+            attempt += 1;
+        };
         // A reader left behind (a process the build started still holds its output): the exit
         // status decides either way, but the note belongs on the line below.
         let note = if output.detached {
@@ -604,6 +621,32 @@ mod setup {
             ));
         }
         Ok(paths)
+    }
+
+    /// Whether nix's last lines say that a download failed on the network: an `error:` (not a `warning:`, after which
+    /// nix went on) naming a transfer curl could not finish, or an answer a server gives when it is overloaded or
+    /// away. A file the server does not have (404) and a build which failed are not.
+    pub(crate) fn download_broke(tail: &str) -> bool {
+        if tail.contains("builder for '") {
+            return false;
+        }
+        tail.lines()
+            .filter_map(|line| {
+                line.trim_start()
+                    .strip_prefix("error: unable to download '")
+            })
+            .filter_map(|line| line.split_once("': "))
+            .any(|(_, why)| match why.strip_prefix("HTTP error ") {
+                Some(answer) => {
+                    answer.starts_with('5')
+                        || answer.starts_with("408")
+                        || answer.starts_with("429")
+                }
+                // nix writes curl's exit number behind curl's words for it.
+                None => [6, 7, 18, 28, 35, 52, 55, 56]
+                    .iter()
+                    .any(|code| why.contains(&format!("({code})"))),
+            })
     }
 
     /// The tools a runtime builds besides moon and proto: the declared ones, then the FreeBSD cross
