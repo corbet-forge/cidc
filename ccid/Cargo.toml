@@ -37,4 +37,4 @@ todo = "deny"
 unimplemented = "deny"
 
 [target.'cfg(unix)'.dependencies]
-signal-hook = "0.3"
+signal-hook = "0.4"
