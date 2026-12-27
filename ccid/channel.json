@@ -159,8 +159,8 @@
     },
     "cidr": {
       "default": {
-        "revision": "20bebc3618f8abc99827bc1a5d90d24785cbf606",
-        "sha256": "aa6dcae01ba94f1854d8e770891dd0a4c90a5062de514e89637d97fe7e097bb1"
+        "revision": "d3e4cab5765738c54c158fac2cc7ebede9cdc7e5",
+        "sha256": "1d4c3c17fc2fb725459174632770a829a534c64d873c37695f9c23abd76e4682"
       }
     }
   }
