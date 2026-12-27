@@ -175,6 +175,22 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_document_is_read_and_one_that_cannot_be_read_is_refused() {
+        for (text, expected) in [
+            ("[term]\ncolor = 'never'\n\n[build]\njobs = 4\n", None),
+            (
+                "[term]\ncolor = 'never'\n\n[build]\nrustc-wrapper = 'cache'\n",
+                Some(WRAPPER),
+            ),
+            ("[build]\nrustc-wrapper = \n", Some(UNREADABLE)),
+        ] {
+            let place = Place::new();
+            place.write("home/config.toml", text);
+            assert_eq!(place.obstacle(), expected, "{text}");
+        }
+    }
+
+    #[test]
     fn an_include_is_followed_and_is_no_obstacle_itself() {
         for (include, included, expected) in [
             ("include = ['../fleet/more.toml']", "[profile.dev]\n", None),

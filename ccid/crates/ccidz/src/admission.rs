@@ -938,8 +938,31 @@ fn cida_gate<P: cida::admit::probe::Probe + ?Sized>(
     }
 }
 
+/// The variables set here whose number is printed and switches the `cida` gate on, but refuses nothing:
+/// PSI `some` does not gate there.
+#[cfg(target_os = "linux")]
+fn numbers_that_do_not_gate(env: &Environment) -> Vec<&'static str> {
+    [
+        MEMORY_PSI_AVG60_ENV,
+        MEMORY_PSI_ENV,
+        "CIDA_ADMIT_PRESSURE_AVG60_GATE",
+        "CIDA_ADMIT_PRESSURE_AVG10_GATE",
+    ]
+    .into_iter()
+    .filter(|name| value(env, name).is_some())
+    .collect()
+}
+
 #[cfg(target_os = "linux")]
 fn cida_memory_gate(env: &Environment, deadline: Instant) -> Result<()> {
+    let ungated = numbers_that_do_not_gate(env);
+    if !ungated.is_empty() {
+        eprintln!(
+            "ccid: {}: the number no longer gates (PSI `some` refuses nothing in the cida memory gate; \
+             active swap, missing room and the caller's limit do)",
+            ungated.join(", ")
+        );
+    }
     let settings = cida_settings(env)?;
     let (request, peak) = cida_request(env, &settings)?;
     let gate = memory_gate_file(env);
@@ -1645,6 +1668,8 @@ mod tests {
             assert!(cida_gate_requested(&cida_only).unwrap());
             let avg60 = Environment::from([(MEMORY_PSI_AVG60_ENV.into(), "2".into())]);
             assert!(cida_gate_requested(&avg60).unwrap());
+            assert_eq!(numbers_that_do_not_gate(&avg60), [MEMORY_PSI_AVG60_ENV]);
+            assert!(numbers_that_do_not_gate(&cida_only).is_empty());
             let legacy = Environment::from([(MEMORY_PSI_ENV.into(), "5".into())]);
             assert!(!cida_gate_requested(&legacy).unwrap());
             let none_env = Environment::default();

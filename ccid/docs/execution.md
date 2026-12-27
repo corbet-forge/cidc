@@ -126,15 +126,17 @@ only when its variable is set, and both independent of the reservation above:
 
 - **Memory** (`CI_MEMORY_GATE=cida`, or `CI_MAX_MEMORY_PSI_AVG60`, or either
   `CIDA_ADMIT_PRESSURE_AVG60_GATE` / `CIDA_ADMIT_PRESSURE_AVG10_GATE`): the single
-  authoritative decision of the `cida` crate's `admit` gate (`cida::admit::decide`),
+  authoritative decision of the `cida` crate's `admit` gate
+  (`cida::admit::decide_with_reserved`),
   instead of a second hardcoded guard here. It refuses on active swap
   (swap-ins at or above `CIDA_ADMIT_SWAPIN_GATE_PER_S` together with anonymous
   refaults or with `full avg10` of `/proc/pressure/memory` at or above
-  `CIDA_ADMIT_PRESSURE_FULL_GATE`), when there is no space for one learned peak,
-  on the caller's cgroup limit and in a cooldown. `some` pressure refuses
-  nothing: the `avg10` / `avg60` settings (`CIDA_ADMIT_PRESSURE_*_GATE`,
-  `CI_MAX_MEMORY_PSI_AVG60` / `_AVG10`) still turn this gate on and are printed,
-  but no longer gate. The repository (`CI_REPO`, else `GITHUB_REPOSITORY`) goes
+  `CIDA_ADMIT_PRESSURE_FULL_GATE`), when there is no space for one learned peak
+  and on the caller's cgroup limit. `some` pressure refuses nothing in this gate:
+  `CI_MAX_MEMORY_PSI_AVG60` and the `CIDA_ADMIT_PRESSURE_*_GATE` variables still
+  turn it on and are printed, but their numbers no longer gate, and ccid says so
+  on standard error. A lone `CI_MAX_MEMORY_PSI_AVG10` does not turn this gate on:
+  it is the legacy gate below, where the number still decides. The repository (`CI_REPO`, else `GITHUB_REPOSITORY`) goes
   with the request, so peaks are learned per repository. The class is
   `CI_MEMORY_CLASS` (default `ci`), one start is wanted, and the peak comes from
   `CI_MEMORY_PEAK_MIB`, else from the `CIDA_ADMIT_STATE` peaks file, else the
