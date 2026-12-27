@@ -872,6 +872,98 @@ fn a_stored_verdict_makes_the_cached_run_skip_the_check_entirely() {
 }
 
 #[test]
+fn stale_receipt_and_old_metrics_in_state_dir_do_not_reach_verdict_hit() {
+    let fixture = fixture("stale-state");
+    let root = fixture.path();
+    let store = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    let mut env = environment();
+    env.insert(
+        "CI_REPOSITORY_URL".into(),
+        "https://example.invalid/checks/stale-state".into(),
+    );
+    env.insert(
+        "CCID_RESULT_CACHE".into(),
+        store.path().as_os_str().to_owned(),
+    );
+    env.insert(ccidl::STATE_DIR_ENV.into(), external.path().into());
+    env.insert("CI".into(), "true".into());
+    let commit_id = commit(root, None, &env).unwrap();
+    let mut manifest_check = check();
+    manifest_check.commands = vec![vec![
+        "sh".into(),
+        "-c".into(),
+        "echo ran >> .ccid/counter".into(),
+    ]];
+    let prepared = prepare(root, "verify", &manifest_check, &env, &commit_id, &[]).unwrap();
+    let tool = Tool {
+        sha256: "c".repeat(64),
+        source_revision: "a".repeat(40),
+    };
+    let channel_path = store.path().join("channel.json");
+    channel(&channel_path, &tool.sha256);
+    env.insert(
+        "CCID_CHANNEL_FILE".into(),
+        channel_path.as_os_str().to_owned(),
+    );
+    write_record(
+        &store.path().join(STORE_DIR),
+        &Record {
+            schema: SCHEMA,
+            key: prepared.key.clone(),
+            components: prepared.components.clone(),
+            commit: prepared.commit.clone(),
+            repository: "https://example.invalid/checks/stale-state".into(),
+            result: ResultWord::Success,
+            producer: Producer {
+                kind: ProducerKind::Ci,
+                identity: Some("runner".into()),
+            },
+            tool,
+            started_at: 10,
+            finished_at: 20,
+            duration_seconds: 10,
+            time: None,
+            proof: None,
+        },
+    )
+    .unwrap();
+    let state = ccidl::state_dir(root, &env);
+    fs::create_dir_all(state.join("results")).unwrap();
+    fs::write(
+        state.join("results/verify.jsonl"),
+        "{\"event\":\"check-success\",\"check\":\"verify\",\"skips\":{\"known\":true,\"skipped\":[\"stale_skip\"]}}\n",
+    )
+    .unwrap();
+    fs::write(
+        state.join("cache-metrics.json"),
+        r#"{"checks":[{"check":"stale-check","computed":1}],"bypassed":[{"check":"old-bypass"}]}"#,
+    )
+    .unwrap();
+
+    crate::cached::run_cached_with_environment(
+        root,
+        Path::new(".ci/ccid.toml"),
+        &["verify".to_owned()],
+        false,
+        false,
+        false,
+        env,
+    )
+    .unwrap();
+
+    let metrics: serde_json::Value =
+        serde_json::from_slice(&fs::read(state.join("cache-metrics.json")).unwrap()).unwrap();
+    let checks = metrics["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0]["check"], "verify");
+    assert!(metrics["bypassed"].as_array().unwrap().is_empty());
+    let receipt = fs::read_to_string(state.join("results/verify.jsonl")).unwrap();
+    assert!(receipt.contains("verdict-hit"), "{receipt}");
+    assert!(!receipt.contains("stale_skip"), "{receipt}");
+}
+
+#[test]
 fn require_hit_plans_exit_zero_only_when_the_stored_verdict_hits() {
     let fixture = fixture("hit");
     let root = fixture.path();

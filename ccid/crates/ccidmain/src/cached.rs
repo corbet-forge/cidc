@@ -186,16 +186,64 @@ fn write_skips_receipt(state: &Path, name: &str, key: &str, skipped: &[String]) 
     Ok(())
 }
 
+fn remove_if_exists(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Remove stale metrics and selected-check receipts before a new run writes fresh ones.
+fn clear_stale_state(state: &Path, selected: &[String]) -> Result<()> {
+    remove_if_exists(&state.join("cache-metrics.json"))?;
+    for name in selected {
+        remove_if_exists(&state.join("results").join(format!("{name}.jsonl")))?;
+    }
+    Ok(())
+}
+
+/// Read `cache-metrics.json` from `state`, reporting a clear mismatch error instead of bare ENOENT
+/// when `CCID_STATE_DIR` is set while an older pinned `cmnp` wrote to `<root>/.ccid`.
+pub(crate) fn read_metrics_file(
+    root: &Path,
+    state: &Path,
+    environment: &Environment,
+) -> std::result::Result<Vec<u8>, std::io::Error> {
+    let path = state.join("cache-metrics.json");
+    match std::fs::read(&path) {
+        Ok(bytes) => Ok(bytes),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && value(environment, ccidl::STATE_DIR_ENV).is_some()
+                && root.join(".ccid/cache-metrics.json").is_file() =>
+        {
+            Err(std::io::Error::other(format!(
+                "{} is set, but cmnp wrote cache-metrics.json into {} instead of {}: update the cmnp dependency to a revision that supports {}",
+                ccidl::STATE_DIR_ENV,
+                root.join(".ccid").display(),
+                state.display(),
+                ccidl::STATE_DIR_ENV,
+            )))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// A check the executor answered from its cache ran nothing. Where the receipt it restored says that a test was
 /// skipped, or does not say, that answer is the pass nobody may reuse, and the check runs now. Only the restored receipt
 /// can tell: a fresh checkout holds none before the run.
 fn run_doubtful_replays(request: &cmnp::executor::Request) -> cmnp::Result<()> {
     let state = ccidl::state_dir(&request.repo, &request.environment);
     let path = state.join("cache-metrics.json");
-    let measured = |path: &Path| -> cmnp::Result<serde_json::Value> {
-        Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+    let measured = || -> cmnp::Result<serde_json::Value> {
+        Ok(serde_json::from_slice(&read_metrics_file(
+            &request.repo,
+            &state,
+            &request.environment,
+        )?)?)
     };
-    let mut first = measured(&path)?;
+    let mut first = measured()?;
     let doubtful: Vec<String> = request
         .selected
         .iter()
@@ -228,7 +276,7 @@ fn run_doubtful_replays(request: &cmnp::executor::Request) -> cmnp::Result<()> {
     again.tool_revision = format!("{} again {nanos}", request.tool_revision);
     cmnp::executor::execute(&again)?;
     // One account of the whole selection: what stood, and what ran again.
-    let second = measured(&path)?;
+    let second = measured()?;
     let replaced =
         |one: &serde_json::Value| doubtful.iter().any(|name| one["check"] == name.as_str());
     let mut checks: Vec<serde_json::Value> = first["checks"]
@@ -279,20 +327,25 @@ fn with_earlier_waits(
 
 /// Merge the verdict hits in front of the ordinary cache measurements, so both `ccid cached`
 /// and a nested `ccid check` see one complete selection.
+/// `merge_executor` is true only when `cmnp::executor::execute` ran and succeeded in this
+/// invocation; otherwise any existing `cache-metrics.json` is stale and must not be merged.
 fn write_metrics(
     state: &Path,
     hits: &[serde_json::Value],
     bypassed: &BTreeSet<String>,
+    merge_executor: bool,
 ) -> Result<()> {
     let path = state.join("cache-metrics.json");
     let mut checks: Vec<serde_json::Value> = hits.to_vec();
     let mut all_bypassed: BTreeSet<String> = bypassed.clone();
-    if let Ok(bytes) = std::fs::read(&path) {
-        if let Ok(metrics) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-            checks.extend(metrics["checks"].as_array().into_iter().flatten().cloned());
-            for item in metrics["bypassed"].as_array().into_iter().flatten() {
-                if let Some(name) = item["check"].as_str() {
-                    all_bypassed.insert(name.to_owned());
+    if merge_executor {
+        if let Ok(bytes) = std::fs::read(&path) {
+            if let Ok(metrics) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                checks.extend(metrics["checks"].as_array().into_iter().flatten().cloned());
+                for item in metrics["bypassed"].as_array().into_iter().flatten() {
+                    if let Some(name) = item["check"].as_str() {
+                        all_bypassed.insert(name.to_owned());
+                    }
                 }
             }
         }
@@ -336,9 +389,14 @@ pub(crate) fn run_cached_with_environment(
     let caller = environment
         .get(std::ffi::OsStr::new(crate::skips::VARIABLE))
         .cloned();
-    let state_env = environment
-        .get(std::ffi::OsStr::new(ccidl::STATE_DIR_ENV))
-        .cloned();
+    // Capture the scoped state dir before moving `environment` so scheduler scope vars are kept.
+    let state_after = (caller.is_some() && !plan_only)
+        .then(|| {
+            repo.canonicalize()
+                .ok()
+                .map(|root| ccidl::state_dir(&root, &environment))
+        })
+        .flatten();
     run_selection(
         repo,
         manifest,
@@ -352,11 +410,7 @@ pub(crate) fn run_cached_with_environment(
         return Ok(());
     };
     let root = repo.canonicalize()?;
-    let mut env = Environment::new();
-    if let Some(dir) = state_env {
-        env.insert(ccidl::STATE_DIR_ENV.into(), dir);
-    }
-    let state = ccidl::state_dir(&root, &env);
+    let state = state_after.unwrap_or_else(|| ccidl::state_dir(&root, &Environment::new()));
     let (parsed, _) = load_manifest(&root, manifest)?;
     for name in select_checks(&parsed, selectors)? {
         // The other checks ran directly and told the caller themselves.
@@ -476,6 +530,7 @@ fn run_selection(
     }
     let _own_files = crate::own_files::Ignored::of(&root);
     let state = ccidl::state_dir(&root, &environment);
+    clear_stale_state(&state, &selected)?;
     let producer = if use_verdicts {
         Some(cached_verdict::producer(None, &environment)?)
     } else {
@@ -597,7 +652,7 @@ fn run_selection(
         .collect();
     if misses.is_empty() {
         // Every selected check answered from the shared store: no moon, no build.
-        write_metrics(&state, &hit_metrics, &BTreeSet::new())?;
+        write_metrics(&state, &hit_metrics, &BTreeSet::new(), false)?;
         return Ok(());
     }
     // Ineligible checks are not sent to the cached executor; run them as ordinary checks so a
@@ -615,7 +670,7 @@ fn run_selection(
     }
     if runnable.is_empty() {
         if use_verdicts {
-            write_metrics(&state, &hit_metrics, &BTreeSet::new())?;
+            write_metrics(&state, &hit_metrics, &BTreeSet::new(), false)?;
         }
         return Ok(());
     }
@@ -793,7 +848,12 @@ fn run_selection(
         }
     }
     if use_verdicts {
-        write_metrics(&state, &hit_metrics, &bypassed)?;
+        write_metrics(
+            &state,
+            &hit_metrics,
+            &bypassed,
+            executor_ran && outcome.is_ok(),
+        )?;
     }
     outcome
 }
@@ -1779,14 +1839,14 @@ mod epoch_tests {
         let external = tempfile::tempdir().unwrap();
         let env = Environment::from([(ccidl::STATE_DIR_ENV.into(), external.path().into())]);
         let state = ccidl::state_dir(repo.path(), &env);
-        assert_eq!(state, external.path());
+        assert!(state.starts_with(external.path()) && state != external.path());
         assert_eq!(
             ccidl::state_dir(repo.path(), &Environment::new()),
             repo.path().join(".ccid")
         );
 
         write_hit_receipt(&state, "verify", &"0".repeat(64)).unwrap();
-        write_metrics(&state, &[], &BTreeSet::from(["byp".to_owned()])).unwrap();
+        write_metrics(&state, &[], &BTreeSet::from(["byp".to_owned()]), false).unwrap();
         assert!(!repo.path().join(".ccid").exists());
         assert_eq!(crate::skips::answered_in(&state, "verify"), Some(vec![]));
         assert_eq!(
@@ -1802,6 +1862,124 @@ mod epoch_tests {
             repo.path(),
             "moved"
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_checkouts_with_same_state_dir_never_share_receipts_or_metrics() {
+        let repo_a = tempfile::tempdir().unwrap();
+        let repo_b = tempfile::tempdir().unwrap();
+        let shared = tempfile::tempdir().unwrap();
+        let env = Environment::from([(ccidl::STATE_DIR_ENV.into(), shared.path().into())]);
+        let state_a = ccidl::state_dir(repo_a.path(), &env);
+        let state_b = ccidl::state_dir(repo_b.path(), &env);
+        assert_ne!(state_a, state_b);
+        assert!(state_a.starts_with(shared.path()));
+        assert!(state_b.starts_with(shared.path()));
+
+        write_skips_receipt(&state_a, "verify", &"a".repeat(64), &["test_one".into()]).unwrap();
+        write_metrics(&state_a, &[], &BTreeSet::from(["byp_a".to_owned()]), false).unwrap();
+
+        write_hit_receipt(&state_b, "verify", &"b".repeat(64)).unwrap();
+        write_metrics(&state_b, &[], &BTreeSet::from(["byp_b".to_owned()]), false).unwrap();
+
+        assert_eq!(
+            crate::skips::refusal_in(&state_a, "verify").map(|(_, s)| s),
+            Some(vec!["test_one".to_owned()])
+        );
+        assert_eq!(crate::skips::answered_in(&state_b, "verify"), Some(vec![]));
+        assert_eq!(
+            cached_verdict::bypassed_in(&state_a),
+            BTreeSet::from(["byp_a".to_owned()])
+        );
+        assert_eq!(
+            cached_verdict::bypassed_in(&state_b),
+            BTreeSet::from(["byp_b".to_owned()])
+        );
+
+        let mut env_job_1 = env.clone();
+        env_job_1.insert("CI_JOB_ID".into(), "job-1".into());
+        let mut env_job_2 = env.clone();
+        env_job_2.insert("CI_JOB_ID".into(), "job-2".into());
+        assert_ne!(
+            ccidl::state_dir(repo_a.path(), &env_job_1),
+            ccidl::state_dir(repo_a.path(), &env_job_2)
+        );
+        let alias_dir = tempfile::tempdir().unwrap();
+        let alias = alias_dir.path().join("repo-a");
+        std::os::unix::fs::symlink(repo_a.path(), &alias).unwrap();
+        assert_eq!(
+            ccidl::state_dir(&alias, &env_job_1),
+            ccidl::state_dir(&repo_a.path().canonicalize().unwrap(), &env_job_1)
+        );
+    }
+
+    #[test]
+    fn stale_receipt_and_old_metrics_do_not_reach_new_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        fs::create_dir_all(state.join("results")).unwrap();
+        fs::write(
+            state.join("results/verify.jsonl"),
+            "{\"event\":\"verdict-hit\",\"check\":\"verify\",\"result\":\"success\"}\n",
+        )
+        .unwrap();
+        fs::write(
+            state.join("results/other.jsonl"),
+            "{\"event\":\"verdict-hit\",\"check\":\"other\",\"result\":\"success\"}\n",
+        )
+        .unwrap();
+        fs::write(
+            state.join("cache-metrics.json"),
+            r#"{"checks":[{"check":"stale-check","computed":1}],"bypassed":[{"check":"old-bypass"}]}"#,
+        )
+        .unwrap();
+
+        write_metrics(
+            &state,
+            &[json!({"check": "verify", "computed": 0})],
+            &BTreeSet::new(),
+            false,
+        )
+        .unwrap();
+        let written: serde_json::Value =
+            serde_json::from_slice(&fs::read(state.join("cache-metrics.json")).unwrap()).unwrap();
+        let checks = written["checks"].as_array().unwrap();
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0]["check"], "verify");
+        assert!(written["bypassed"].as_array().unwrap().is_empty());
+
+        clear_stale_state(&state, &["verify".to_owned()]).unwrap();
+        assert!(!state.join("results/verify.jsonl").exists());
+        assert!(!state.join("cache-metrics.json").exists());
+        assert!(state.join("results/other.jsonl").exists());
+    }
+
+    #[test]
+    fn older_cmnp_with_state_dir_fails_with_clear_message_not_enoent() {
+        let repo = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        fs::create_dir_all(repo.path().join(".ccid")).unwrap();
+        fs::write(repo.path().join(".ccid/cache-metrics.json"), "{}").unwrap();
+        let request = cmnp::executor::Request {
+            repo: repo.path().to_path_buf(),
+            project: "p".into(),
+            manifest_arg: "ccid.toml".into(),
+            checks: BTreeMap::new(),
+            selected: vec!["verify".into()],
+            plan: false,
+            force: false,
+            tool: "ccid".into(),
+            tool_revision: "r".into(),
+            environment: cmnp::Environment::from([(
+                ccidl::STATE_DIR_ENV.into(),
+                external.path().into(),
+            )]),
+        };
+        let error = run_doubtful_replays(&request).unwrap_err().to_string();
+        assert!(error.contains("CCID_STATE_DIR"), "{error}");
+        assert!(error.contains("cmnp"), "{error}");
+        assert!(!error.contains("No such file or directory"), "{error}");
     }
 
     /// The executor gets twice the time limit, the task's ccid the limit itself again.

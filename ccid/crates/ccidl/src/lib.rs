@@ -76,20 +76,65 @@ pub type Environment = BTreeMap<OsString, OsString>;
 
 /// Environment variable naming the per-run state folder (receipts, cache metrics, workspace lock).
 /// Matches `cmnp::STATE_DIR_ENV` so ccid stays compatible with the pinned `cmnp` revision until it moves.
+/// Both `cmnp` (cidb) and `ccidl` (cidc) hold a copy of this exact rule and must stay equal.
 pub const STATE_DIR_ENV: &str = "CCID_STATE_DIR";
 
+/// Scheduler job/run variables included in the per-run subfolder hash under `CCID_STATE_DIR`.
+/// Constant across all processes of one job (never PID, time, or random), so separate processes
+/// in the same job compute the exact same folder while distinct jobs sharing `CCID_STATE_DIR`
+/// never collide. Both `cmnp` (cidb) and `ccidl` (cidc) hold a copy of this list and must stay equal.
+const STATE_DIR_SCOPE_ENV: &[&str] = &[
+    "CI_JOB_ID",
+    "CI_PIPELINE_ID",
+    "CI_PIPELINE_NUMBER",
+    "GITHUB_RUN_ID",
+    "GITHUB_RUN_ATTEMPT",
+    "GITHUB_JOB",
+    "FORGEJO_RUN_ID",
+    "FORGEJO_RUN_ATTEMPT",
+    "FORGEJO_JOB",
+];
+
+/// Deterministic subfolder name under `CCID_STATE_DIR` for one checkout and job.
+/// Uses the canonical checkout root and fixed scheduler job/run variables so every writer and
+/// reader in the same job computes the same path across processes, while distinct checkouts or
+/// jobs sharing `CCID_STATE_DIR` never touch each other's receipts, metrics, or locks.
+/// Both `cmnp` (cidb) and `ccidl` (cidc) hold a copy of this exact rule and must stay equal.
+fn state_dir_scope(canonical_root: &Path, environment: &Environment) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"ccid-state-dir-v1\0");
+    hasher.update(canonical_root.as_os_str().as_encoded_bytes());
+    hasher.update(b"\0");
+    for name in STATE_DIR_SCOPE_ENV {
+        if let Some(val) = value(environment, name) {
+            hasher.update(name.as_bytes());
+            hasher.update(b"=");
+            hasher.update(val.as_bytes());
+            hasher.update(b"\0");
+        }
+    }
+    hex::encode(hasher.finalize())[..32].to_owned()
+}
+
 /// Directory for per-run state (receipts, cache metrics, executor lock).
-/// Matches `cmnp::state_dir`: defaults to `<root>/.ccid` when `CCID_STATE_DIR` is unset or empty
-/// so machines still using the old in-tree folder keep working unchanged.
+/// Defaults to `<root>/.ccid` when `CCID_STATE_DIR` is unset or empty so machines and scripts
+/// expecting the old in-tree folder keep working unchanged.
+/// When `CCID_STATE_DIR` is set, places state in a deterministic per-checkout and per-job
+/// subfolder (`<base>/<scope>`) so checkouts or jobs sharing `CCID_STATE_DIR` never overwrite
+/// each other's receipts or metrics.
+/// Both `cmnp` (cidb) and `ccidl` (cidc) hold a copy of this exact rule and must stay equal.
 pub fn state_dir(root: &Path, environment: &Environment) -> PathBuf {
     match value(environment, STATE_DIR_ENV) {
         Some(dir) => {
+            let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
             let path = PathBuf::from(dir);
-            if path.is_absolute() {
+            let base = if path.is_absolute() {
                 path
             } else {
-                root.join(path)
-            }
+                canonical_root.join(path)
+            };
+            base.join(state_dir_scope(&canonical_root, environment))
         }
         None => root.join(".ccid"),
     }

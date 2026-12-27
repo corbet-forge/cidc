@@ -702,8 +702,9 @@ fn run_checks_inner(
                 )?;
                 if !plan {
                     let state = ccidl::state_dir(&root, &environment);
-                    let metrics: serde_json::Value =
-                        serde_json::from_slice(&fs::read(state.join("cache-metrics.json"))?)?;
+                    let metrics: serde_json::Value = serde_json::from_slice(
+                        &cached::read_metrics_file(&root, &state, &environment)?,
+                    )?;
                     measurements.extend(
                         metrics["checks"]
                             .as_array()

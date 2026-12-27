@@ -76,6 +76,7 @@ fn cached_is_optional_and_never_hides_product_failures() {
 
 #[test]
 fn check_with_state_dir_keeps_release_checkout_clean() {
+    // The limit is generous: this test is about where files go, and a busy machine needs over 30 s for a real run.
     let git = |root: &std::path::Path, args: &[&str]| {
         let out = Command::new("git")
             .args(args)
@@ -126,7 +127,7 @@ fn check_with_state_dir_keeps_release_checkout_clean() {
         .env("CI_REPOSITORY_URL", "https://example.invalid/checks/clean")
         .env("CI_CACHE_ROOT", targets.path())
         .env("CARGO_TARGET_DIR", targets.path())
-        .env("CI_TIMEOUT", "30")
+        .env("CI_TIMEOUT", "300")
         .env("CCID_RESULT_CACHE", cache.path())
         .env("CIDR_RELEASE_DIR", release_dir.path())
         .env("CCID_STATE_DIR", state.path())
@@ -143,7 +144,17 @@ fn check_with_state_dir_keeps_release_checkout_clean() {
         ""
     );
     assert!(!repo.path().join(".ccid").exists());
-    assert!(state.path().join("cache-metrics.json").is_file());
+    assert!(!state.path().join("cache-metrics.json").exists());
+    let entries: Vec<_> = fs::read_dir(state.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(
+        entries.len(),
+        1,
+        "expected one scoped state subfolder: {entries:?}"
+    );
+    assert!(entries[0].join("cache-metrics.json").is_file());
 
     // Release run without CCID_STATE_DIR also leaves checkout clean.
     let repo_no_env = setup_repo();
@@ -155,7 +166,7 @@ fn check_with_state_dir_keeps_release_checkout_clean() {
         .env("CI_REPOSITORY_URL", "https://example.invalid/checks/clean")
         .env("CI_CACHE_ROOT", targets.path())
         .env("CARGO_TARGET_DIR", targets.path())
-        .env("CI_TIMEOUT", "30")
+        .env("CI_TIMEOUT", "300")
         .env("CCID_RESULT_CACHE", cache.path())
         .env("CIDR_RELEASE_DIR", release_dir.path())
         .env_remove("CCID_STATE_DIR")
@@ -183,7 +194,7 @@ fn check_with_state_dir_keeps_release_checkout_clean() {
         .env("CI_REPOSITORY_URL", "https://example.invalid/checks/clean")
         .env("CI_CACHE_ROOT", targets.path())
         .env("CARGO_TARGET_DIR", targets.path())
-        .env("CI_TIMEOUT", "30")
+        .env("CI_TIMEOUT", "300")
         .env("CCID_RESULT_CACHE", cache.path())
         .env_remove("CIDR_RELEASE_DIR")
         .env_remove("CCID_RELEASE_DIR")
