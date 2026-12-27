@@ -1,0 +1,8 @@
+# macOS builds of ccid, made on Linux by `mac-cross build` run in this directory: both processors and the universal file.
+# The revision ccid reports comes from CCID_SOURCE_REVISION; whoever runs the build sets it to the commit being built.
+schema = 1
+
+[[artifact]]
+name = "ccid"
+package = "ccid"
+bin = "ccid"
