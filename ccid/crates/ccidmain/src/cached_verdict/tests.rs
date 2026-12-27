@@ -146,6 +146,48 @@ fn prepared(root: &Path, env: &Environment, name: &str) -> Prepared {
 }
 
 #[test]
+fn a_coverage_measurement_stands_for_the_sources_less_the_floor_files() {
+    let fixture = fixture("measured");
+    let root = fixture.path();
+    let env = environment();
+    let commit_all = |message: &str| {
+        git(root, &["add", "."]);
+        git(root, &["commit", "--quiet", "-m", message]);
+    };
+    let measured = || {
+        let entry = prepared(root, &env, "verify");
+        (entry.key.clone(), entry.measured_sources().unwrap())
+    };
+    let (key, sources) = measured();
+    for (file, floor) in [
+        (".ci/coverage-floor.native.tsv", true),
+        (".ci/coverage-floor.wasm.tsv", true),
+        ("sub/.ci/coverage-floor.native.tsv", true),
+        ("coverage-floor.native.tsv", false),
+        (".ci/coverage-floor.md", false),
+        ("src/lib.rs", false),
+    ] {
+        let before = measured().1;
+        fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+        fs::write(root.join(file), format!("# {file}\n")).unwrap();
+        commit_all(file);
+        assert_eq!(measured().1 == before, floor, "{file}");
+    }
+    let (changed_key, changed) = measured();
+    assert_ne!(changed_key, key);
+    assert_ne!(changed, sources);
+
+    let mut declared = env.clone();
+    declared.insert("RUSTFLAGS".into(), "-C debug-assertions=off".into());
+    assert_ne!(
+        prepared(root, &declared, "verify")
+            .measured_sources()
+            .unwrap(),
+        changed
+    );
+}
+
+#[test]
 fn every_key_component_changes_the_key_and_none_is_provenance() {
     let fixture = fixture("key");
     let root = fixture.path();

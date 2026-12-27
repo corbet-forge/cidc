@@ -4772,6 +4772,7 @@ fn a_failed_wasm_stage_hands_back_no_floor_plan() {
         &child,
         &parent,
         None,
+        None,
     )
     .expect("wasm stage runs");
     assert_eq!(code, 1);

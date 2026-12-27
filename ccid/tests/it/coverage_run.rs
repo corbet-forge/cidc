@@ -73,6 +73,7 @@ esac
 echo "argv $*" >> {s}/log
 echo "env RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN CARGO_TARGET_DIR=$CARGO_TARGET_DIR RUSTC=$RUSTC CARGO=$CARGO LLVM_COV_TARGET=${{CARGO_LLVM_COV_TARGET_DIR-unset}} PATH=$PATH PWD=$(pwd)" >> {s}/log
 if [ "$1" = metadata ]; then cat {s}/metadata; exit; fi
+if [ "$1" = -V ]; then cat {s}/cargo_version 2>/dev/null || echo cargo-stub; exit; fi
 if [ "$1" = test ]; then
   echo "doc LLVM_PROFILE_FILE=$LLVM_PROFILE_FILE CARGO_TARGET_DIR=$CARGO_TARGET_DIR RUSTC_WRAPPER=$RUSTC_WRAPPER FLAGS=$SHOWN_FLAGS" >> {s}/log
   [ -e {s}/fail_doc ] && exit 101
@@ -1091,4 +1092,134 @@ fn run_refuses_doctests_beside_an_option_it_cannot_pass_on() {
         );
         assert!(fixture.argv().is_empty());
     }
+}
+
+const FLOOR: &str = "schema = 1\nproject = \"p\"\n[coverage]\ngates = [\"floor\"]\n";
+
+/// A run that may share measurements, as `ccid cached` starts it, for sources of the digest `sources`.
+fn shared(fixture: &Fixture, store: &Path, sources: &str) -> Output {
+    fixture
+        .command(&["coverage", "run"])
+        .env("CCID_COVERAGE_STORE", store)
+        .env("CCID_COVERAGE_SOURCES", sources)
+        .env("STATE", fixture.state_dir())
+        .output()
+        .unwrap()
+}
+
+fn executions(fixture: &Fixture) -> usize {
+    fixture
+        .argv()
+        .iter()
+        .filter(|argv| argv.starts_with("llvm-cov --locked"))
+        .count()
+}
+
+fn floor(fixture: &Fixture, rows: &str) {
+    fs::write(
+        fixture.repo().join(".ci/coverage-floor.native.tsv"),
+        format!("# ccid coverage floor --write\n{rows}"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_floor_alone_is_judged_over_the_stored_measurement() {
+    let fixture = Fixture::new(FLOOR);
+    let store = fixture.root.join("store");
+    fixture.reports(0);
+    floor(&fixture, "");
+    let red = shared(&fixture, &store, "a");
+    assert_eq!(red.status.code(), Some(1), "{}", text(&red));
+    assert_eq!(executions(&fixture), 1);
+    floor(&fixture, "src/lib.rs\t1\t0\n");
+    let green = shared(&fixture, &store, "a");
+    assert_eq!(green.status.code(), Some(0), "{}", text(&green));
+    assert_eq!(executions(&fixture), 1, "no test ran again");
+    // other sources: measured again, whatever is stored
+    let other = shared(&fixture, &store, "b");
+    assert_eq!(other.status.code(), Some(0), "{}", text(&other));
+    assert_eq!(executions(&fixture), 2);
+    // and a run that was not offered the store measures
+    fixture.run();
+    assert_eq!(executions(&fixture), 3);
+}
+
+#[test]
+fn a_measurement_is_judged_in_another_checkout_under_its_paths() {
+    let first = Fixture::new(FLOOR);
+    let second = Fixture::new(FLOOR);
+    let store = first.root.join("store");
+    floor(&first, "");
+    floor(&second, "");
+    let measured = shared(&first, &store, "a");
+    assert_eq!(measured.status.code(), Some(0), "{}", text(&measured));
+    let judged = shared(&second, &store, "a");
+    assert_eq!(judged.status.code(), Some(0), "{}", text(&judged));
+    assert_eq!(executions(&second), 0);
+    let report = fs::read_to_string(second.repo().join("coverage.lcov")).unwrap();
+    assert!(
+        report.contains(&format!("SF:{}/src/lib.rs", second.repo().display())),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_run_whose_tests_were_not_all_green_keeps_no_measurement() {
+    for (manifest, failing) in [
+        (FLOOR.to_owned(), "fail_json"),
+        (FLOOR.to_owned(), "fail_txt"),
+        (format!("{FLOOR}doctests = true\n"), "fail_doc"),
+    ] {
+        let fixture = Fixture::new(&manifest);
+        let store = fixture.root.join("store");
+        floor(&fixture, "");
+        workspace_metadata(&fixture, true);
+        fixture.touch(failing);
+        let red = shared(&fixture, &store, "a");
+        assert_eq!(red.status.code(), Some(1), "{failing}: {}", text(&red));
+        fs::remove_file(fixture.state_dir().join(failing)).unwrap();
+        let green = shared(&fixture, &store, "a");
+        assert_eq!(green.status.code(), Some(0), "{failing}: {}", text(&green));
+        assert_eq!(executions(&fixture), 2, "{failing}: the tests ran again");
+    }
+}
+
+#[test]
+fn another_tool_measures_again() {
+    let fixture = Fixture::new(FLOOR);
+    let store = fixture.root.join("store");
+    floor(&fixture, "");
+    for (version, runs) in [("cargo 1", 1), ("cargo 1", 1), ("cargo 2", 2)] {
+        fs::write(fixture.state_dir().join("cargo_version"), version).unwrap();
+        let output = shared(&fixture, &store, "a");
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+        assert_eq!(executions(&fixture), runs, "{version}");
+    }
+}
+
+#[test]
+fn the_wasm_measurement_is_kept_beside_the_native_one() {
+    let fixture = Fixture::new(&wasm_manifest(
+        "cp \"$STATE\"/coverage.* \"$CCID_COVERAGE_OUT\"/ && echo wasm-ran >> \"$STATE\"/log",
+    ));
+    let store = fixture.root.join("store");
+    for (browser, runs) in [("1", 1), ("1", 1), ("2", 2)] {
+        write_stub(
+            &fixture.root.join("bin/chromium"),
+            &format!("#!/bin/sh\necho chromium {browser}\n"),
+        );
+        let output = shared(&fixture, &store, "a");
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+        let wasm = fixture.log().iter().filter(|l| *l == "wasm-ran").count();
+        assert_eq!(
+            wasm, runs,
+            "another browser measures the wasm execution again"
+        );
+    }
+    assert_eq!(
+        executions(&fixture),
+        1,
+        "the native one is not measured again"
+    );
 }

@@ -1904,6 +1904,7 @@ fn gate_beside(
 mod conditional;
 pub(crate) mod diff;
 pub(crate) mod floor_paths;
+pub mod measurement;
 #[cfg(unix)]
 mod wasm_runs;
 
@@ -3397,8 +3398,18 @@ fn produce(
         rustc.display(),
         directory.path().display()
     );
+    let measurement = measurement::Measurement::of(&child, root, target, &[&rustc, &cargo]);
+    let kept = measurement
+        .as_ref()
+        .is_some_and(|stored| stored.restore("first", root, root));
+    if kept {
+        println!("ccid coverage run: the stored measurement of these sources is judged; no test runs again");
+    }
     let mut outcome = Ok(0);
-    for command in report_commands(&cargo, config) {
+    for command in report_commands(&cargo, config)
+        .into_iter()
+        .filter(|_| !kept)
+    {
         match execute(&command, &child, root) {
             Ok(true) => {}
             Ok(false) => {
@@ -3411,10 +3422,17 @@ fn produce(
             }
         }
     }
-    if config.doctests && matches!(outcome, Ok(0)) {
+    if config.doctests && !kept && matches!(outcome, Ok(0)) {
         // After the reports: nothing the examples build or run can reach them.
         outcome = doc_examples(&cargo, config, &child, root, directory.path())
             .map(|passed| u8::from(!passed));
+    }
+    if let Some(stored) = measurement
+        .as_ref()
+        .filter(|_| !kept && matches!(outcome, Ok(0)))
+    {
+        // Every test passed, the documentation examples included: kept before any gate judges it.
+        stored.save("first", root, root);
     }
     let mut plans: Vec<FloorPlan> = Vec::new();
     let mut measured: BTreeSet<String> = BTreeSet::new();
@@ -3433,8 +3451,16 @@ fn produce(
             }
             // Read before the wasm command runs: nothing it writes can change what counts.
             let native = native_covered(root);
-            let (code, plan, files) =
-                wasm_stage(root, wasm, config, gates, &child, &parent, native.as_ref())?;
+            let (code, plan, files) = wasm_stage(
+                root,
+                wasm,
+                config,
+                gates,
+                &child,
+                &parent,
+                native.as_ref(),
+                measurement.as_ref(),
+            )?;
             outcome = Ok(code);
             plans.extend(plan);
             measured.extend(files);
@@ -3463,11 +3489,11 @@ fn produce(
     if matches!(outcome, Ok(0)) {
         outcome = Ok(write_plans(plans));
     }
-    let kept = directory.path().to_path_buf();
+    let used = directory.path().to_path_buf();
     if let Err(error) = directory.close() {
         eprintln!(
             "ccid coverage run: cannot remove the coverage target {}: {error}",
-            kept.display()
+            used.display()
         );
         if matches!(outcome, Ok(0)) {
             outcome = Err(failure("the coverage target directory was not removed"));
@@ -3524,6 +3550,7 @@ fn unmeasured_in_both(
 
 /// The wasm execution: run the repository's command or runs, with reports into a private directory,
 /// and gate them with target `wasm`. The directory is removed in every case.
+#[allow(clippy::too_many_arguments)]
 fn wasm_stage(
     root: &Path,
     wasm: &Wasm,
@@ -3532,6 +3559,7 @@ fn wasm_stage(
     child: &Environment,
     parent: &Path,
     native: Option<&Arc<Covered>>,
+    measurement: Option<&measurement::Measurement>,
 ) -> Result<(u8, Option<FloorPlan>, BTreeSet<String>)> {
     let out = tempfile::Builder::new()
         .prefix("ccid-coverage-wasm-")
@@ -3551,7 +3579,10 @@ fn wasm_stage(
             environment.insert(runner.to_owned(), value);
         }
     }
+    let part = measurement::Measurement::wasm_part(&environment, root);
+    let kept = measurement.is_some_and(|stored| stored.restore(&part, root, out.path()));
     let reported = match (&wasm.command, &wasm.runs) {
+        _ if kept => Ok(true),
         (Some(command), _) => {
             environment.insert(
                 "CCID_COVERAGE_OUT".into(),
@@ -3573,6 +3604,9 @@ fn wasm_stage(
         }
         _ => Err(failure("[coverage.wasm] needs command or runs")),
     };
+    if let Some(stored) = measurement.filter(|_| !kept && matches!(reported, Ok(true))) {
+        stored.save(&part, root, out.path());
+    }
     let outcome = match reported {
         Ok(true) => Ok(run_gates(
             root,

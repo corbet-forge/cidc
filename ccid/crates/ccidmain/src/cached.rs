@@ -693,6 +693,7 @@ fn run_selection(
         }
         let mut bounded = environment.clone();
         let work = waiting_room(&mut bounded);
+        offer_measurement(&mut bounded, &prepared, &remaining, &parsed.checks, force);
         let names = remaining.clone();
         let asked = unix_now();
         let request = cmnp::executor::Request {
@@ -753,6 +754,40 @@ fn run_selection(
         write_metrics(&root, &hit_metrics, &bypassed)?;
     }
     outcome
+}
+
+/// Name the store of coverage measurements to the run of the one check among `running` that measures, with what a
+/// measurement must have been made from. Not under `--force`, and not where two checks measure: each has its own.
+fn offer_measurement(
+    environment: &mut Environment,
+    prepared: &[cached_verdict::Prepared],
+    running: &[String],
+    checks: &BTreeMap<String, crate::Check>,
+    force: bool,
+) {
+    use ccidc::coverage::measurement::{SOURCES, STORE};
+    for name in [STORE, SOURCES] {
+        environment.remove(std::ffi::OsStr::new(name));
+    }
+    let mut measuring = running
+        .iter()
+        .filter(|name| checks.get(*name).is_some_and(crate::runs_coverage));
+    let (Some(name), None, false) = (measuring.next(), measuring.next(), force) else {
+        return;
+    };
+    let Some(entry) = prepared.iter().find(|entry| entry.check == *name) else {
+        return;
+    };
+    let Some(cache) = value(environment, "CCID_RESULT_CACHE") else {
+        return;
+    };
+    match entry.measured_sources() {
+        Ok(sources) => {
+            set(environment, STORE, format!("{cache}/measurements"));
+            set(environment, SOURCES, sources);
+        }
+        Err(error) => eprintln!("ccid: no stored coverage measurement is used: {error}"),
+    }
 }
 
 /// How long a selection may work before it is told of: three times what it usually takes, and ten minutes more than it.

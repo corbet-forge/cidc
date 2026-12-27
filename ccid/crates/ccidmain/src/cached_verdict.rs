@@ -468,6 +468,20 @@ impl Prepared {
 
     /// The stored files for this key's check definition, `None` for a whole-tree key or a run
     /// without a store.
+    /// What a coverage measurement of this check may be reused for: the key with the whole tree in it, less the floor files,
+    /// which only the judgement reads. A narrowed key is not asked: a measurement stands for the sources it was made from.
+    pub(crate) fn measured_sources(&self) -> Result<String> {
+        let mut components = self.components.clone();
+        components.read_set = None;
+        components.tree = digest_of(
+            &self.root,
+            self.tree_entries
+                .iter()
+                .filter(|entry| !is_floor_file(&entry.path)),
+        )?;
+        components.key_hex()
+    }
+
     pub(crate) fn slot(&self) -> Option<read_sets::Slot> {
         let read_set = self.components.read_set.as_ref()?;
         Some(read_sets::Slot::new(
@@ -857,6 +871,16 @@ fn tree_entries(root: &Path, commit: &str) -> Result<Vec<TreeEntry>> {
     }
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(entries)
+}
+
+/// `.ci/coverage-floor.<target>.tsv`, of the repository or of a folder in it.
+fn is_floor_file(path: &str) -> bool {
+    let path = Path::new(path);
+    path.parent().and_then(Path::file_name) == Some(OsStr::new(".ci"))
+        && path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|name| name.starts_with("coverage-floor.") && name.ends_with(".tsv"))
 }
 
 fn entries_digest(root: &Path, entries: &[TreeEntry]) -> Result<String> {
