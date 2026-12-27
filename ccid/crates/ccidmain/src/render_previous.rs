@@ -14,8 +14,9 @@
 //! reimplemented: its own binary (cached and sha256-verified by the shim at `$CCID_TOOL_ROOT/ccid/<rev>/<triple>/ccid`, or in the
 //! runner's `ccid-channel/tools` cache) runs `render --check` on the repository. A job room starts empty, so a named release which
 //! the machine does not hold is fetched from `CCID_TOOL_URL`, newest first and only until one accepts, and kept only when its
-//! bytes match the channel's digest. No `previous` entry, a binary which cannot be had, a wrong digest, or an adapter set that
-//! matches neither refuses exactly as before. `previous` is dropped with the next bump.
+//! bytes match the channel's digest. A release which cannot be fetched, or whose bytes fail that digest, is reported as not
+//! known — nobody knows whether the adapters match it — rather than as drift. An adapter set that matches neither current nor
+//! any fetched previous release refuses as before. `previous` is dropped with the next bump.
 use crate::{sha256_file, Environment, Result};
 use serde_json::Value;
 use std::{
@@ -38,7 +39,7 @@ pub fn check(
         Ok(report) => Ok(report),
         Err(error) if error.to_string().starts_with(DRIFT) => {
             match accepting_previous(environment, crate::SOURCE_REVISION, repo, manifest) {
-                Some(binary) => {
+                Ok(Some(binary)) => {
                     eprintln!(
                         "ccid: the adapters match the previous channel release ({}), not this one ({}): accepted until the repository re-renders",
                         binary.display(),
@@ -51,7 +52,8 @@ pub fn check(
                         transitional: Vec::new(),
                     })
                 }
-                None => Err(error),
+                Ok(None) => Err(error),
+                Err(fetch_error) => Err(fetch_error),
             }
         }
         Err(error) => Err(error),
@@ -59,48 +61,85 @@ pub fn check(
 }
 
 /// The first previous release which accepts the repository: those the machine holds before any is fetched.
+/// Only when no held or fetched release accepts and at least one fetch failed is that failure returned: with it
+/// unknown whether a fetched-but-unusable release would have accepted. One release's failure never stops the next.
 fn accepting_previous(
     environment: &Environment,
     own: &str,
     repo: &Path,
     manifest: &Path,
-) -> Option<PathBuf> {
-    let held = previous_binaries(environment, own);
-    let fetched = previous_releases(environment, own)
+) -> Result<Option<PathBuf>> {
+    if let Some(binary) = previous_binaries(environment, own)
         .into_iter()
-        .filter(|(revision, sha256)| verified_binary(environment, own, revision, sha256).is_none())
-        .filter_map(|(revision, sha256)| fetch_release(environment, own, &revision, &sha256));
-    held.into_iter()
-        .chain(fetched)
         .find(|binary| run_check(binary, repo, manifest))
+    {
+        return Ok(Some(binary));
+    }
+    let mut failure: Option<Box<dyn std::error::Error + Send + Sync>> = None;
+    for (revision, sha256) in previous_releases(environment, own) {
+        if verified_binary(environment, own, &revision, &sha256).is_some() {
+            continue;
+        }
+        match fetch_release(environment, own, &revision, &sha256) {
+            Ok(Some(binary)) => {
+                if run_check(&binary, repo, manifest) {
+                    return Ok(Some(binary));
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                // Keep the first failure for the report, but still try the next release.
+                if failure.is_none() {
+                    failure = Some(format!("the previous channel release {revision} could not be fetched, so it is not known whether the adapters match it: {error}").into());
+                }
+            }
+        }
+    }
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(None),
+    }
 }
 
 /// Fetch one release the channel names into the place [`verified_tool`] looks, from the address the job shim fetches its own
-/// release from. The digest of the channel row decides; anything else is removed again.
+/// release from. The digest of the channel row decides; anything else is removed again. `Ok(None)` is only "nothing to
+/// fetch here" (no `CCID_TOOL_URL`, our own revision, or a system with no digest in the row); a failed download, a wrong
+/// digest or a failed write is an error with its cause, since whether the adapters match that release
+/// is then unknown rather than refused.
 fn fetch_release(
     environment: &Environment,
     own: &str,
     revision: &str,
     sha256: &str,
-) -> Option<PathBuf> {
-    let base = crate::value(environment, "CCID_TOOL_URL")?;
+) -> Result<Option<PathBuf>> {
+    let Some(base) = crate::value(environment, "CCID_TOOL_URL") else {
+        return Ok(None);
+    };
     if revision == own || !is_hex(revision, 40) || !is_hex(sha256, 64) {
-        return None;
+        return Ok(None);
     }
     let system = crate::value(environment, "CCID_TOOL_TRIPLE").unwrap_or_else(own_system);
     // A row's `sha256` is its Linux file's: the x86_64 file of another system could never match it.
     if !system.starts_with("aarch64-") && !system.contains("-linux-") {
-        return None;
+        return Ok(None);
     }
-    let folder = crate::fleet::shim_channel_copy(environment)
-        .parent()?
-        .join("tools")
-        .join(revision)
-        .join(&system);
-    fs::create_dir_all(&folder).ok()?;
+    let Some(parent) = crate::fleet::shim_channel_copy(environment)
+        .parent()
+        .map(|p| p.to_owned())
+    else {
+        return Err("no cache folder for the fetched release".into());
+    };
+    let folder = parent.join("tools").join(revision).join(&system);
+    fs::create_dir_all(&folder)
+        .map_err(|error| format!("cannot create {}: {error}", folder.display()))?;
     // Written beside its place and renamed, so that a job running meanwhile never sees half a program.
     let part = tempfile::NamedTempFile::new_in(&folder)
-        .ok()?
+        .map_err(|error| {
+            format!(
+                "cannot create a temporary file in {}: {error}",
+                folder.display()
+            )
+        })?
         .into_temp_path();
     ccidb::download::fetch(&ccidb::download::Get {
         url: &format!("{base}/{revision}/ccid-{system}"),
@@ -110,21 +149,37 @@ fn fetch_release(
         environment: Some(environment),
         // Without it the repository is red: our own forge being away is waited for.
         wait: true,
-    })
-    .map_err(|error| eprintln!("ccid: {error}"))
-    .ok()?;
-    if !sha256_file(&part).is_ok_and(|have| have == sha256) {
-        eprintln!("ccid: previous release {revision} from CCID_TOOL_URL does not match the channel's digest");
-        return None;
+    })?;
+    match sha256_file(&part) {
+        Ok(have) if have == sha256 => {}
+        Ok(_) => {
+            return Err(
+                format!("the downloaded bytes do not match the channel's digest {sha256}").into(),
+            );
+        }
+        Err(error) => {
+            return Err(format!(
+                "cannot read the downloaded bytes to check them against the channel's digest: {error}"
+            )
+            .into());
+        }
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&part, fs::Permissions::from_mode(0o755)).ok()?;
+        fs::set_permissions(&part, fs::Permissions::from_mode(0o755))
+            .map_err(|error| format!("cannot make the downloaded release executable: {error}"))?;
     }
     let path = folder.join("ccid");
-    part.persist(&path).ok()?;
-    Some(path)
+    // Check-then-rename stays: the digest was verified above, before this name becomes visible.
+    part.persist(&path).map_err(|error| {
+        format!(
+            "cannot keep the downloaded release at {}: {}",
+            path.display(),
+            error.error
+        )
+    })?;
+    Ok(Some(path))
 }
 
 fn run_check(binary: &Path, repo: &Path, manifest: &Path) -> bool {
@@ -373,20 +428,95 @@ mod tests {
             let kept = cache.join("ccid-channel/tools").join(OLD).join(&system);
             let asked = |environment: &Environment| {
                 accepting_previous(environment, OWN, dir.path(), Path::new(".ci/ccid.toml"))
+                    .map(|binary| binary.map(|path| path.to_string_lossy().into_owned()))
+                    .map_err(|error| error.to_string())
             };
-            assert_eq!(asked(&environment), None, "no CCID_TOOL_URL, no fetch");
+            assert_eq!(asked(&environment), Ok(None), "no CCID_TOOL_URL, no fetch");
             environment.insert(
                 "CCID_TOOL_URL".into(),
                 format!("file://{}", dir.path().join("served").display()).into(),
             );
             if tampered {
-                assert_eq!(asked(&environment), None);
+                let error = asked(&environment).unwrap_err();
+                assert!(
+                    error.starts_with(&format!(
+                        "the previous channel release {OLD} could not be fetched, so it is not known whether the adapters match it: "
+                    )),
+                    "wrong digest is unknown, not drift: {error}"
+                );
+                assert!(!error.starts_with(DRIFT), "{error}");
                 assert_eq!(fs::read_dir(&kept).unwrap().count(), 0, "nothing is left");
             } else {
-                assert_eq!(asked(&environment), Some(kept.join("ccid")));
+                assert_eq!(
+                    asked(&environment),
+                    Ok(Some(kept.join("ccid").to_string_lossy().into_owned()))
+                );
                 assert_eq!(previous_binaries(&environment, OWN), [kept.join("ccid")]);
             }
         }
+    }
+
+    #[test]
+    fn a_previous_release_that_cannot_be_fetched_is_unknown_missing_file_and_wrong_digest_and_refusal_is_drift(
+    ) {
+        // `check()`'s own render is what decides drift; `accepting_previous` decides the error `check()` returns,
+        // so this exercises that decision directly. The download must fail fast, not wait for our forge.
+        for tamper in [false, true] {
+            let (dir, mut environment) = world("#!/bin/sh\nexit 0\n", tamper);
+            environment.insert("CCID_RETRY_PAUSE".into(), "0".into());
+            environment.insert("XDG_CACHE_HOME".into(), dir.path().join("cache").into());
+            environment.insert("PATH".into(), std::env::var_os("PATH").unwrap());
+            let system = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+            // The room holds nothing: the held binary exists only as the file the URL would serve.
+            let held = dir.path().join("ccid").join(OLD).join(&system).join("ccid");
+            fs::remove_file(&held).unwrap();
+            environment.insert(
+                "CCID_TOOL_ROOT".into(),
+                dir.path().join("no-tool-root").into(),
+            );
+            let served = dir.path().join("served").join(OLD);
+            fs::create_dir_all(&served).unwrap();
+            if tamper {
+                ccidl::testkit::write_program(
+                    &served.join(format!("ccid-{system}")),
+                    "#!/bin/sh\nexit 0\n",
+                );
+            }
+            environment.insert(
+                "CCID_TOOL_URL".into(),
+                format!("file://{}", dir.path().join("served").display()).into(),
+            );
+            let result =
+                accepting_previous(&environment, OWN, dir.path(), Path::new(".ci/ccid.toml"));
+            let text = result.unwrap_err().to_string();
+            assert!(
+                text.starts_with(&format!(
+                    "the previous channel release {OLD} could not be fetched, so it is not known whether the adapters match it: "
+                )),
+                "{text}"
+            );
+            assert!(!text.starts_with(DRIFT), "{text}");
+        }
+        // A fetched release that refuses is drift (Ok(None)), not unknown.
+        let (dir, mut environment) = world("#!/bin/sh\nexit 2\n", false);
+        environment.insert("CCID_RETRY_PAUSE".into(), "0".into());
+        let system = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+        let held = dir.path().join("ccid").join(OLD).join(&system).join("ccid");
+        let served = dir.path().join("served").join(OLD);
+        fs::create_dir_all(&served).unwrap();
+        fs::rename(&held, served.join(format!("ccid-{system}"))).unwrap();
+        environment.insert("XDG_CACHE_HOME".into(), dir.path().join("cache").into());
+        environment.insert("PATH".into(), std::env::var_os("PATH").unwrap());
+        environment.insert(
+            "CCID_TOOL_URL".into(),
+            format!("file://{}", dir.path().join("served").display()).into(),
+        );
+        assert!(
+            accepting_previous(&environment, OWN, dir.path(), Path::new(".ci/ccid.toml"))
+                .unwrap()
+                .is_none(),
+            "a fetched release that refuses leaves check() with the drift error"
+        );
     }
 
     #[test]
