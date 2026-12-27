@@ -4,10 +4,12 @@
 //! (state `R`) at two looks in a row: on a full machine a working process can gain no tick for a long while. Once is not
 //! enough, as a standing tree with a small poller is caught in `R` by chance now and then. A thread in a wait on the disk
 //! (`D`) is not taken for working, as a dead mount would hold it for ever. A loop that burns processor time is never ended
-//! here.
+//! here. Where `/proc` does not show file traffic or lock waits (a Linux jail on FreeBSD), nothing is ended: a command
+//! that waits for a lock or copies files would look like one that stands still.
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// How long nothing may move.
@@ -25,18 +27,31 @@ pub struct Stuck {
 }
 
 /// What a run on a system without the watch says once, before its first command: nothing there ends a command that
-/// stands still, and the run does not pretend that something does.
-pub fn unwatched(system: &str) -> Option<String> {
-    (system != "linux").then(|| {
-        format!("ccid: a command that stands still cannot be watched on {system}: nothing of ccid's ends it here")
-    })
+/// stands still, and the run does not pretend that something does. `proc` is where the processes are shown: the watch
+/// needs the file traffic (`self/io`) and the lock waits (`locks`) in it, which FreeBSD's `linprocfs` does not have.
+pub fn unwatched(system: &str, proc: &Path) -> Option<String> {
+    let why = if system != "linux" {
+        format!("on {system}")
+    } else if !(proc.join("self/io").exists() && proc.join("locks").exists()) {
+        "here (/proc shows no file traffic or no lock waits)".to_owned()
+    } else {
+        return None;
+    };
+    Some(format!(
+        "ccid: a command that stands still cannot be watched {why}: nothing of ccid's ends it here"
+    ))
+}
+
+/// Whether a command that stands still is seen, and ended, on this machine.
+pub fn watched() -> bool {
+    unwatched(std::env::consts::OS, Path::new("/proc")).is_none()
 }
 
 /// Say [`unwatched`] for this system, once a process.
 pub fn say_unwatched() {
     static SAID: std::sync::Once = std::sync::Once::new();
     SAID.call_once(|| {
-        if let Some(notice) = unwatched(std::env::consts::OS) {
+        if let Some(notice) = unwatched(std::env::consts::OS, Path::new("/proc")) {
             eprintln!("{notice}");
         }
     });
@@ -70,13 +85,17 @@ impl Watch {
     }
 
     /// Look at the process tree below `leader`, now and then. `Some` once nothing has moved for the whole time. Where
-    /// the processes cannot be read (no `/proc`) nothing is ever said to stand still.
+    /// the processes cannot be read, or not all of what tells that they move ([`unwatched`]), nothing is ever said to
+    /// stand still.
     pub fn look(&mut self, leader: u32) -> Option<Stuck> {
         let every = (self.quiet / 30).max(Duration::from_millis(100));
         if self.looked.elapsed() < every {
             return None;
         }
         self.looked = Instant::now();
+        if !watched() {
+            return None;
+        }
         let tree = tree::read(leader)?;
         self.judge(tree)
     }
@@ -301,9 +320,22 @@ mod tests {
 mod notice_tests {
     #[test]
     fn a_system_without_the_watch_is_told_and_linux_is_not() {
-        assert_eq!(super::unwatched("linux"), None);
+        let proc = tempfile::tempdir().unwrap();
+        std::fs::create_dir(proc.path().join("self")).unwrap();
+        // A Linux jail on FreeBSD: processes, but neither their file traffic nor the lock waits.
+        for present in ["", "self/io", "locks"] {
+            if !present.is_empty() {
+                std::fs::write(proc.path().join(present), "").unwrap();
+            }
+            let notice = super::unwatched("linux", proc.path());
+            assert_eq!(
+                notice.is_some(),
+                present != "locks",
+                "{present}: {notice:?}"
+            );
+        }
         for system in ["macos", "windows", "freebsd"] {
-            let notice = super::unwatched(system).unwrap();
+            let notice = super::unwatched(system, proc.path()).unwrap();
             assert!(notice.contains(system), "{notice}");
         }
     }

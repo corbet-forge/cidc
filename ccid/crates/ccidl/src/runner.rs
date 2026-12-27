@@ -830,6 +830,11 @@ mod tests {
             runner.quiet = Duration::from_secs(3);
             runner.run(&crate::strings(&["sh", "-c", script]), false)
         };
+        // Where the watch cannot see (a Linux jail on FreeBSD) nothing is ended: not a silent command, not a lock's waiter.
+        if !crate::stuck::watched() {
+            run("sleep 5; flock lock sleep 7 & sleep 0.5; flock lock true; wait").unwrap();
+            return;
+        }
         let started = Instant::now();
         let error = run("echo Resolving dependencies; sleep 600; true")
             .unwrap_err()
@@ -871,6 +876,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn an_admitted_command_that_stands_still_is_ended() {
+        if !crate::stuck::watched() {
+            return;
+        }
         let folder = tempfile::tempdir().unwrap();
         let mark = folder.path().join("started");
         let mut runner = Runner::new(
