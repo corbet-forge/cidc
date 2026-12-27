@@ -16,6 +16,17 @@ on:
       - "ccid/profiles/**"
       - "ccid/src/**"
       - "ccid/tests/**"
+  pull_request:
+    paths:
+      - ".ci/ccid-check.sh"
+      - ".ci/ccid.toml"
+      - "ccid/.ci/ccid.toml"
+      - "ccid/Cargo.*"
+      - "ccid/build.rs"
+      - "ccid/crates/**"
+      - "ccid/profiles/**"
+      - "ccid/src/**"
+      - "ccid/tests/**"
   workflow_dispatch:
 concurrency:
   group: ccid-arm-${{ github.ref }}
