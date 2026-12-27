@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A command with a thread that wants a processor (state `R`) is not ended as stuck: on a full machine a working process can gain no tick for the whole quiet time.
+
 ## 0.1.7 — 2026-12-27
 
 - A check that runs `sh` gets a verdict where `sh` is dash: a shell that answers no version question is keyed by its bytes. Admission runs on a machine without control groups, and names the file and the variable where `MemAvailable` is missing.
