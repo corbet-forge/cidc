@@ -2,10 +2,13 @@
 
 ## Unreleased
 
+## Unreleased
+
 - On macOS, Windows and FreeBSD a run says before its first command that a command standing still cannot be watched there.
 - ccid's own tests ask the forge about a channel row once per target directory and again when the row changes; before, every run fetched every release of the channel, and that one test took as long as the whole suite. Two waiting cases run side by side.
 - A job with `history` checks gets git's commit graph with changed paths after its history fetch, so a `log` or
   `rev-list` limited to a path skips the commits that did not touch it. A write that fails is said and nothing more.
+- A job says how long each step of its preparation took, one line per step on stderr: `ccid step: <name>: <seconds> s`.
 
 ## 0.1.9 — 2026-12-27
 

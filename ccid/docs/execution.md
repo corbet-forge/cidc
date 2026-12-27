@@ -198,6 +198,13 @@ fails, one line says so. Declare it only for a job
 that does nothing but check: one that publishes or deploys would skip that work, and one that also reads a sibling's `main`
 does not look at a newer sibling again.
 
+## Where the preparation goes
+
+`job-run` prints one line when a step of its preparation ends, `ccid step: <name>: <seconds> s`: superseded check, checkout,
+plan, batch verdict, submodules and history, fleet data, siblings, render check, runtime, dependency fetch, tools. The cached
+run adds `result keys`, the last line before the executor: what lies between it and the first `check-start` is the
+executor's own preparation. A step a job does not have prints no line or `0.0`.
+
 ## Waiting
 
 A wait ccid knows is measured by cause, said in one line when it starts (with the holder where that is known) and

@@ -54,6 +54,7 @@ pub mod render;
 pub mod render_previous;
 pub mod resolve_lock;
 mod skips;
+mod steps;
 pub mod verdict;
 
 // Modules that moved to their letter crates, at their old paths.

@@ -453,6 +453,7 @@ fn run_selection(
     } else {
         None
     };
+    let mut steps = crate::steps::Steps::start();
     let mut prepared = Vec::new();
     let mut hits = BTreeSet::new();
     let mut hit_metrics = Vec::new();
@@ -708,6 +709,7 @@ fn run_selection(
             tool_revision,
             environment: bounded.into_iter().collect::<cmnp::Environment>(),
         };
+        steps.done("result keys");
         let (started, before) = (Instant::now(), ccidl::wait::ledger());
         // A check that loops burns processor time and is never ended: say when it runs far past what it usually takes.
         let usual: Option<u64> = names

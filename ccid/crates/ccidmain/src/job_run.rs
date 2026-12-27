@@ -2416,6 +2416,7 @@ pub fn run(options: &Options, pace: &Pace) -> Result<ExitCode> {
     };
     let token = token.ok_or_else(|| failure("CCID_FORGE_TOKEN (the job token) is required"))?;
     std::env::set_current_dir(&dir)?;
+    let mut steps = crate::steps::Steps::start();
     // A superseded run of the default branch: it ends once the plan shows that no check of it reads history.
     let mut superseded = None;
     if std::env::var("CCID_SUPERSEDE")
@@ -2448,7 +2449,9 @@ pub fn run(options: &Options, pace: &Pace) -> Result<ExitCode> {
             }
         }
     }
+    steps.done("superseded check");
     checkout_tree(&dir, options, &token, pace)?;
+    steps.done("checkout");
     let manifest = Path::new(".ci/ccid.toml");
     let plan = match jobs::plan(Path::new("."), manifest, &options.job, None) {
         Ok(plan) => plan,
@@ -2466,6 +2469,7 @@ pub fn run(options: &Options, pace: &Pace) -> Result<ExitCode> {
             return Err(error);
         }
     };
+    steps.done("plan");
     if let Some(notice) = superseded {
         let git_ref = std::env::var("GITHUB_REF").unwrap_or_default();
         if ends_superseded(&git_ref, event_payload().as_ref(), plan.history) {
@@ -2486,6 +2490,7 @@ pub fn run(options: &Options, pace: &Pace) -> Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
     }
+    steps.done("batch verdict");
     let fetch_command = prepare_job_fetch_keys(&plan, &secrets)?;
     let mut plan = plan;
     if plan.submodules {
@@ -2525,6 +2530,7 @@ pub fn run(options: &Options, pace: &Pace) -> Result<ExitCode> {
             anchor.unwrap_or_default(),
         );
     }
+    steps.done("submodules and history");
     execute_job(
         options,
         &exe,
@@ -2586,6 +2592,7 @@ fn execute_job(
     pace: &Pace,
     times: &Path,
 ) -> Result<ExitCode> {
+    let mut steps = crate::steps::Steps::start();
     let manifest = Path::new(".ci/ccid.toml");
     let mut extra = command_environment(&plan, options, exe);
     extra.insert(ccidl::wait::TIMES_ENV.into(), times.display().to_string());
@@ -2596,6 +2603,7 @@ fn execute_job(
     {
         extra.insert(crate::fleet::FLEET_FILE_ENV.into(), path);
     }
+    steps.done("fleet data");
     if !plan.siblings.is_empty() {
         let Some((token, dir)) = push else {
             return Err(failure(format!(
@@ -2606,10 +2614,12 @@ fn execute_job(
         let (root, revisions) = stage_siblings(dir, &plan.siblings, options, token, pace)?;
         extra.insert("CCID_SIBLINGS_DIR".into(), root.display().to_string());
         extra.insert("CCID_SIBLINGS_REVISIONS".into(), revisions);
+        steps.done("siblings");
     }
     // The generated adapters must be the ones this binary renders (a stale render fails here, with the fix named).
     // (or by the channel's previous release: a channel bump must not turn every repository red, see render_previous.rs)
     crate::render_previous::check(Path::new("."), manifest, &std::env::vars_os().collect())?;
+    steps.done("render check");
     // [runtime]: the persistent job environment the repository's job script used to set up. Its
     // locks are held from here until the job command exits (they outlive the exec below).
     let runtime = match &plan.runtime {
@@ -2634,6 +2644,7 @@ fn execute_job(
         }
         None => None,
     };
+    steps.done("runtime");
     // Read-only ssh fetch keys declared by the job were prepared once before the
     // submodule checkout; the job command reuses the same files and command.
     if let Some(command) = fetch_command {
@@ -2658,6 +2669,7 @@ fn execute_job(
     } else if !plan.checks.is_empty() && Path::new("Cargo.lock").is_file() {
         fetch_before_checks(&extra)?;
     }
+    steps.done("dependency fetch");
     // The job command as one argv, so the rendered check-shell can run it as a
     // whole. Without a generated shell this is byte-identical to before.
     let mut argv: Vec<std::ffi::OsString> = Vec::new();
@@ -2695,6 +2707,7 @@ fn execute_job(
             .into_string()
             .map_err(|_| failure("cannot put the tools on PATH: PATH is not valid UTF-8"))?;
         extra.insert("PATH".into(), path);
+        steps.done("tools");
     }
     let mut command = match crate::check_shell::command(Path::new("."), &argv).map_err(|error| {
         failure(format!(
