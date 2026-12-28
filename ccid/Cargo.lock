@@ -513,7 +513,7 @@ dependencies = [
 [[package]]
 name = "cqlt"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidc.git?rev=d3d9e384ce4628e9519fc3ce1697c51625fff62c#d3d9e384ce4628e9519fc3ce1697c51625fff62c"
+source = "git+https://git.corbet.ch/corbet-forge/cidc.git?rev=30a3b700eb9921abd5f9604ddf7ef787e519f3dd#30a3b700eb9921abd5f9604ddf7ef787e519f3dd"
 dependencies = [
  "serde",
  "serde_json",
@@ -1165,7 +1165,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 [[package]]
 name = "pinfile"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidl?rev=6dc321a4e40aaee84ab7554cfe0f92f7e60abbcd#6dc321a4e40aaee84ab7554cfe0f92f7e60abbcd"
+source = "git+https://git.corbet.ch/corbet-forge/cidl?rev=96771c8536e910ddf9786bac93fab9406d45a300#96771c8536e910ddf9786bac93fab9406d45a300"
 
 [[package]]
 name = "potential_utf"
