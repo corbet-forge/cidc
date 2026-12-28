@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.15 — 2026-12-28
+
+- `ccid render --check` (also inside a job) on a stale generated file ends: a previous channel release that is asked whether the file is its own gets a channel that names no further release. Before, two releases which the machine held asked each other without end, one process inside the other.
+
 ## 0.1.14 — 2026-12-27
 
 - `CCID_STATE_DIR` puts the per-run state (receipts, metrics, lock) outside the checkout, in a folder of its own per checkout and job; nothing of an earlier run is left in it. Without it everything stays in `<root>/.ccid`.

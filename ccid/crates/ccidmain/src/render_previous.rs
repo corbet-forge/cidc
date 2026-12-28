@@ -17,6 +17,10 @@
 //! bytes match the channel's digest. A release which cannot be fetched, or whose bytes fail that digest, is reported as not
 //! known — nobody knows whether the adapters match it — rather than as drift. An adapter set that matches neither current nor
 //! any fetched previous release refuses as before. `previous` is dropped with the next bump.
+//!
+//! The release asked answers for itself alone. Its `render --check` is this very module: with the list at hand it would ask the others
+//! in turn, and those it again, one process inside the other without end (2026-12-28: 2,109 of them in ten minutes, from one stale
+//! file). It is therefore given a copy of the channel without `previous`, which the published releases heed as well.
 use crate::{sha256_file, Environment, Result};
 use serde_json::Value;
 use std::{
@@ -69,20 +73,26 @@ fn accepting_previous(
     repo: &Path,
     manifest: &Path,
 ) -> Result<Option<PathBuf>> {
-    if let Some(binary) = previous_binaries(environment, own)
+    let held = previous_binaries(environment, own);
+    let releases = previous_releases(environment, own);
+    if held.is_empty() && releases.is_empty() {
+        return Ok(None);
+    }
+    let alone = channel_without_previous(environment)?;
+    if let Some(binary) = held
         .into_iter()
-        .find(|binary| run_check(binary, repo, manifest))
+        .find(|binary| run_check(binary, repo, manifest, &alone))
     {
         return Ok(Some(binary));
     }
     let mut failure: Option<Box<dyn std::error::Error + Send + Sync>> = None;
-    for (revision, sha256) in previous_releases(environment, own) {
+    for (revision, sha256) in releases {
         if verified_binary(environment, own, &revision, &sha256).is_some() {
             continue;
         }
         match fetch_release(environment, own, &revision, &sha256) {
             Ok(Some(binary)) => {
-                if run_check(&binary, repo, manifest) {
+                if run_check(&binary, repo, manifest, &alone) {
                     return Ok(Some(binary));
                 }
             }
@@ -182,7 +192,21 @@ fn fetch_release(
     Ok(Some(path))
 }
 
-fn run_check(binary: &Path, repo: &Path, manifest: &Path) -> bool {
+/// The channel as a release that is asked may see it: it names no further release to ask.
+fn channel_without_previous(environment: &Environment) -> Result<tempfile::TempPath> {
+    let mut channel = channel_document(environment).ok_or("the channel is not readable")?;
+    if let Some(entries) = channel.as_object_mut() {
+        entries.remove("previous");
+    }
+    let file = tempfile::NamedTempFile::new()
+        .map_err(|error| format!("cannot write a channel for the previous release: {error}"))?;
+    fs::write(file.path(), channel.to_string())
+        .map_err(|error| format!("cannot write a channel for the previous release: {error}"))?;
+    Ok(file.into_temp_path())
+}
+
+/// Whether the release `binary` renders the repository as it is committed; `alone` is the channel it sees.
+fn run_check(binary: &Path, repo: &Path, manifest: &Path, alone: &Path) -> bool {
     Command::new(binary)
         .args(["render", "--repo"])
         .arg(repo)
@@ -195,6 +219,7 @@ fn run_check(binary: &Path, repo: &Path, manifest: &Path) -> bool {
                 .iter()
                 .filter_map(|k| std::env::var_os(k).map(|v| (*k, v))),
         )
+        .env("CCID_CHANNEL_FILE", alone)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -416,10 +441,27 @@ mod tests {
     fn the_previous_binary_decides_by_its_exit_status() {
         let (dir, environment) = world("#!/bin/sh\nexit 0\n", false);
         let binary = previous_binaries(&environment, OWN).remove(0);
-        assert!(run_check(&binary, dir.path(), Path::new(".ci/ccid.toml")));
+        let alone = channel_without_previous(&environment).unwrap();
+        let manifest = Path::new(".ci/ccid.toml");
+        assert!(run_check(&binary, dir.path(), manifest, &alone));
         let (dir, environment) = world("#!/bin/sh\nexit 2\n", false);
         let binary = previous_binaries(&environment, OWN).remove(0);
-        assert!(!run_check(&binary, dir.path(), Path::new(".ci/ccid.toml")));
+        assert!(!run_check(&binary, dir.path(), manifest, &alone));
+    }
+
+    /// A release asks the ones its channel names, so one that is asked must see none: else two releases ask each other without end.
+    #[test]
+    fn a_release_that_is_asked_sees_a_channel_that_names_no_other() {
+        let (dir, environment) = world(
+            "#!/bin/sh\ncp \"$CCID_CHANNEL_FILE\" \"${0%/*}/seen\"\n",
+            false,
+        );
+        let asked = accepting_previous(&environment, OWN, dir.path(), Path::new("ccid.toml"));
+        let binary = asked.unwrap().unwrap();
+        let seen = fs::read(binary.with_file_name("seen")).unwrap();
+        let seen: Value = serde_json::from_slice(&seen).unwrap();
+        assert_eq!(seen.get("previous"), None);
+        assert_eq!(seen["default"]["revision"], OWN);
     }
 
     #[test]
