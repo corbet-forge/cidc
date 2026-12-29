@@ -925,11 +925,50 @@ pub fn checkout_tree(dir: &Path, options: &Options, token: &str, pace: &Pace) ->
             "git lfs pull",
         )?;
     }
-    run_ok(
-        git(pace, dir).args(["clean", "--quiet", "-ffdx"]),
-        "git clean",
-    )?;
-    Ok(())
+    clean(dir, pace)
+}
+
+/// Remove what the tree does not hold. A directory an earlier job left read-only (Go's module cache is one) cannot be emptied and would stop every
+/// later job of this directory: such directories are opened and the clean runs once more.
+fn clean(dir: &Path, pace: &Pace) -> Result<()> {
+    let run = || {
+        run_ok(
+            git(pace, dir).args(["clean", "--quiet", "-ffdx"]),
+            "git clean",
+        )
+    };
+    if run().is_ok() {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    open_directories(dir);
+    run()
+}
+
+/// Give the owner of every directory below `dir` the right to write it. What cannot be opened is left to the clean that follows, which names it.
+#[cfg(unix)]
+fn open_directories(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut open = vec![dir.to_path_buf()];
+    while let Some(directory) = open.pop() {
+        let Ok(meta) = fs::symlink_metadata(&directory) else {
+            continue;
+        };
+        // a link is not followed: it may lead out of the checkout
+        if !meta.is_dir() {
+            continue;
+        }
+        let mode = meta.permissions().mode();
+        if mode & 0o700 != 0o700 {
+            let _ = fs::set_permissions(&directory, fs::Permissions::from_mode(mode | 0o700));
+        }
+        let entries = fs::read_dir(&directory).into_iter().flatten().flatten();
+        open.extend(
+            entries
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                .map(|entry| entry.path()),
+        );
+    }
 }
 
 /// The commit's submodules, shallow, with the job token for the forge's own URLs and the job's prepared fetch keys
@@ -3701,6 +3740,31 @@ mod tests {
         let third = run(&source, &["rev-parse", "HEAD"]);
         fetch(&slot, &third, "", &pace).unwrap();
         run(&slot, &["cat-file", "-e", &lost]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_an_earlier_job_left_read_only_does_not_stop_the_clean() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let outside = temp.path().join("outside");
+        let dir = temp.path().join("checkout");
+        let locked = dir.join("cache/mod/example@v1");
+        fs::create_dir_all(&locked).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(locked.join("file"), "x").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("cache/link")).unwrap();
+        let lock = |path: &Path| fs::set_permissions(path, fs::Permissions::from_mode(0o555));
+        lock(&locked).unwrap();
+        lock(locked.parent().unwrap()).unwrap();
+        lock(&outside).unwrap();
+        let pace = Pace::default();
+        run_ok(git(&pace, &dir).args(["init", "--quiet", "."]), "git init").unwrap();
+        clean(&dir, &pace).unwrap();
+        assert!(!dir.join("cache").exists());
+        // what a link names lies outside the checkout and stays as it is
+        let mode = fs::metadata(&outside).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o555);
     }
 
     /// A repository that tracks files with LFS gets the runner's shared object store configured before the pull, and none without one.
