@@ -96,24 +96,6 @@
           }
         }
       }
-    },
-    {
-      "default": {
-        "revision": "cb2917946574943c39b8bdb4ab421e66754b54a1",
-        "sha256": "6941aefaf17ef8e7108ba117a42307ed40901e2b8d9504a2a6c4fc4838b8c5d7",
-        "systems": {
-          "aarch64-unknown-linux-musl": "a246b19cf0fdfa2ea1949b576e844e8a48f5bfcd530bb94998ec22dd5838d71f"
-        }
-      },
-      "classes": {
-        "linux": {
-          "revision": "cb2917946574943c39b8bdb4ab421e66754b54a1",
-          "sha256": "6941aefaf17ef8e7108ba117a42307ed40901e2b8d9504a2a6c4fc4838b8c5d7",
-          "systems": {
-            "aarch64-unknown-linux-musl": "a246b19cf0fdfa2ea1949b576e844e8a48f5bfcd530bb94998ec22dd5838d71f"
-          }
-        }
-      }
     }
   ],
   "fleet": {
