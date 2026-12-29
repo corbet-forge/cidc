@@ -142,7 +142,8 @@ impl Deliver {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct Publish {
-    /// The template of the host unit the job starts (`<unit>@<commit>.service`). Default `release-publish`.
+    /// The template of the host unit the job starts (`<unit>@<commit>.service`). Default `release-publish`; for an image program
+    /// `cidrpublish`, the unit that can push one.
     pub unit: String,
     /// The command that starts it: default `systemctl`, found on `PATH`.
     pub start: String,
@@ -185,6 +186,15 @@ impl Default for Publish {
 }
 
 impl Publish {
+    /// The unit that publishes `program`: the declared one, else the default of its kind.
+    pub(crate) fn unit_of(&self, program: &decl::Program) -> &str {
+        if program.kind == decl::Kind::Image && self.unit == Publish::default().unit {
+            "cidrpublish"
+        } else {
+            &self.unit
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         refuse_credential_keys(
             "publish",

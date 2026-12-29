@@ -33,6 +33,8 @@ pub(crate) enum Kind {
     Pypi,
     /// A library released once for every registry it names (crates, npm, pypi, jsr, aur, typst).
     Library,
+    /// A container image put together from released files (cidr, "Image programs"); it goes to the forge's own registry.
+    Image,
     /// A Worker bundle published to the generic package registry and delivered by the delivery tool.
     Worker,
     /// Every other kind: not rendered and not removed.
@@ -57,11 +59,13 @@ pub(crate) enum Channel {
     Homebrew,
     /// The Scoop bucket: the manifest is generated the same way.
     Scoop,
+    /// The forge's own container registry: where an image program goes, and nothing else.
+    Image,
 }
 
 impl Channel {
     /// The names a `channels = [...]` entry may use, in the order the jobs are rendered.
-    pub(crate) const ALL: [Channel; 9] = [
+    pub(crate) const ALL: [Channel; 10] = [
         Channel::Crates,
         Channel::Npm,
         Channel::Pypi,
@@ -71,6 +75,7 @@ impl Channel {
         Channel::Deb,
         Channel::Homebrew,
         Channel::Scoop,
+        Channel::Image,
     ];
 
     pub(crate) fn name(self) -> &'static str {
@@ -84,6 +89,7 @@ impl Channel {
             Channel::Deb => "deb",
             Channel::Homebrew => "homebrew",
             Channel::Scoop => "scoop",
+            Channel::Image => "image",
         }
     }
 
@@ -109,6 +115,7 @@ impl Channel {
             Channel::Crates => Some(Kind::Crate),
             Channel::Npm => Some(Kind::Npm),
             Channel::Pypi => Some(Kind::Pypi),
+            Channel::Image => Some(Kind::Image),
             Channel::Jsr
             | Channel::Aur
             | Channel::Typst
@@ -140,7 +147,7 @@ impl Program {
     pub(crate) fn is_released(&self) -> bool {
         matches!(
             self.kind,
-            Kind::Binary | Kind::Crate | Kind::Npm | Kind::Pypi | Kind::Library
+            Kind::Binary | Kind::Crate | Kind::Npm | Kind::Pypi | Kind::Library | Kind::Image
         )
     }
 }
@@ -255,6 +262,7 @@ pub(crate) fn release(repo: &Path) -> Result<Option<Vec<Program>>> {
             "npm" => Kind::Npm,
             "pypi" => Kind::Pypi,
             "library" => Kind::Library,
+            "image" => Kind::Image,
             "worker" => Kind::Worker,
             _ => Kind::Other,
         };
@@ -308,6 +316,13 @@ pub(crate) fn release(repo: &Path) -> Result<Option<Vec<Program>>> {
             channels.push(own);
         }
         for channel in &channels {
+            if (*channel == Channel::Image) != (kind == Kind::Image) {
+                return Err(failure(format!(
+                    "{RELEASE_FILE}: program {} cannot go to {}: an image goes to the forge's container registry (the channel image) and nothing else does",
+                    program.name,
+                    channel.name()
+                )));
+            }
             if channel.libraries_only() && kind == Kind::Binary {
                 return Err(failure(format!(
                     "{RELEASE_FILE}: program {} is a binary and cannot go to {}, a channel of libraries",
@@ -526,6 +541,34 @@ mod tests {
             )]);
             assert!(release(repo.path()).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn an_image_goes_to_the_container_registry_and_nothing_else_does() {
+        let of = |tail: &str| {
+            release(
+                repo_with(&[(
+                    RELEASE_FILE,
+                    &format!("[[program]]\nname = \"server\"\n{tail}"),
+                )])
+                .path(),
+            )
+        };
+        let programs = of("kind = \"image\"\nbase = \"r.example/b@sha256:00\"\nfiles = []\n")
+            .unwrap()
+            .unwrap();
+        assert_eq!(programs[0].kind, Kind::Image);
+        assert_eq!(programs[0].channels, [Channel::Image]);
+        assert!(programs[0].is_released() && !programs[0].calls_ccid);
+        for bad in [
+            "kind = \"image\"\nchannels = [\"aur\"]\n",
+            "kind = \"library\"\nchannels = [\"image\"]\n",
+            "kind = \"binary\"\nchannels = [\"image\"]\n",
+        ] {
+            let error = of(bad).unwrap_err().to_string();
+            assert!(error.contains("container registry"), "{bad}: {error}");
+        }
+        assert!(of("kind = \"image\"\nlegs = { windows = [\"x\"] }\n").is_err());
     }
 
     #[test]

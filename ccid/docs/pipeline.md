@@ -102,12 +102,13 @@ dispatch:       rollback-<target>                   (starts the unit with the ro
 
 ```toml
 [publish]
-unit = "release-publish"   # optional: the template of the host unit that publishes the channels
+unit = "release-publish"   # optional: the template of the host unit that publishes the channels (default for an image: `cidrpublish`)
 ```
 
-The programs are the file's: `kind = "binary"`, `"crate"`, `"npm"`, `"pypi"` or `"library"` programs get a workflow each (`release.yml`, or
+The programs are the file's: `kind = "binary"`, `"crate"`, `"npm"`, `"pypi"`, `"library"` or `"image"` programs get a workflow each (`release.yml`, or
 `release-<program>.yml` when the file declares several). A `library` program is released like a binary without legs: preflight,
-build, upload, promote (with the always-rendered Seal step), handoff. Programs of every other kind (Worker bundles belong to `[deliver]`) are
+build, upload, promote (with the always-rendered Seal step), handoff. An `image` program (a container image put together from released files; the release tool's
+README, "Image programs") goes the same way; its channel is `image`, the forge's own container registry, and no other. Programs of every other kind (Worker bundles belong to `[deliver]`) are
 neither rendered nor removed. `[publish]` and the older `[release]` table both render `release.yml`; a repository has one.
 
 A release is cut by a deliberate dispatch on `main`, as ever; a push does not release.
