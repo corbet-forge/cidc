@@ -53,14 +53,15 @@ kind = "commands"
 commands = [["bash", ".ci/ccid-check.sh", "--check", "channel-manifest"]]
 cache = false
 
+# The first command says what the script behind the second one needs: without it the judge would send the job to a room without nix.
 [checks.ccid-shell-probe]
 kind = "commands"
-commands = [["bash", ".ci/ccid-check.sh", "--check", "check-shell-probe"]]
+commands = [["nix-shell", "--version"], ["bash", ".ci/ccid-check.sh", "--check", "check-shell-probe"]]
 cache_env = ["CCID_RESULT_CACHE"]
 
 [checks.ccid-windows-compile]
 kind = "commands"
-commands = [["bash", ".ci/ccid-check.sh", "--check", "windows-compile"]]
+commands = [["bash", ".ci/windows-target.sh", "x86_64-pc-windows-gnullvm"], ["bash", ".ci/ccid-check.sh", "--check", "windows-compile"]]
 cache_env = ["CCID_RESULT_CACHE"]
 
 [jobs.verify]
@@ -96,7 +97,7 @@ checks = ["ccid-windows-compile"]
 workflow = "ccid-windows"
 command = ["ccid:run-declared-checks"]
 events = ["push", "pull_request", "manual"]
-paths = ["ccid/src/**", "ccid/crates/**", "ccid/tests/**", "ccid/Cargo.*", "ccid/build.rs", "ccid/profiles/**", "ccid/.ci/ccid.toml", ".ci/ccid.toml", ".ci/ccid-check.sh"]
+paths = ["ccid/src/**", "ccid/crates/**", "ccid/tests/**", "ccid/Cargo.*", "ccid/build.rs", "ccid/profiles/**", "ccid/.ci/ccid.toml", ".ci/ccid.toml", ".ci/ccid-check.sh", ".ci/windows-target.sh"]
 
 # ccid's own test check on the aarch64 runner: its release ships a binary for that processor, and no other job runs a test on
 # one. The verdict answers aarch64 alone. Not in [verdict]: that machine being away never holds up a landing.

@@ -2,7 +2,7 @@
   "schema": 1,
   "generator": "ccid render v1",
   "tool_revision": "",
-  "manifest_sha256": "b7fef9ce876d9c33a246f9cccfe690ddd533620c72b04d5914f0e26f07142098",
+  "manifest_sha256": "027dfd2ccc8fbe900a6d840179bd6d99f37b9209f91e905661fcb4c8674407b4",
   "jobs": {
     "arm": {
       "job": "arm",
@@ -112,7 +112,8 @@
         "ccid/profiles/**",
         "ccid/.ci/ccid.toml",
         ".ci/ccid.toml",
-        ".ci/ccid-check.sh"
+        ".ci/ccid-check.sh",
+        ".ci/windows-target.sh"
       ],
       "events": [
         "push",
