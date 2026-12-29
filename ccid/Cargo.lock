@@ -123,7 +123,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "ccid"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "base64 0.23.1",
  "ccidh",
@@ -142,7 +142,7 @@ dependencies = [
 
 [[package]]
 name = "ccidb"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "ccidl",
  "ccidv",
@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "ccidc"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "ccidb",
  "ccidl",
@@ -181,7 +181,7 @@ dependencies = [
 
 [[package]]
 name = "ccidf"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "ccidl",
  "hex",
@@ -194,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "ccidh"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "ccidb",
  "ccidl",
@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "ccidl"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "clap",
  "cmnp",
@@ -230,7 +230,7 @@ dependencies = [
 
 [[package]]
 name = "ccidm"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "ccidl",
  "cmnp",
@@ -240,7 +240,7 @@ dependencies = [
 
 [[package]]
 name = "ccidmain"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "base64 0.23.1",
  "ccidb",
@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "ccido"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "ccidl",
  "clap",
@@ -285,7 +285,7 @@ dependencies = [
 
 [[package]]
 name = "ccidt"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "ccidb",
  "ccidl",
@@ -303,7 +303,7 @@ dependencies = [
 
 [[package]]
 name = "ccidtor"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "ccidl",
  "ccidv",
@@ -318,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "ccidv"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "ccidl",
  "hex",
@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "ccidx"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "ccidl",
  "clap",
@@ -344,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "ccidz"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "ccidl",
  "cida",

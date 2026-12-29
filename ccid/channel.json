@@ -160,8 +160,8 @@
     },
     "cidr": {
       "default": {
-        "revision": "c14cfd2549bddc49a326f654f015255b5c094f89",
-        "sha256": "113c8340b4d3a09aa1288913fc00ca8fc77c821624f1778c00a0bb816fa3cdbe"
+        "revision": "1ed5794801c5e1b77789333ba1e856545752fa47",
+        "sha256": "add4985fb730ac6c211d736deb6db8dff8e10f0224b602274f874557676f7bac"
       }
     }
   }
