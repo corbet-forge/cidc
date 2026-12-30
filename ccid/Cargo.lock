@@ -393,7 +393,7 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 [[package]]
 name = "cida"
 version = "0.5.0"
-source = "git+https://git.corbet.ch/corbet-forge/cida.git?rev=31d96c959619ae0399a14a02e004fddfb7f98391#31d96c959619ae0399a14a02e004fddfb7f98391"
+source = "git+https://git.corbet.ch/corbet-forge/cida.git?rev=b0d5e2c5bc0501d34a65dbee1c818e6e7980c35b#b0d5e2c5bc0501d34a65dbee1c818e6e7980c35b"
 dependencies = [
  "base64 0.23.1",
  "cevt",
@@ -513,7 +513,7 @@ dependencies = [
 [[package]]
 name = "cqlt"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidc.git?rev=30a3b700eb9921abd5f9604ddf7ef787e519f3dd#30a3b700eb9921abd5f9604ddf7ef787e519f3dd"
+source = "git+https://git.corbet.ch/corbet-forge/cidc.git?rev=b33e409274acc3a3476d614ea81883c015569a8b#b33e409274acc3a3476d614ea81883c015569a8b"
 dependencies = [
  "serde",
  "serde_json",
