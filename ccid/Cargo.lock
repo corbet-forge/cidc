@@ -357,7 +357,7 @@ dependencies = [
 [[package]]
 name = "ccmp"
 version = "0.1.1"
-source = "git+https://git.corbet.ch/corbet-forge/cidb.git?rev=042f52126ad3b7c2188b28202211dbb885e75525#042f52126ad3b7c2188b28202211dbb885e75525"
+source = "git+https://git.corbet.ch/corbet-forge/cidb.git?rev=8b441bfaa890b87d2a766622b879dd1f2c8dd92e#8b441bfaa890b87d2a766622b879dd1f2c8dd92e"
 dependencies = [
  "flate2",
  "rustix",
@@ -449,7 +449,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 [[package]]
 name = "cmnp"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidb.git?rev=042f52126ad3b7c2188b28202211dbb885e75525#042f52126ad3b7c2188b28202211dbb885e75525"
+source = "git+https://git.corbet.ch/corbet-forge/cidb.git?rev=8b441bfaa890b87d2a766622b879dd1f2c8dd92e#8b441bfaa890b87d2a766622b879dd1f2c8dd92e"
 dependencies = [
  "hex",
  "process-wrap",
@@ -513,7 +513,7 @@ dependencies = [
 [[package]]
 name = "cqlt"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-forge/cidc.git?rev=b33e409274acc3a3476d614ea81883c015569a8b#b33e409274acc3a3476d614ea81883c015569a8b"
+source = "git+https://git.corbet.ch/corbet-forge/cidc.git?rev=761a5b9f6b9aa68feac24aadb5e3e56228cd6a82#761a5b9f6b9aa68feac24aadb5e3e56228cd6a82"
 dependencies = [
  "serde",
  "serde_json",
