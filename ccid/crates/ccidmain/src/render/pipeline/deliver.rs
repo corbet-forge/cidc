@@ -49,13 +49,19 @@ fn cidr_publishes_to_release() -> bool {
 
 /// The build job: the repository's code runs here and nothing here holds a credential. It is the CI check; with `hand_over` (the
 /// `release` destination) it also hands the bundle and its sums to the release job as artifacts of the run.
-fn build_job(programs: &[&str], hand_over: bool, tools_body: &str, git_auth: &str) -> Job {
+fn build_job(
+    programs: &[&str],
+    hand_over: bool,
+    tools_body: &str,
+    generated: Generated<'_>,
+) -> Job {
     let mut job = Job::new("build", RUNNER);
     job.condition = Some(PUSH_MAIN.to_owned());
     job.permissions = vec![("contents".into(), "read".into())];
     job.steps
         .push(tools_step_with(&["cidr"], RUNNER, tools_body));
-    job.steps.push(source_step(git_auth));
+    job.steps
+        .push(source_step(generated.git_auth, generated.lfs_pull));
     for program in programs {
         let out = format!("$RUNNER_TEMP/release/{program}");
         job.steps.push(Step::run(
@@ -241,6 +247,7 @@ fn render_with(
         Generated {
             whole_history: true,
             git_auth: include_str!("../git-auth.sh").trim_end(),
+            lfs_pull: include_str!("../lfs-pull.sh").trim_end(),
             job_minutes: None,
         },
     )
@@ -311,7 +318,7 @@ fn render_with_tools(
         }
     }
     let used: Vec<&str> = used.into_iter().collect();
-    let mut jobs = vec![build_job(&used, release, tools_body, generated.git_auth)];
+    let mut jobs = vec![build_job(&used, release, tools_body, generated)];
     if release {
         jobs.push(release_job(&used, tools_body));
     }
@@ -501,6 +508,7 @@ mod tests {
             super::super::Generated {
                 whole_history: true,
                 git_auth: "",
+                lfs_pull: "",
                 job_minutes: None,
             }
         )

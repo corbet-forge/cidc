@@ -904,26 +904,39 @@ pub fn checkout_tree(dir: &Path, options: &Options, token: &str, pace: &Pace) ->
         }
         // With a shared store several accounts write to it: the objects and their directories are group-writable (umask 002; the store's setgid
         // directory keeps the group). No shell glue beyond the umask.
-        let mut pull = if pace.lfs_storage.is_some() {
-            let mut command = Command::new("sh");
-            command
-                .current_dir(dir)
-                .args(["-c", "umask 002; exec \"$0\" \"$@\""])
-                .arg(&pace.git);
-            command
-        } else {
-            git(pace, dir)
+        let pull = |forge_itself: bool| {
+            let mut command = if pace.lfs_storage.is_some() {
+                let mut command = Command::new("sh");
+                command
+                    .current_dir(dir)
+                    .args(["-c", "umask 002; exec \"$0\" \"$@\""])
+                    .arg(&pace.git);
+                command
+            } else {
+                git(pace, dir)
+            };
+            if forge_itself {
+                command
+                    .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                    .env("GIT_CONFIG_COUNT", "0");
+            }
+            run_ok(
+                command.env("CCID_LFS_TOKEN", token).args([
+                    "-c",
+                    "credential.helper=!f() { echo username=x-access-token; echo \"password=$CCID_LFS_TOKEN\"; }; f",
+                    "lfs",
+                    "pull",
+                    "origin",
+                ]),
+                "git lfs pull",
+            )
         };
-        run_ok(
-            pull.env("CCID_LFS_TOKEN", token).args([
-                "-c",
-                "credential.helper=!f() { echo username=x-access-token; echo \"password=$CCID_LFS_TOKEN\"; }; f",
-                "lfs",
-                "pull",
-                "origin",
-            ]),
-            "git lfs pull",
-        )?;
+        // As in `fetch`: the runner's routing first, then the forge itself. A local copy of the repository holds no LFS files, so with it only
+        // what the shared store already has can be served.
+        if let Err(error) = pull(false) {
+            eprintln!("{error}: the runner's routing serves no LFS files, fetching from the forge");
+            pull(true)?;
+        }
     }
     clean(dir, pace)
 }
@@ -3823,6 +3836,39 @@ mod tests {
         pace.lfs_storage = None;
         checkout(&work, &options, "token", &pace).unwrap();
         assert!(!fs::read_to_string(&log).unwrap().contains("lfs.storage"));
+    }
+
+    /// The runner's routing leads to a local copy of the repository, which holds no LFS files: the second pull asks the forge itself.
+    #[cfg(unix)]
+    #[test]
+    fn lfs_files_the_routing_does_not_serve_come_from_the_forge_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("git");
+        let log = dir.path().join("log");
+        let work = dir.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        let options = Options {
+            job: "verify".into(),
+            repository: "o/r".into(),
+            sha: "a".repeat(40),
+            server_url: "https://forge.example/".into(),
+            owner: "o".into(),
+            local: None,
+        };
+        let mut pace = quick();
+        pace.git = bin.clone().into();
+        for (served, asked, works) in [("/dev/null", 2, true), ("nobody", 2, false)] {
+            let script = format!(
+                "#!/bin/sh\ncase \"$*\" in\n*show*) echo '*.bin filter=lfs';;\n*'lfs pull'*) echo \"$GIT_CONFIG_SYSTEM|$GIT_CONFIG_COUNT\" >> {}; [ \"$GIT_CONFIG_SYSTEM\" = {served} ];;\nesac\n",
+                log.display()
+            );
+            write_stub(&bin, &script);
+            assert_eq!(checkout(&work, &options, "token", &pace).is_ok(), works);
+            let pulls = fs::read_to_string(&log).unwrap();
+            assert_eq!(pulls.lines().count(), asked, "{pulls}");
+            assert_eq!(pulls.lines().last(), Some("/dev/null|0"));
+            fs::remove_file(&log).unwrap();
+        }
     }
 
     #[test]

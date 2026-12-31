@@ -107,6 +107,7 @@ fn workflow(
     preflight.steps.push(release_source_step(
         generated.whole_history,
         generated.git_auth,
+        generated.lfs_pull,
     ));
     preflight.steps.push(token_step(
         "Preflight",
@@ -121,6 +122,7 @@ fn workflow(
     build.steps.push(release_source_step(
         generated.whole_history,
         generated.git_auth,
+        generated.lfs_pull,
     ));
     if !program.legs.is_empty() {
         let mut plan =
@@ -159,6 +161,7 @@ fn workflow(
     draft.steps.push(release_source_step(
         generated.whole_history,
         generated.git_auth,
+        generated.lfs_pull,
     ));
     draft.steps.push(download(
         "Take the build of this run",
@@ -200,6 +203,7 @@ fn workflow(
         job.steps.push(release_source_step(
             generated.whole_history,
             generated.git_auth,
+            generated.lfs_pull,
         ));
         let leg = format!("{os} --repo . {which} --work \"$RUNNER_TEMP/leg\"");
         job.steps.push(token_step(
@@ -242,6 +246,7 @@ fn workflow(
     promote.steps.push(release_source_step(
         generated.whole_history,
         generated.git_auth,
+        generated.lfs_pull,
     ));
     let work = format!("--repo . {which} --work \"$RUNNER_TEMP/promote\"");
     promote.steps.push(token_step(
@@ -383,6 +388,7 @@ mod tests {
             Generated {
                 whole_history: true,
                 git_auth: "",
+                lfs_pull: "",
                 job_minutes: None,
             },
         )
@@ -418,6 +424,7 @@ mod tests {
                 Generated {
                     whole_history: true,
                     git_auth: "",
+                    lfs_pull: "",
                     job_minutes: None,
                 },
             )
@@ -450,6 +457,7 @@ mod tests {
             Generated {
                 whole_history: true,
                 git_auth: "",
+                lfs_pull: "",
                 job_minutes: None,
             },
         )
@@ -467,6 +475,7 @@ mod tests {
             Generated {
                 whole_history: true,
                 git_auth: "",
+                lfs_pull: "",
                 job_minutes: None,
             },
         )
@@ -484,6 +493,7 @@ mod tests {
             Generated {
                 whole_history: true,
                 git_auth: "",
+                lfs_pull: "",
                 job_minutes: None,
             }
         )

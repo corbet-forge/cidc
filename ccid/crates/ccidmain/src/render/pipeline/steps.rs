@@ -22,20 +22,22 @@ pub(super) fn strip_credentials(command: &str) -> String {
 
 /// The source of the commit, fetched with the job token passed to ONE git command: nothing is written to the repository's
 /// configuration, so no later step finds a credential in `.git` (the equivalent of `persist-credentials: false`).
-pub(super) fn source_step(git_auth: &str) -> Step {
-    fetching_step(false, git_auth)
+pub(super) fn source_step(git_auth: &str, lfs_pull: &str) -> Step {
+    fetching_step(false, git_auth, lfs_pull)
 }
 
 /// [`source_step`] for a job of a release: the whole history of the commit and every tag. A repository may name or check its
 /// version from them, and a check that cannot see them is skipped or answers wrongly; the step fails instead when it cannot
 /// have them. The tags come from the forge itself: a runner's local copy can lag behind.
 /// `whole_history` is false only for a previous render (see `render::Transition`).
-pub(super) fn release_source_step(whole_history: bool, git_auth: &str) -> Step {
-    fetching_step(whole_history, git_auth)
+pub(super) fn release_source_step(whole_history: bool, git_auth: &str, lfs_pull: &str) -> Step {
+    fetching_step(whole_history, git_auth, lfs_pull)
 }
 
 /// An empty `git_auth` is the form before the token left the arguments (a previous render); else it defines `ccid_authorized`.
-fn fetching_step(history: bool, git_auth: &str) -> Step {
+/// An empty `lfs_pull` is the form that asked for LFS files only where the runner's routing leads (a previous render); else it is
+/// `render/lfs-pull.sh`.
+fn fetching_step(history: bool, git_auth: &str, lfs_pull: &str) -> Step {
     let git = if git_auth.is_empty() {
         "git -c \"http.extraHeader=Authorization: token $CCID_FORGE_TOKEN\""
     } else {
@@ -51,6 +53,16 @@ fn fetching_step(history: bool, git_auth: &str) -> Step {
         "${{ github.sha }}"
     } else {
         "FETCH_HEAD"
+    };
+    let lfs = if lfs_pull.is_empty() {
+        format!(
+            "if git show {commit}:.gitattributes 2>/dev/null | grep -q 'filter=lfs'; then\n  \
+         git lfs install --local --skip-smudge\n  \
+         git -c 'credential.helper=!f() {{ echo username=x-access-token; echo \"password=$CCID_FORGE_TOKEN\"; }}; f' lfs pull origin\n\
+         fi"
+        )
+    } else {
+        lfs_pull.to_owned()
     };
     let whole = if history {
         format!("forge() {{ GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_COUNT=0 {git} fetch --quiet \"$@\" origin \"${{{{ github.sha }}}}\" '+refs/tags/*:refs/tags/*'; }}\n\
@@ -90,10 +102,7 @@ fn fetching_step(history: bool, git_auth: &str) -> Step {
          [ -n \"$fetched\" ] || {{ echo \"cannot fetch ${{{{ github.sha }}}}\" >&2; exit 2; }}\n\
          {whole}\
          GIT_LFS_SKIP_SMUDGE=1 git checkout --quiet --force --detach {commit}\n\
-         if git show {commit}:.gitattributes 2>/dev/null | grep -q 'filter=lfs'; then\n  \
-         git lfs install --local --skip-smudge\n  \
-         git -c 'credential.helper=!f() {{ echo username=x-access-token; echo \"password=$CCID_FORGE_TOKEN\"; }}; f' lfs pull origin\n\
-         fi\n\
+         {lfs}\n\
          git clean --quiet -ffdx\n"
         ),
     )

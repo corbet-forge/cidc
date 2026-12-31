@@ -13,6 +13,8 @@ use std::{
 mod cached_fetch;
 #[cfg(all(test, unix))]
 mod fetch_tests;
+#[cfg(all(test, unix))]
+mod lfs_tests;
 mod queue;
 pub use queue::Queue;
 mod labels;
@@ -51,13 +53,14 @@ enum Template {
     PipelineTools,
     ReleaseHistory,
     GeneratedGit,
+    GeneratedLfs,
     JobTimeLimit,
     QueueJob,
 }
 
 impl Template {
     #[cfg(test)]
-    const ALL: [Template; 13] = [
+    const ALL: [Template; 14] = [
         Template::ForgejoSteps,
         Template::ForgejoShim,
         Template::ForgejoArchive,
@@ -69,6 +72,7 @@ impl Template {
         Template::PipelineTools,
         Template::ReleaseHistory,
         Template::GeneratedGit,
+        Template::GeneratedLfs,
         Template::JobTimeLimit,
         Template::QueueJob,
     ];
@@ -87,6 +91,7 @@ impl Template {
             Template::PipelineTools => "pipeline/tools.sh",
             Template::ReleaseHistory => "the release jobs' source step",
             Template::GeneratedGit => "git-auth.sh",
+            Template::GeneratedLfs => "lfs-pull.sh",
             Template::JobTimeLimit => "the hand-off jobs' time limit",
             Template::QueueJob => "queue-job.yml",
         }
@@ -110,6 +115,8 @@ struct Templates {
     release_history: &'static str,
     /// The function the git steps written in Rust define; empty for their form before it.
     generated_git: &'static str,
+    /// How the source steps written in Rust get the Git LFS files; empty for their form before it.
+    generated_lfs: &'static str,
     /// The minutes a hand-off job (delivery, rollback, publication) was limited to; empty now that no job has a limit.
     job_time_limit: &'static str,
     /// The job that ends a queue batch; empty before it was rendered.
@@ -134,6 +141,7 @@ impl Templates {
         pipeline_tools: include_str!("render/pipeline/tools.sh"),
         release_history: "whole",
         generated_git: include_str!("render/git-auth.sh"),
+        generated_lfs: include_str!("render/lfs-pull.sh"),
         job_time_limit: "",
         queue_job: include_str!("render/queue-job.yml"),
         remote_inventory: false,
@@ -165,6 +173,7 @@ impl Templates {
             Template::PipelineTools => self.pipeline_tools,
             Template::ReleaseHistory => self.release_history,
             Template::GeneratedGit => self.generated_git,
+            Template::GeneratedLfs => self.generated_lfs,
             Template::JobTimeLimit => self.job_time_limit,
             Template::QueueJob => self.queue_job,
         }
@@ -183,6 +192,7 @@ impl Templates {
             Template::PipelineTools => &mut self.pipeline_tools,
             Template::ReleaseHistory => &mut self.release_history,
             Template::GeneratedGit => &mut self.generated_git,
+            Template::GeneratedLfs => &mut self.generated_lfs,
             Template::JobTimeLimit => &mut self.job_time_limit,
             Template::QueueJob => &mut self.queue_job,
         };
@@ -191,12 +201,14 @@ impl Templates {
     }
 }
 
-/// `body` with `render/fetch.sh` where a line of it says `CCID_FETCH`, and `render/git-auth.sh` at `CCID_GIT`. A previous body has no such line.
+/// `body` with `render/fetch.sh` where a line of it says `CCID_FETCH`, `render/git-auth.sh` at `CCID_GIT` and `render/lfs-pull.sh` at `CCID_LFS`.
+/// A previous body has no such line.
 fn with_fetch(body: &str) -> String {
     let mut body = body.to_owned();
     for (marker, text) in [
         ("CCID_FETCH", include_str!("render/fetch.sh")),
         ("CCID_GIT", include_str!("render/git-auth.sh")),
+        ("CCID_LFS", include_str!("render/lfs-pull.sh")),
     ] {
         if let Ok(spliced) = upstream_sync::splice(&body, marker, text.trim_end()) {
             body = spliced;
@@ -360,6 +372,17 @@ const TRANSITIONS: &[Transition] = &[
         template: Template::CheckShell,
         since: "b37033f006d1911fa837d5cc251c1b9d51e3d3fa",
         previous: include_str!("render/previous/check-shell-0.1.13.nix"),
+    },
+    // LFS files are asked of the forge itself where a runner's routing serves none. The bodies 0.1.16 renders.
+    Transition {
+        template: Template::ForgejoSteps,
+        since: "5ab71ac881d836951df9d68b2395231fb1d61e95",
+        previous: include_str!("render/previous/forgejo-steps-0.1.16.yml"),
+    },
+    Transition {
+        template: Template::GeneratedLfs,
+        since: "5ab71ac881d836951df9d68b2395231fb1d61e95",
+        previous: "",
     },
 ];
 
@@ -793,6 +816,7 @@ fn render_outputs_with_stamp(
         pipeline::Generated {
             whole_history: !templates.release_history.is_empty(),
             git_auth: templates.generated_git.trim_end(),
+            lfs_pull: templates.generated_lfs.trim_end(),
             job_minutes: templates.job_time_limit.parse().ok(),
         },
     )?);
@@ -1637,17 +1661,35 @@ fn occurring(
 }
 
 /// The non-empty parts of `mask` in ascending order, without those that hold
-/// two bodies of one template: they are alternatives, never combined.
+/// two bodies of one template: they are alternatives, never combined. Built
+/// template by template (none of its bodies, or one): going through all parts
+/// and leaving some out doubles the work with every transition declared.
 fn combinations(mask: u32) -> impl Iterator<Item = u32> {
-    let next = move |part: u32| Some(part.wrapping_sub(mask) & mask).filter(|next| *next != 0);
-    std::iter::successors(next(0), move |part| next(*part)).filter(|part| {
-        let held = declared(*part);
-        held.iter().enumerate().all(|(index, one)| {
-            held[..index]
-                .iter()
-                .all(|other| other.template != one.template)
-        })
-    })
+    let mut templates: Vec<(Template, Vec<u32>)> = Vec::new();
+    for (index, transition) in TRANSITIONS.iter().enumerate() {
+        let bit = 1u32 << index;
+        if mask & bit == 0 {
+            continue;
+        }
+        match templates
+            .iter_mut()
+            .find(|(template, _)| *template == transition.template)
+        {
+            Some((_, bits)) => bits.push(bit),
+            None => templates.push((transition.template, vec![bit])),
+        }
+    }
+    let mut parts = vec![0u32];
+    for (_, bits) in &templates {
+        let one_more: Vec<u32> = bits
+            .iter()
+            .flat_map(|bit| parts.iter().map(move |part| part | bit))
+            .collect();
+        parts.extend(one_more);
+    }
+    parts.sort_unstable();
+    // The first is the empty one: no previous body, the current render.
+    parts.into_iter().skip(1)
 }
 
 /// The fetch of one sibling; an empty `git_auth` is the form before the token left the arguments (a previous render).

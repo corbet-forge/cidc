@@ -264,6 +264,8 @@ pub(crate) struct Generated<'a> {
     pub(crate) whole_history: bool,
     /// The function the git steps define; empty for their form before it.
     pub(crate) git_auth: &'a str,
+    /// How a source step gets the Git LFS files; empty for the form that asked only where the runner's routing leads.
+    pub(crate) lfs_pull: &'a str,
     /// The limit of the hand-off jobs; none, except in a previous render.
     pub(crate) job_minutes: Option<u32>,
 }

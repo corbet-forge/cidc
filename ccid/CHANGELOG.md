@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.17 — 2026-12-31
+
+- Git LFS files which the runner's routing does not serve come from the forge itself, in the rendered source steps (release, delivery, a repository that pins its ccid) and in the checkout of `ccid job-run`. srv routes git to a local copy of the repository, and that copy holds no LFS files: a release of a repository with LFS files stopped there, and a check passed only while the shared store happened to hold them all.
+- The rendered source steps use the shared store of the machine (`CCID_LFS_STORAGE`), so the jobs of a release download a file once. They hold what they take from it against its hash (`git lfs fsck --objects`): git-lfs itself compares only the size. A file that is not what its name says is put aside and stops the job; the next attempt downloads it.
+- Both forms of the source steps are accepted (`render --check`); a repository moves at its next `ccid render`.
+
 ## 0.1.16 — 2026-12-29
 
 - A release of `kind = "image"` is rendered: the same jobs as a library, the channel `image`, and the publish unit `cidrpublish`, which alone can push an image (`docs/pipeline.md`).
