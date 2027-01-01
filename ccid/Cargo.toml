@@ -16,7 +16,7 @@ windows-experimental = ["ccidmain/windows-experimental"]
 [dependencies]
 ccidmain = { path = "crates/ccidmain" }
 ccidh = { path = "crates/ccidh" }
-cqlt = { git = "https://git.corbet.ch/corbet-forge/cidc.git", rev = "8724c91e59e63faf4bfca1f55659038d6be9ef56" }
+cqlt = { git = "https://git.corbet.ch/corbet-forge/cidc.git", rev = "6e02140a1c5e60467e029feeea42e692c17eba2d" }
 cmnp = { git = "https://git.corbet.ch/corbet-forge/cidb.git", rev = "8b441bfaa890b87d2a766622b879dd1f2c8dd92e" }
 clap = { version = "4.5", features = ["derive", "env"] }
 ctrlc = { version = "3.5", features = ["termination"] }
