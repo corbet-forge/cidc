@@ -41,9 +41,10 @@ commands = [
 # the checks named there. The run inside keeps its own results, keyed by the files of ccid/ alone, so a commit that
 # changes nothing below ccid/ reuses them. It needs the result store for that: CCID_RESULT_CACHE reaches a check only
 # when the check is cached itself, hence `cache_env`.
+# The first command says what the tests behind the second one need, as at ccid-shell-probe: without nix (and moon) nine of them fail.
 [checks.ccid]
 kind = "commands"
-commands = [["bash", ".ci/ccid-check.sh", "--check", "test", "--check", "compile", "--check", "registry-publisher", "--check", "channel-manifest-test"]]
+commands = [["nix", "--version"], ["bash", ".ci/ccid-check.sh", "--check", "test", "--check", "compile", "--check", "registry-publisher", "--check", "channel-manifest-test"]]
 cache_env = ["CCID_RESULT_CACHE"]
 
 # A change of ccid/channel.json, of this file or of ccid's manifest must pass the ccid release the channel then names.
